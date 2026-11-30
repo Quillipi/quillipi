@@ -102,7 +102,7 @@ describe('AI instructions', () => {
   it('are an uncommitted change of the person’s, which an agent’s commit leaves alone', async () => {
     const { store, engine } = await notebook();
     await engine.setInstructions(RULES);
-    expect(engine.pending()).toEqual([{ ...INSTRUCTIONS_CHANGE, change: 'modified', by: ['person'], held: false, included: true }]);
+    expect(engine.pending()).toEqual([{ ...INSTRUCTIONS_CHANGE, change: 'modified', makers: [{ kind: 'person', name: 'Karan' }], by: ['person'], held: false, included: true }]);
 
     const overview = engine.section('overview')!.blocks[0]!;
     await runTool(engine, AGENT, 'patch', { path: 'overview', ops: [{ op: 'replace', id: overview.id, base: blockHash(overview), text: 'Gyms' }], commit: 'Rename' });

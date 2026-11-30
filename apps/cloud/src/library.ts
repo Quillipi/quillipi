@@ -14,8 +14,26 @@
  * - And Quillipi's own settings (settings.ts), each under its name in the settings table, beside the
  *   default notebook, whether an AI app has connected yet, and the storage version that wrote it.
  * - And the first-time setups in progress (setup.ts), each for an hour after its last step.
+ * - And the AI apps' connections (since 0.6.0): one for each app's sign-in, by the person and the
+ *   app's client ID, with the name its work is credited by, which the person can change.
  */
-import { MAX_INSTRUCTIONS, MAX_NOTEBOOK_TITLE, type LibraryMessage, type NotebookCard, type NotebookSummary, aboutLine, colourFor, isNotebookColour, isSectionId, notebookId, notebookTitle, slugify } from '@inklog/core';
+import {
+  type AgentActor,
+  type AgentConnection,
+  MAX_INSTRUCTIONS,
+  MAX_NOTEBOOK_TITLE,
+  type LibraryMessage,
+  type NotebookCard,
+  type NotebookSummary,
+  aboutLine,
+  colourFor,
+  isNotebookColour,
+  isSectionId,
+  newId,
+  notebookId,
+  notebookTitle,
+  slugify,
+} from '@inklog/core';
 import { UserError } from '@inklog/engine';
 import { type SqlDatabase, claimStorage } from './durable-store.js';
 import type { NewNotebookDetails } from './notebook-host.js';
@@ -47,10 +65,24 @@ export const SETUPS_KEPT = 20;
 const AI_CONNECTED_KEY = 'claude';
 /**
  * The shape of the library's storage that this code reads and writes: its tables and what they
- * hold. 1 is the shape it has kept since step 3.3, including before it was recorded. A release that
- * changes the shape raises this and moves an older library forward when it opens (durable-store.ts).
+ * hold. 1 is the shape it kept from step 3.3, including before it was recorded; 2 (0.6.0) adds the
+ * table of connections. A release that changes the shape raises this and moves an older library
+ * forward when it opens (durable-store.ts).
  */
-export const LIBRARY_STORAGE = 1;
+export const LIBRARY_STORAGE = 2;
+
+const DAY_MS = 24 * 60 * 60_000;
+/** The longest name an AI may go by, as an app's name at sign-in is cut to (sign-in.ts). */
+export const MAX_AI_NAME = 60;
+/** A call marks its connection as used at most this often, so a busy app writes little. */
+const USED_EVERY_MS = 60_000;
+/**
+ * A connection unused this long is forgotten: its sign-ins ended after 90 days without use
+ * (index.ts), and the history keeps the name its work was committed under.
+ */
+const CONNECTION_KEPT_MS = 100 * DAY_MS;
+/** The Agents page leaves out a connection that can't sign in and hasn't been used for this long. */
+export const SIGNED_OUT_SHOWN_MS = 30 * DAY_MS;
 
 /** The notebooks' rooms, as the library reaches them. */
 export interface Rooms {
@@ -73,6 +105,38 @@ export interface Route {
   shared?: string;
   /** The notebooks, when asked for: map names them. */
   directory?: Directory;
+  /** Who is calling, when the door said: the app's connection, with the name its work is credited by. */
+  actor?: AgentActor;
+}
+
+/** Who is calling through the door: the person an app works for, and the app's sign-in. */
+export interface Caller {
+  /** The person's GitHub account number, which stays the same when they rename the account. */
+  person: string;
+  /** The app's client ID: its published identity (an https address), or what it registered as. */
+  client: string;
+  /** The app's name, as its sign-in credits it (sign-in.ts). */
+  app: string;
+}
+
+/** Where an app signs in from: a website, or an app on a computer (this computer's address, or an app link). */
+export type Via = 'web' | 'computer';
+
+/**
+ * One app's sign-in for one person. Signing in again from the same app keeps it, so its name, its
+ * uncommitted work and its credit carry on.
+ */
+export interface Connection {
+  id: string;
+  person: string;
+  client: string;
+  /** The app's own name, as its sign-in credits it. */
+  app: string;
+  /** The name its work is credited by: the app's, with " (2)" when another connection has that, or one the person chose. */
+  label: string;
+  via?: Via;
+  made: number;
+  used?: number;
 }
 
 /** A new notebook: from the app's New notebook, or from a chat (`byAgent`), credited `by` the owner or the AI. */
@@ -114,6 +178,17 @@ export class Library {
     sql.exec('CREATE TABLE IF NOT EXISTS visits (person TEXT PRIMARY KEY, at INTEGER NOT NULL)');
     sql.exec('CREATE TABLE IF NOT EXISTS made (day TEXT PRIMARY KEY, count INTEGER NOT NULL)');
     sql.exec('CREATE TABLE IF NOT EXISTS setups (id TEXT PRIMARY KEY, record TEXT NOT NULL, at INTEGER NOT NULL)');
+    sql.exec(`CREATE TABLE IF NOT EXISTS connections (
+      id TEXT PRIMARY KEY,
+      person TEXT NOT NULL,
+      client TEXT NOT NULL,
+      app TEXT NOT NULL,
+      label TEXT NOT NULL,
+      via TEXT,
+      made INTEGER NOT NULL,
+      used INTEGER,
+      UNIQUE (person, client)
+    )`);
     this.signIns = new SignInLimits(sql, this.now);
   }
 
@@ -142,9 +217,9 @@ export class Library {
   /**
    * The notebook a tool call is for: the one named, by its ID or by its title, or the default.
    * An unknown name is answered with the list, and touches no room. `withDirectory` adds the
-   * notebooks, for map.
+   * notebooks, for map, and `caller` the app's actor, in the same call (actorFor).
    */
-  route(name?: string, withDirectory = false): Route {
+  route(name?: string, withDirectory = false, caller?: Caller): Route {
     const shared = this.instructions();
     const id = name === undefined ? this.defaultId() : this.find(name);
     if (!id) {
@@ -152,7 +227,7 @@ export class Library {
       if (name === undefined) throw new UserError('There are no notebooks yet. Make one with create_notebook.');
       throw new UserError(`No notebook "${name}". ${known.length ? `The notebooks here are: ${known.join(', ')}.` : 'There are no notebooks yet. Make one with create_notebook.'}`);
     }
-    return { id, ...(shared ? { shared } : {}), ...(withDirectory ? { directory: this.directory() } : {}) };
+    return { id, ...(shared ? { shared } : {}), ...(withDirectory ? { directory: this.directory() } : {}), ...(caller ? { actor: this.actorFor(caller) } : {}) };
   }
 
   // New notebooks -------------------------------------------------------------------
@@ -392,6 +467,115 @@ export class Library {
     });
   }
 
+  // Connections -----------------------------------------------------------------------------
+
+  /**
+   * The actor an app's call is made as: its connection, found by the person and the app's client
+   * ID, or made on its first call, as for an app that signed in before 0.6.0. The call marks it used.
+   */
+  actorFor(caller: Caller): AgentActor {
+    const connection = this.connect(caller);
+    if (connection.used === undefined || this.now() - connection.used >= USED_EVERY_MS) {
+      this.sql.exec('UPDATE connections SET used = ? WHERE id = ?', this.now(), connection.id);
+    }
+    return { kind: 'agent', agent: connection.label, connection: connection.id };
+  }
+
+  /**
+   * An app has just signed in (sign-in.ts): its connection, found or made, with where it signs in
+   * from. `live` are the client IDs that can still sign in, this one's included. An app that
+   * registers anew at each sign-in gets a new client ID each time; it takes over its earlier
+   * connection of the same name once that one can no longer sign in, so its name and its
+   * uncommitted work carry on. A published identity's client ID never changes, so it needs none.
+   * Home's Get started card is told that an AI connected.
+   */
+  signedIn(caller: Caller, via: Via, live: readonly string[]): Connection {
+    let connection = this.byClient(caller.person, caller.client);
+    if (!connection && registered(caller.client)) {
+      connection = this.connectionsOf(caller.person)
+        .filter((earlier) => earlier.app === caller.app && registered(earlier.client) && !live.includes(earlier.client))
+        .sort((a, b) => (b.used ?? b.made) - (a.used ?? a.made))[0];
+      if (connection) this.sql.exec('UPDATE connections SET client = ? WHERE id = ?', caller.client, connection.id);
+    }
+    connection ??= this.connect(caller);
+    this.sql.exec('UPDATE connections SET app = ?, via = ? WHERE id = ?', caller.app, via, connection.id);
+    this.noteAiConnected();
+    return { ...connection, client: caller.client, app: caller.app, via };
+  }
+
+  /**
+   * The person's connections for the Agents page, the one used most recently first. `grants` are
+   * the apps' sign-ins now, each with the name it was credited by: an app that signed in before
+   * 0.6.0 and hasn't called since gets its connection here. One that can't sign in any more is left
+   * out once unused for 30 days.
+   */
+  agents(person: string, grants: readonly { client: string; app: string }[]): AgentConnection[] {
+    for (const grant of grants) this.connect({ person, ...grant });
+    const live = new Set(grants.map((grant) => grant.client));
+    const lastUse = (connection: Connection) => connection.used ?? connection.made;
+    return this.connectionsOf(person)
+      .filter((connection) => live.has(connection.client) || this.now() - lastUse(connection) < SIGNED_OUT_SHOWN_MS)
+      .sort((a, b) => lastUse(b) - lastUse(a) || a.label.localeCompare(b.label))
+      .map((connection) => ({
+        id: connection.id,
+        app: connection.label,
+        ...(connection.label !== connection.app ? { original: connection.app } : {}),
+        ...(connection.via ? { via: connection.via } : {}),
+        since: connection.made,
+        ...(connection.used !== undefined ? { used: connection.used } : {}),
+        signedIn: live.has(connection.client),
+      }));
+  }
+
+  /** One of the person's connections. */
+  connection(person: string, id: string): Connection | undefined {
+    return this.connectionsOf(person).find((connection) => connection.id === id);
+  }
+
+  /**
+   * Gives a connection the name its work is credited by from now on; commits already made keep the
+   * name they were made with. Never a person's name (`people`), so an AI's work is never taken for
+   * theirs, and never another connection's, so credit stays plain.
+   */
+  renameConnection(person: string, id: string, name: string, people: readonly (string | undefined)[]): Connection {
+    const connection = this.connection(person, id);
+    if (!connection) throw new UserError('That AI isn’t connected any more.');
+    const label = aiName(name);
+    if (!label) throw new UserError('Give it a name.');
+    if (label.length > MAX_AI_NAME) throw new UserError(`A name can be at most ${MAX_AI_NAME} characters.`);
+    if (isPersonName(label, people)) throw new UserError(`“${label}” is a person’s name. An AI goes by a name of its own, so its work is never taken for a person’s.`);
+    const other = this.connectionsOf(person).find((candidate) => candidate.id !== id && candidate.label.toLowerCase() === label.toLowerCase());
+    if (other) throw new UserError(`Another AI is already called “${other.label}”.`);
+    this.sql.exec('UPDATE connections SET label = ? WHERE id = ?', label, id);
+    return { ...connection, label };
+  }
+
+  /** The caller's connection, made the first time with a name no other of the person's connections has. */
+  private connect({ person, client, app }: Caller): Connection {
+    const found = this.byClient(person, client);
+    if (found) return found;
+    this.sql.exec('DELETE FROM connections WHERE COALESCE(used, made) < ?', this.now() - CONNECTION_KEPT_MS);
+    const existing = this.connectionsOf(person);
+    const ids = new Set(existing.map((connection) => connection.id));
+    const labels = new Set(existing.map((connection) => connection.label.toLowerCase()));
+    let label = app;
+    for (let n = 2; labels.has(label.toLowerCase()); n++) label = `${app} (${n})`;
+    const connection: Connection = { id: newId(ids), person, client, app, label, made: this.now() };
+    this.sql.exec('INSERT INTO connections (id, person, client, app, label, made) VALUES (?, ?, ?, ?, ?, ?)', connection.id, person, client, app, label, connection.made);
+    return connection;
+  }
+
+  private byClient(person: string, client: string): Connection | undefined {
+    return this.sql
+      .exec('SELECT * FROM connections WHERE person = ? AND client = ?', person, client)
+      .toArray()
+      .map(connectionOf)[0];
+  }
+
+  private connectionsOf(person: string): Connection[] {
+    return this.sql.exec('SELECT * FROM connections WHERE person = ? ORDER BY made', person).toArray().map(connectionOf);
+  }
+
   // Visits ----------------------------------------------------------------------------------
 
   /** Records that a person opened Home now, and returns when they did before, for "Since your last visit". */
@@ -435,4 +619,36 @@ export class Library {
     this.sql.exec('DELETE FROM cards WHERE id = ?', id);
     this.options.onChange?.({ type: 'removed', id });
   }
+}
+
+function connectionOf(row: Record<string, unknown>): Connection {
+  return {
+    id: String(row.id),
+    person: String(row.person),
+    client: String(row.client),
+    app: String(row.app),
+    label: String(row.label),
+    ...(row.via === 'web' || row.via === 'computer' ? { via: row.via } : {}),
+    made: Number(row.made),
+    ...(row.used === null || row.used === undefined ? {} : { used: Number(row.used) }),
+  };
+}
+
+/** A client ID an app registered with (dynamic registration), not a published identity, which is an https address. */
+function registered(client: string): boolean {
+  return !/^https:\/\//i.test(client);
+}
+
+/** A name for an AI as people read it: on one line, with its spaces tidied. */
+export function aiName(text: string): string {
+  return text
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Whether a name is one of `people`'s, as their GitHub account or profile names them, ignoring case. */
+export function isPersonName(name: string, people: readonly (string | undefined)[]): boolean {
+  const wanted = name.trim().toLowerCase();
+  return people.some((person) => person !== undefined && person.trim() !== '' && person.trim().toLowerCase() === wanted);
 }

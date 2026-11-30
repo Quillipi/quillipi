@@ -85,6 +85,7 @@ export const api = {
   setDefault: (id: string) => post('/api/default', { id }),
   agents: () => request<{ connections: AgentConnection[] }>('/api/agents'),
   disconnectAgent: (id: string) => post('/api/agents/disconnect', { id }),
+  renameAgent: (id: string, name: string) => post('/api/agents/rename', { id, name }),
   /** The AI instructions for every notebook, which the cloud's library keeps. */
   sharedInstructions: () => request<{ text: string; tokens: number }>('/api/instructions'),
   setSharedInstructions: (text: string) => post('/api/instructions', { text }),

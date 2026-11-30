@@ -4,12 +4,15 @@
  * The descriptions below are the agent's manual, so they are written for it.
  */
 import {
+  type AgentActor,
+  type AgentRef,
   type Block,
   type MapFolder,
   type MapSection,
   type PatchOp,
   TEXT_TYPES,
   type TextBlockType,
+  agentActor,
   countChanges,
   diffBlocks,
   estimateTokens,
@@ -216,14 +219,14 @@ interface Tool<Shape extends z.ZodRawShape> {
   description: string;
   schema: Shape;
   readOnly: boolean;
-  run(engine: Engine, agent: string, args: z.infer<z.ZodObject<Shape>>, context: ToolContext): string | Promise<string>;
+  run(engine: Engine, agent: AgentActor, args: z.infer<z.ZodObject<Shape>>, context: ToolContext): string | Promise<string>;
 }
 
 /** Wraps a tool so its arguments are checked against its schema before it runs. */
 function tool<Shape extends z.ZodRawShape>(definition: Tool<Shape>) {
   return {
     ...definition,
-    call: (engine: Engine, agent: string, args: unknown, context: ToolContext = {}) => definition.run(engine, agent, z.object(definition.schema).parse(args ?? {}), context),
+    call: (engine: Engine, agent: AgentRef, args: unknown, context: ToolContext = {}) => definition.run(engine, agentActor(agent), z.object(definition.schema).parse(args ?? {}), context),
   };
 }
 
@@ -353,8 +356,8 @@ export const TOOLS = {
     schema: { ops: ORGANIZE_OPS, commit: z.string().min(1).optional().describe('Commit your changes with this message once the ops apply') },
     readOnly: false,
     async run(engine, agent, { ops, commit }) {
-      const { lines, created } = await engine.organize(organizeOps(ops), { kind: 'agent', agent });
-      engine.logActivity(agent, `organized: ${lines.map((line) => line.replace(/^✓ /, '')).join('; ')}`);
+      const { lines, created } = await engine.organize(organizeOps(ops), agent);
+      engine.logActivity(agent.agent, `organized: ${lines.map((line) => line.replace(/^✓ /, '')).join('; ')}`);
       const reply = [...lines, ...created.map((id) => renderRead({ id, blocks: engine.section(id)!.blocks }))];
       if (commit) reply.push('', await engine.agentCommit(commit, agent));
       return reply.join('\n');
@@ -374,17 +377,22 @@ export interface ToolContext {
   notebooks?: Notebooks;
 }
 
-export async function runTool(engine: Engine, agent: string, name: string, args: unknown, context: ToolContext = {}): Promise<string> {
+/**
+ * Runs a tool for an AI: by its actor, with the connection it works through, or by its name alone,
+ * as on the laptop, where each app's name is its connection.
+ */
+export async function runTool(engine: Engine, agent: AgentRef, name: string, args: unknown, context: ToolContext = {}): Promise<string> {
   const definition = TOOLS[name as ToolName];
   if (!definition) throw new UserError(`No tool "${name}".`);
+  const actor = agentActor(agent);
   const started = Date.now();
   let reply = '';
   let ok = false;
-  engine.noteAgentCall(agent);
+  engine.noteAgentCall(actor);
   try {
-    reply = await definition.call(engine, agent, args, context);
+    reply = await definition.call(engine, actor, args, context);
     // The owner's instructions go first, so nothing in the notebook can come before them.
-    const instructions = engine.instructionsFor(agent, context.sharedInstructions, name === 'map');
+    const instructions = engine.instructionsFor(actor, context.sharedInstructions, name === 'map');
     const notice = name === 'map' ? context.notice : undefined;
     reply = `${instructions ? `${instructions}\n\n` : ''}${notice ? `${notice}\n` : ''}${reply}`;
     ok = true;
@@ -394,7 +402,7 @@ export async function runTool(engine: Engine, agent: string, name: string, args:
     throw error;
   } finally {
     // Every agent's call passes through here, whichever door it came in by, so this is the one place to log it.
-    await logCall(engine.repo, describeCall(agent, name, args, reply, ok, started));
+    await logCall(engine.repo, describeCall(actor, name, args, reply, ok, started));
   }
 }
 

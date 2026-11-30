@@ -18,6 +18,7 @@ import { useApp } from '../store';
 import { TreeBranch, TreeFolder, TreeItem, TreeSection, TreeView } from '../tree/AnimatedTree';
 import { type Drop, type Row, dropOp, findSections, folderOfSection, foldersTo, itemsOf, parentOf } from '../tree/model';
 import { cn } from '../lib/cn';
+import { aiNames, aisIn } from '../makers';
 import { ChangeMarks } from '../ui/Marks';
 import { type MenuItem, MenuButton, openMenu } from '../ui/Menu';
 import { Tooltip } from '../ui/Tooltip';
@@ -48,11 +49,11 @@ export function NotebookTree() {
   }, [active, info?.tree]);
 
   const marks = useMemo(() => {
-    const found = new Map<string, { count: number; agent: boolean }>();
+    const found = new Map<string, Mark>();
     for (const change of info?.pending ?? []) {
       if (!change.section) continue;
-      const mark = found.get(change.section) ?? { count: 0, agent: false };
-      found.set(change.section, { count: mark.count + 1, agent: mark.agent || change.by.includes('agent') });
+      const mark = found.get(change.section) ?? { count: 0, agents: [] };
+      found.set(change.section, { count: mark.count + 1, agents: [...new Set([...mark.agents, ...aiNames(change.makers)])] });
     }
     return found;
   }, [info?.pending]);
@@ -205,7 +206,7 @@ function SectionRow({ id, notebook, title, mark, headings, menu, onDrop, tree }:
   id: string;
   notebook: string;
   title: string;
-  mark?: { count: number; agent: boolean };
+  mark?: Mark;
   headings: { id: string; text: string }[];
   menu: (MenuItem | 'divider')[];
   onDrop(op: object | undefined): void;
@@ -229,8 +230,14 @@ function SectionRow({ id, notebook, title, mark, headings, menu, onDrop, tree }:
   );
 }
 
-function Marks({ mark }: { mark?: { count: number; agent: boolean } }) {
-  return mark ? <ChangeMarks count={mark.count} agent={mark.agent} /> : null;
+/** A row's uncommitted changes: how many, and the AIs that made any of them, by name. */
+interface Mark {
+  count: number;
+  agents: string[];
+}
+
+function Marks({ mark }: { mark?: Mark }) {
+  return mark ? <ChangeMarks count={mark.count} agent={mark.agents.length > 0} agents={mark.agents} /> : null;
 }
 
 /** A folder shows • when anything inside it is uncommitted, so closed folders don't hide work. */
@@ -238,7 +245,7 @@ function FolderMarks({ info, path }: { info: RepoInfo; path: string }) {
   const inside = new Set(info.sections.filter((section) => section.folder === path || section.folder.startsWith(`${path}/`)).map((section) => section.id));
   const pending = info.pending.filter((change) => inside.has(change.section));
   if (!pending.length) return null;
-  return <Marks mark={{ count: pending.length, agent: pending.some((change) => change.by.includes('agent')) }} />;
+  return <Marks mark={{ count: pending.length, agents: aisIn(pending) }} />;
 }
 
 /** The ··· menu beside a row, shown when the row is pointed at or focused. A right-click or the context-menu key on the row opens it too. */

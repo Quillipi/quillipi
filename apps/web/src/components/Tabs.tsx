@@ -17,7 +17,8 @@ import { Account, Bell, PanelButton, ROUND_BUTTON, UpdateButton } from '../frame
 import { cn } from '../lib/cn';
 import { href, navigate, useRoute } from '../router';
 import { useApp } from '../store';
-import { AgentMark, Face, WetDot } from '../ui/Marks';
+import { aisIn } from '../makers';
+import { AgentMark, Face, WetDot, changedBy } from '../ui/Marks';
 import { MenuButton, type MenuItem } from '../ui/Menu';
 import { Tooltip } from '../ui/Tooltip';
 
@@ -42,7 +43,7 @@ export function TabBar() {
   const title = (id: string) => info.sections.find((section) => section.id === id)?.title ?? id;
   const marks = (id: string) => {
     const changes = info.pending.filter((change) => change.section === id);
-    return { count: changes.length, agent: changes.some((change) => change.by.includes('agent')) };
+    return { count: changes.length, agents: aisIn(changes) };
   };
 
   const shut = (id: string) => {
@@ -196,7 +197,7 @@ export function TabBar() {
               {/* The marks, and × in their place when the tab is pointed at or focused. */}
               <span className="relative mr-1.5 grid size-6 shrink-0 place-items-center">
                 <span className={cn('flex items-center gap-1 transition-opacity group-focus-within/tab:opacity-0 group-hover/tab:opacity-0', !mark.count && 'hidden')}>
-                  {mark.agent && <AgentMark label="An AI changed it; not committed yet" className="text-[11px]" />}
+                  {mark.agents.length > 0 && <AgentMark label={changedBy(mark.agents)} className="text-[11px]" />}
                   <WetDot count={mark.count} />
                 </span>
                 <button

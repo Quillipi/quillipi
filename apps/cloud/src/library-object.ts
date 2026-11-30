@@ -10,11 +10,11 @@
  * It also keeps Quillipi's settings (settings.ts). It sees the same variables and secrets as the
  * Worker, so whenever it opens it keeps a copy of the non-secret ones.
  */
-import type { NotebookCard, NotebookSummary } from '@inklog/core';
+import type { AgentActor, AgentConnection, NotebookCard, NotebookSummary } from '@inklog/core';
 import { DurableObject } from 'cloudflare:workers';
 import { durableSql } from './durable-store.js';
 import type { Env } from './env.js';
-import { type AddedNotebook, type Directory, Library, type LibraryChange, type NewNotebook, type Route } from './library.js';
+import { type AddedNotebook, type Caller, type Connection, type Directory, Library, type LibraryChange, type NewNotebook, type Route, type Via } from './library.js';
 import type { SettingView, Settings } from './settings.js';
 import type { SetupRecord } from './setup.js';
 import type { Admission } from './sign-in-limits.js';
@@ -26,8 +26,29 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().directory();
   }
 
-  route(name?: string, withDirectory = false): Route {
-    return this.open().route(name, withDirectory);
+  route(name?: string, withDirectory = false, caller?: Caller): Route {
+    return this.open().route(name, withDirectory, caller);
+  }
+
+  /** The AI apps' connections (library.ts): the door's caller as an actor, a sign-in, the Agents page, renaming. */
+  actorFor(caller: Caller): AgentActor {
+    return this.open().actorFor(caller);
+  }
+
+  signedIn(caller: Caller, via: Via, live: readonly string[]): Connection {
+    return this.open().signedIn(caller, via, live);
+  }
+
+  agents(person: string, grants: readonly { client: string; app: string }[]): AgentConnection[] {
+    return this.open().agents(person, grants);
+  }
+
+  connection(person: string, id: string): Connection | undefined {
+    return this.open().connection(person, id);
+  }
+
+  renameConnection(person: string, id: string, name: string, people: readonly (string | undefined)[]): Connection {
+    return this.open().renameConnection(person, id, name, people);
   }
 
   create(details: NewNotebook): Promise<NotebookCard> {

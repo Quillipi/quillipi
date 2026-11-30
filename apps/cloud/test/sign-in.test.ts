@@ -213,8 +213,12 @@ describe('connecting Claude with GitHub sign-in', () => {
       browser.open(new URL('/api/agents/disconnect', ORIGIN), { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ id: web.id }) });
     expect((await disconnect('https://evil.example')).status).toBe(403);
     expect((await disconnect(ORIGIN)).status).toBe(200);
-    const after = (await (await browser.open(new URL('/api/agents', ORIGIN))).json()) as { connections: { app: string }[] };
-    expect(after.connections.map((connection) => connection.app)).toEqual(['Claude via Claude Code']);
+    // It stays listed, signed out, for its uncommitted work and its name.
+    const after = (await (await browser.open(new URL('/api/agents', ORIGIN))).json()) as { connections: { app: string; signedIn: boolean }[] };
+    expect(after.connections.map(({ app, signedIn }) => ({ app, signedIn })).sort((a, b) => a.app.localeCompare(b.app))).toEqual([
+      { app: 'Claude via Claude Code', signedIn: true },
+      { app: 'Claude via claude.ai', signedIn: false },
+    ]);
     // Its token no longer opens the door.
     await expect(client.callTool({ name: 'map', arguments: {} })).rejects.toThrow();
     expect(await c.env.OAUTH_PROVIDER.unwrapToken(claude.saved!.access_token)).toBeNull();

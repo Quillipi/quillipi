@@ -13,11 +13,12 @@
  * It is beside the page on a wide screen, a drawer from the right on a narrower one and a sheet
  * from the bottom on a phone. Ctrl+Enter anywhere opens it with the caret in the message.
  */
-import { type Block, type CommitDetails, type CommitSummary, INSTRUCTIONS_CHANGE, LAYOUT_CHANGE, type PendingChange, type RepoInfo, formatAgo, inlineToPlain } from '@inklog/core';
+import { type Block, type CommitDetails, type CommitSummary, INSTRUCTIONS_CHANGE, LAYOUT_CHANGE, type Maker, type PendingChange, type RepoInfo, formatAgo, inlineToPlain } from '@inklog/core';
 import { ArrowLeftRight, ArrowUpDown, Check, ChevronRight, ChevronsRight, Copy, Eye, FileText, ExternalLink, FolderTree, type LucideIcon, Minus, PenLine, Plus, Search, Settings2, Sparkles, Undo2, X } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { cn } from '../lib/cn';
+import { aisIn, lastAi, listed, madeBy } from '../makers';
 import { plural } from '../news';
 import { folderName } from './NotebookTree';
 import { navigate, useRoute } from '../router';
@@ -331,6 +332,7 @@ function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook
               const on = list.filter((change) => change.included).length;
               const isOpen = expanded.includes(group);
               const real = !group.startsWith(' ');
+              const ais = aisIn(list);
               return (
                 <li key={group}>
                   <div className="flex min-h-9 items-center gap-1 rounded-lg pr-2 pl-1 hover:bg-muted">
@@ -344,7 +346,7 @@ function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook
                       {real ? <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /> : group === ` ${INSTRUCTIONS_CHANGE.key}` ? <Sparkles className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /> : <FolderTree className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
                       <span className="min-w-0 truncate font-medium">{title(group)}</span>
                       {folder(group) && <span className="max-w-[30%] shrink-0 truncate text-[12px] text-faint">{folder(group)}</span>}
-                      {list.some((change) => change.by.includes('agent')) && <AgentMark label="An AI made some of these" className="text-[11px]" />}
+                      {ais.length > 0 && <AgentMark label={`${listed(ais)} made some of these`} className="text-[11px]" />}
                     </button>
                     {real && <Counts counts={countKinds(list)} />}
                     {real && <ChevronRight className={cn('size-3.5 shrink-0 text-faint transition-transform', isOpen && 'rotate-90')} aria-hidden="true" />}
@@ -419,12 +421,27 @@ function SectionChanges({ notebook, section, changes, busy, onInclude }: { noteb
               <kind.icon className={cn('size-3.5 shrink-0', kind.colour)} strokeWidth={2.4} aria-hidden="true" />
               <span className="sr-only">{kind.label}:</span>
               <span className={cn('min-w-0 flex-1 truncate', change.change === 'removed' && 'text-muted-foreground line-through', !change.included && 'opacity-55')}>{block ? snippet(block) : kind.label}</span>
-              {change.by.includes('agent') && <AgentMark label="An AI made this change" className="text-[10px]" />}
+              <AiName makers={change.makers} />
             </button>
           </li>
         );
       })}
     </ul>
+  );
+}
+
+/**
+ * The AI that made a change, by name after ✦: the last AI to change it, which commits it; everyone
+ * who changed it, in order, on pointing. Nothing for a change only the person made.
+ */
+function AiName({ makers }: { makers: Maker[] }) {
+  const name = lastAi(makers);
+  if (!name) return null;
+  return (
+    <span className="flex max-w-[46%] shrink-0 items-center gap-1 text-[11.5px] font-medium text-agent" title={`Made by ${madeBy(makers)}`}>
+      <AgentMark label="" className="text-[10px]" />
+      <span className="truncate">{name}</span>
+    </span>
   );
 }
 

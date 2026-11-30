@@ -8,6 +8,7 @@
  * doesn't ring the bell.
  */
 import { type NotebookCard, type RepoInfo, type Updates, formatAgo } from '@inklog/core';
+import { aisIn, listed } from './makers';
 import type { Route } from './router';
 
 export interface NewsItem {
@@ -67,7 +68,8 @@ export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, n
  */
 export function notebookNews(info: RepoInfo, notebook: string, before: number | null | undefined): News {
   const commits = before === undefined ? [] : info.commits.filter((commit) => commit.agent && (before === null || commit.at > before));
-  const changed = [...new Set(info.pending.filter((change) => change.section && change.by.includes('agent')).map((change) => change.section))];
+  const byAi = info.pending.filter((change) => change.section && change.by.includes('agent'));
+  const changed = [...new Set(byAi.map((change) => change.section))];
   const titles = new Map(info.sections.map((section) => [section.id, section.title]));
   const items: NewsItem[] = [];
 
@@ -78,7 +80,7 @@ export function notebookNews(info: RepoInfo, notebook: string, before: number | 
   }
   if (changed.length) {
     const names = changed.slice(0, 3).map((id) => titles.get(id) ?? id).join(', ');
-    items.push({ key: 'changed', agent: true, ring: true, text: `An AI changed ${names}${changed.length > 3 ? '…' : ''}, not committed yet` });
+    items.push({ key: 'changed', agent: true, ring: true, text: `${listed(aisIn(byAi))} changed ${names}${changed.length > 3 ? '…' : ''}, not committed yet` });
   }
   if (info.held.length) items.push({ key: 'held', agent: true, ring: true, text: waits(info.held.length) });
 

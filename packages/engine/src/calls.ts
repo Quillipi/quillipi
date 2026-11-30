@@ -6,13 +6,16 @@
  * how much text they carried. Each call is also one step in which the agent's app reads the whole
  * conversation again, with its own instructions and thinking; that happens outside Quillipi.
  */
-import { estimateTokens } from '@inklog/core';
+import { type AgentRef, agentActor, estimateTokens } from '@inklog/core';
 import { LAYOUT, type NotebookStore } from './store.js';
 
 export interface CallRecord {
   /** When the call started, in milliseconds since 1970. */
   at: number;
+  /** The name the AI's work is credited by. */
   agent: string;
+  /** The connection it called through, where that isn't its name (in the cloud, since 0.6.0). */
+  connection?: string;
   tool: string;
   /** The section the call named, if it named one. */
   target?: string;
@@ -26,16 +29,18 @@ export interface CallRecord {
 
 export const CALLS_DIR = `${LAYOUT.local}/calls`;
 
-/** A gap this long between one agent's calls starts a new session. */
+/** A gap this long between one connection's calls starts a new session. */
 export const SESSION_GAP_MS = 30 * 60_000;
 
 const DAY_MS = 24 * 60 * 60_000;
 
-export function describeCall(agent: string, tool: string, args: unknown, reply: string, ok: boolean, started: number, now = Date.now()): CallRecord {
+export function describeCall(agent: AgentRef, tool: string, args: unknown, reply: string, ok: boolean, started: number, now = Date.now()): CallRecord {
   const target = targetOf(args);
+  const actor = agentActor(agent);
   return {
     at: started,
-    agent,
+    agent: actor.agent,
+    ...(actor.connection !== actor.agent ? { connection: actor.connection } : {}),
     tool,
     ...(target ? { target: target.slice(0, 120) } : {}),
     sent: estimateTokens(JSON.stringify(args ?? {})),
@@ -104,17 +109,22 @@ export interface CallSession {
   calls: CallRecord[];
 }
 
-/** Groups calls into sessions: one agent's calls, until it pauses for SESSION_GAP_MS. */
+/**
+ * Groups calls into sessions: one connection's calls, until it pauses for SESSION_GAP_MS. A session
+ * is named by the latest name its connection worked under.
+ */
 export function sessionsOf(calls: readonly CallRecord[]): CallSession[] {
   const open = new Map<string, CallSession>();
   const sessions: CallSession[] = [];
   for (const call of [...calls].sort((a, b) => a.at - b.at)) {
-    let session = open.get(call.agent);
+    const connection = call.connection ?? call.agent;
+    let session = open.get(connection);
     if (!session || call.at - session.end > SESSION_GAP_MS) {
       session = { agent: call.agent, start: call.at, end: call.at, calls: [] };
-      open.set(call.agent, session);
+      open.set(connection, session);
       sessions.push(session);
     }
+    session.agent = call.agent;
     session.calls.push(call);
     session.end = call.at;
   }

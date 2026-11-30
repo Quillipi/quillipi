@@ -7,7 +7,32 @@ import type { Change } from './diff.js';
 import type { TreeItem } from './layout.js';
 
 export type Author = 'person' | 'agent';
-export type Actor = { kind: 'person' } | { kind: 'agent'; agent: string };
+
+/**
+ * An AI app at work: the name its work is credited by, and the connection it works through. In the
+ * cloud a connection is one app's sign-in, kept in the library (apps/cloud/src/library.ts); on the
+ * laptop an app is known by the name it gives, so there its connection is that name.
+ */
+export interface AgentActor {
+  kind: 'agent';
+  agent: string;
+  connection: string;
+}
+
+export type Actor = { kind: 'person' } | AgentActor;
+
+/** An AI by its actor, or by its name alone: an app whose name is its connection, as on the laptop. */
+export type AgentRef = string | AgentActor;
+
+export function agentActor(agent: AgentRef): AgentActor {
+  return typeof agent === 'string' ? { kind: 'agent', agent, connection: agent } : agent;
+}
+
+/** Someone who changed a block since the last commit: the person, or an AI by the name its work is credited by. */
+export interface Maker {
+  kind: Author;
+  name: string;
+}
 
 export interface Person {
   name: string;
@@ -26,6 +51,9 @@ export interface PendingChange {
   /** A block ID, `removed:<id>` for a removed block, `layout` for the arrangement, or `instructions`. */
   key: string;
   change: Change | 'removed';
+  /** Who made it since the last commit, oldest first: the last one changed it last. */
+  makers: Maker[];
+  /** Whether the person, an AI or both made it: the kinds among its makers, also read by apps from before 0.6.0. */
   by: Author[];
   included: boolean;
   /** Held for the person to review before an agent's commit. */
@@ -180,6 +208,9 @@ export interface SectionMark {
   count: number;
   /** Whether an agent made any of them. */
   agent: boolean;
+  /** The AIs that made them, by name, and whether the person did too; reports from before 0.6.0 have neither. */
+  agents?: string[];
+  person?: boolean;
 }
 
 /** A section someone edited lately, for Home's "Pick up where you left off". */
@@ -277,12 +308,21 @@ export interface Updates {
   on: boolean;
 }
 
-/** An AI app connected to Quillipi's door, for the Agents page. */
+/** An AI app connected to Quillipi's door, for the Agents page: one connection, an app's sign-in (library.ts). */
 export interface AgentConnection {
+  /** The connection's permanent ID. */
   id: string;
-  /** How its work is credited, such as "Claude via claude.ai". */
+  /** How its work is credited, such as "ChatGPT" or "Claude Code (2)"; the owner can rename it. */
   app: string;
+  /** The app's own name, when the owner gave the connection another. */
+  original?: string;
+  /** Where it signs in from: a website, or an app on a computer. Unknown until it signs in from 0.6.0 on. */
+  via?: 'web' | 'computer';
+  /** When it first connected, and when it last used the notebooks, in milliseconds since 1970. */
   since: number;
+  used?: number;
+  /** Whether it can use the notebooks now: not once it is disconnected or its sign-in has lapsed. */
+  signedIn: boolean;
 }
 
 /**

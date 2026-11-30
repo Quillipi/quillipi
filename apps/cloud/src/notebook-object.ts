@@ -12,7 +12,7 @@
  * Its settings (who its commits are made as, and the GitHub App for its mirror) are read when it
  * wakes: the Worker's own variables, and from the library what they don't hold (settings.ts).
  */
-import { type Person, type ServerMessage, parseMeta } from '@inklog/core';
+import { type AgentRef, type Person, type ServerMessage, parseMeta } from '@inklog/core';
 import { LAYOUT } from '@inklog/engine';
 import { DurableObject } from 'cloudflare:workers';
 import { DurableStore, durableSql } from './durable-store.js';
@@ -32,8 +32,8 @@ export class NotebookObject extends DurableObject<Env> {
   private opened?: Promise<{ store: DurableStore; env: Env }>;
   private hosted?: Promise<NotebookHost>;
 
-  /** Runs an agent's tool call on the notebook, with what the library adds: the owner's instructions for every notebook, and the notebooks for map. */
-  async runTool(notebook: string, agent: string, tool: string, args: unknown, context: RoomContext = {}): Promise<string> {
+  /** Runs an agent's tool call on the notebook, as its connection, with what the library adds: the owner's instructions for every notebook, and the notebooks for map. */
+  async runTool(notebook: string, agent: AgentRef, tool: string, args: unknown, context: RoomContext = {}): Promise<string> {
     return (await this.hostFor(notebook)).runTool(agent, tool, args, context);
   }
 

@@ -32,7 +32,7 @@ function formSource(target: string): string {
 }
 
 /** An address that opens an app on this computer by its own scheme (RFC 8252's private-use URI), such as cursor://…. */
-function isAppLink(url: URL): boolean {
+export function isAppLink(url: URL): boolean {
   return url.protocol !== 'https:' && url.protocol !== 'http:';
 }
 

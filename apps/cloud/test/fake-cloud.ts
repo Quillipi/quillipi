@@ -3,7 +3,7 @@
  * each on its own SQLite database, reaching each other the way the Worker's namespaces do. With a
  * FakeGitHub, every room has its GitHub mirror, and `runAlarms` plays the rooms' alarms.
  */
-import type { NotebookSummary, ServerMessage } from '@inklog/core';
+import { type AgentActor, type AgentRef, type NotebookSummary, type ServerMessage, agentActor } from '@inklog/core';
 import { DurableStore } from '../src/durable-store.js';
 import { answerEditor } from '../src/editor-door.js';
 import { GitHubApp } from '../src/github.js';
@@ -37,8 +37,10 @@ export interface FakeCloudOptions {
 export class FakeCloud {
   readonly library: Library;
   readonly rooms = new Map<string, Room>();
-  /** Tool calls that reached a room: notebook, agent, tool, arguments, and the shared instructions when there are some. */
+  /** Tool calls that reached a room: notebook, the agent's name, tool, arguments, and the shared instructions when there are some. */
   readonly calls: unknown[][] = [];
+  /** Who made each call that reached a room, in the same order: the agent's name and its connection. */
+  readonly actors: AgentActor[] = [];
   /** What the library added to each call that reached a room, in the same order. */
   readonly contexts: RoomContext[] = [];
   readonly reports: { id: string; summary: NotebookSummary }[] = [];
@@ -122,10 +124,12 @@ export class FakeCloud {
 
   private stub(id: string) {
     return {
-      runTool: async (notebook: string, agent: string, tool: string, args: unknown, context: RoomContext = {}) => {
-        this.calls.push([notebook, agent, tool, args, ...(context.shared ? [context.shared] : [])]);
+      runTool: async (notebook: string, agent: AgentRef, tool: string, args: unknown, context: RoomContext = {}) => {
+        const actor = agentActor(agent);
+        this.calls.push([notebook, actor.agent, tool, args, ...(context.shared ? [context.shared] : [])]);
+        this.actors.push(actor);
         this.contexts.push(context);
-        return this.options.answer ? this.options.answer(notebook, agent, tool, args) : this.room(notebook).host.runTool(agent, tool, args, context);
+        return this.options.answer ? this.options.answer(notebook, actor.agent, tool, args) : this.room(notebook).host.runTool(actor, tool, args, context);
       },
       create: (notebook: string, details: NewNotebookDetails) => this.room(notebook).host.create(details),
       adopt: (notebook: string) => this.room(notebook).host.adopt(),
@@ -142,7 +146,12 @@ export class FakeCloud {
 function libraryStub(library: Library) {
   return {
     directory: async () => library.directory(),
-    route: async (name?: string, withDirectory?: boolean) => library.route(name, withDirectory),
+    route: async (name?: string, withDirectory?: boolean, caller?: Parameters<Library['route']>[2]) => library.route(name, withDirectory, caller),
+    actorFor: async (caller: Parameters<Library['actorFor']>[0]) => library.actorFor(caller),
+    signedIn: async (...args: Parameters<Library['signedIn']>) => library.signedIn(...args),
+    agents: async (...args: Parameters<Library['agents']>) => library.agents(...args),
+    connection: async (person: string, id: string) => library.connection(person, id),
+    renameConnection: async (...args: Parameters<Library['renameConnection']>) => library.renameConnection(...args),
     create: (details: Parameters<Library['create']>[0]) => library.create(details),
     add: (details: Parameters<Library['add']>[0]) => library.add(details),
     cards: async () => library.cards(),

@@ -93,16 +93,20 @@ describe("a notebook's bell", () => {
     expect(notebookNews(info({ commits }), 'gym', null).items.map((item) => item.text)).toEqual(['Claude via claude.ai committed 2 times: #3 Add pricing; #1 Start']);
   });
 
-  it("names the sections an AI changed, and leads to the change waiting for review first", () => {
+  it("names the sections an AI changed, and the AIs by name, and leads to the change waiting for review first", () => {
+    const chatgpt = { kind: 'agent', name: 'ChatGPT' };
+    const codex = { kind: 'agent', name: 'Codex' };
+    const karan = { kind: 'person', name: 'Karan' };
     const pending = [
-      { section: 'pricing', key: 'k1', change: 'edited', by: ['agent'], included: true, held: false },
-      { section: '', key: 'layout', change: 'edited', by: ['agent'], included: true, held: false },
-      { section: 'plan', key: 'k2', change: 'edited', by: ['person'], included: true, held: false },
+      { section: 'pricing', key: 'k1', change: 'edited', makers: [chatgpt], by: ['agent'], included: true, held: false },
+      { section: 'pricing', key: 'k3', change: 'edited', makers: [codex, karan], by: ['agent', 'person'], included: true, held: false },
+      { section: '', key: 'layout', change: 'edited', makers: [codex], by: ['agent'], included: true, held: false },
+      { section: 'plan', key: 'k2', change: 'edited', makers: [karan], by: ['person'], included: true, held: false },
     ] as unknown as RepoInfo['pending'];
     const held = [{ section: 'plan', keys: ['k2'], reasons: ['deletes a lot'], message: 'Trim', agent: 'Claude' }] as unknown as RepoInfo['held'];
     const news = notebookNews(info({ pending, held }), 'gym', NOW);
     expect(news.items.map((item) => [item.text, item.ring])).toEqual([
-      ['An AI changed Pricing, not committed yet', true],
+      ['ChatGPT and Codex changed Pricing, not committed yet', true],
       ['1 change waits for your review', true],
     ]);
     expect(news.actions).toEqual([{ label: 'Review changes', to: { page: 'section', id: 'gym', section: 'plan' } }]);

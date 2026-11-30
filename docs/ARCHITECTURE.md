@@ -83,13 +83,14 @@ apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner'
   src/index.ts           the Worker: workers-oauth-provider in front, /status, and the /dev/
                          routes under `wrangler dev` only
   src/door.ts            the door, /mcp, for every AI app: the tools for every notebook, and
-                         create_notebook, behind sign-in
+                         create_notebook, behind sign-in, each call made as the app's connection
   src/sign-in.ts         sign-in with GitHub, letting in one account: consent, GitHub, callback,
-                         how each app is credited, and registrations tidied
+                         how each app is credited, its connection, and registrations tidied
   src/pages.ts           the consent page and the sign-in messages
   src/sign-in-limits.ts  how many sign-in steps strangers may start, per visitor and per day
   src/library.ts         the library: a card for every notebook, permanent IDs, New notebook,
-                         adding from GitHub, the instructions for every notebook, last visits
+                         adding from GitHub, the instructions for every notebook, last visits,
+                         and the AI apps' connections
   src/library-object.ts  the library's Durable Object, one in the cloud, with Home's live news
   src/notebook-object.ts the Durable Object that owns one notebook, one instance per notebook
   src/notebook-host.ts   the notebook's store, engine and mirror, opened on first use, and its
@@ -194,9 +195,9 @@ Goal: earn **organic installs** first. ^k3f9b2m4
 - An image in `assets/` that no section uses and no commit holds is removed once it has been
   unused for a day (tracked in `.inklog/state.json`), not at once, so a person who deletes an image
   can still undo that in the editor. Images a commit holds stay.
-- `.inklog/` holds local state that is never committed: who touched which block and who changed
-  the arrangement, what the person left out of the next commit, agent changes held for review,
-  and which process owns the folder.
+- `.inklog/` holds local state that is never committed: who made each uncommitted block and who
+  changed the arrangement (their makers, below), what the person left out of the next commit,
+  agent changes held for review, and which process owns the folder.
 
 The reader is tolerant: Markdown from other tools (hard-wrapped paragraphs, nested lists, deep
 headings, front matter, GitHub alerts) loads, and front matter survives a save. Blocks that
@@ -401,9 +402,24 @@ History is real Git through isomorphic-git, so people don't need Git installed.
   version of each file block by block (`core/partial.ts`) and writes the commit's tree
   directly, so the working files keep everything. Git's index is then reset to the new commit,
   so Git tools see what was left out as ordinary unstaged edits.
-- **Agent commits** include only blocks the agent changed and no person touched. If a commit
-  would delete a long block or cut one by more than 40%, it is held until the person approves
-  it; undoing a held change puts those blocks back as they were at the last commit.
+- **Agent commits** include only the blocks the agent changed last, where no person also made
+  changes (makers, below). If a commit would delete a long block or cut one by more than 40%, it
+  is held until the person approves it; undoing a held change puts those blocks back as they were
+  at the last commit.
+- **Makers** (since 0.6.0, step M1 of Design: many AIs and people at once). Every uncommitted
+  block keeps who changed it since the last commit, the last at the end: `person`, or an AI by its
+  connection, `ai:<connection>` (in `.inklog/state.json`, with the name each AI last worked under).
+  An AI is an `AgentActor`: the name its work is credited by and the connection it works through
+  (core's `protocol.ts`). So an AI's commit takes only blocks whose last maker is its own
+  connection: a block another AI changed after it is left for that AI, which commits it, and the
+  reply says so ('Left 1 change(s) uncommitted for ChatGPT, who changed them after you and commits
+  them.'). No commit carries another app's work. A block put back as the last commit has it loses
+  its makers, so whoever changes it next is its only maker. `PendingChange.makers` names them for
+  the app (✦ ChatGPT, then you); `by` keeps only their kinds, for apps from before 0.6.0. Before
+  0.6.0 local state kept `touches`, only 'person' or 'agent' per block: it is read as makers, and
+  'agent', an AI from before the update, is shown as such and goes with any AI's commit, as then.
+  Visits and when each AI last got the owner's instructions are kept by maker key too, moved from
+  the AI's name the first time it comes back.
 - Commit numbers (#1, #2…) are positions in history, used in the editor and in agent text.
 - **Undo this commit** (`Engine.undoCommit`, the editor's `POST undo`) turns a commit's changes
   back into uncommitted changes, credited to the person. Each section is merged three ways with
@@ -451,7 +467,8 @@ and each tool's description are the agent's manual (`packages/engine/src/agent.t
   learns of a notebook made since.
 - Over stdio an app is credited by the name it gives when it connects: a few are known
   (`claude-code` is Claude via Claude Code, `codex-mcp-client` Codex), and any other by its title,
-  else its name.
+  else its name. On a laptop that name is also its connection (`agentActor`), so two apps are told
+  apart by name there; in the cloud the door names each app's sign-in (below).
 - Every call is logged in `.inklog/calls/`; `inklog calls` sums the log up.
 - Everything an agent reads is generated from the files by code, so it can't drift.
 - After a patch, the reply lists blocks in other sections that mention the same key terms, so
@@ -519,7 +536,7 @@ rules; they differ in small ways, each handled once in the door, for every app (
   with PKCE; `/callback` trades GitHub's code for a GitHub token, asks GitHub who signed in, and
   lets in only `GITHUB_USER_ID`, GitHub's permanent numeric ID, which a renamed account keeps and
   a new account with the old name doesn't get. GitHub's token is then dropped; the grant keeps
-  only how the app's work is credited.
+  only the app's name. The sign-in also becomes the app's connection in the library (below).
 - **The consent page is required.** Every app reaches GitHub through Quillipi's one GitHub App, so
   without it a stranger's app could ride on the person's GitHub session (MCP calls this the
   confused deputy). The library binds the consent page and GitHub's `state` to the browser with
@@ -551,12 +568,27 @@ rules; they differ in small ways, each handled once in the door, for every app (
   out before workers-oauth-provider reads it (`supportedRegistration`), as RFC 7591 allows: 1.2.4
   refuses them, 1.3.0 drops them itself. A registration that lists none Quillipi uses is refused
   with the library's reason.
-- **Who did it**: an app with a published identity is credited by the site that publishes it
+- **Who did it**: an app with a published identity is named by the site that publishes it
   (`chatgpt.com` gives ChatGPT, or Codex for Codex's document; `vscode.dev` gives VS Code;
   `claude.ai` stays Claude via claude.ai, or Claude via Claude Code when access goes to this
-  computer); any other app by the name it gave itself (`agentName` in `sign-in.ts`). The door logs
-  one line per connection: the credited name, the app's name, version and title as it introduced
-  itself, and its version of MCP.
+  computer); any other app by the name it gave itself (`agentName` in `sign-in.ts`), unless that is
+  the owner's name, so an AI's work is never taken for a person's. The door logs one line per
+  connection: the app's name, its name, version and title as it introduced itself, and its version
+  of MCP.
+- **Connections** (since 0.6.0, `library.ts`, the `connections` table): each app's sign-in, for one
+  person, is a connection with a permanent ID and the name its work is credited by (its label).
+  Sign-in finds it, or makes it, by the person (GitHub's numeric ID) and the app's client ID, and
+  notes where the app signs in from (`web`, or `computer` for this computer or an app link). A
+  second connection with the same name gets " (2)". The door finds it again on every call from the
+  person and the client ID that workers-oauth-provider puts beside every token it checks
+  (`ctx.auth`), so grants from before 0.6.0 work with no new sign-in: their app gets its connection
+  on its first call, or when the Agents page lists it. That lookup rides on the call the door
+  already makes to find the notebook (`route(name, withDirectory, caller)`), which marks the
+  connection used at most once a minute and returns the actor; the room gets the actor, so renaming
+  a connection names its next work. An app that registers anew at each sign-in (a new client ID each
+  time) takes over its earlier connection of the same name once that one can't sign in any more, so
+  its name and its uncommitted work carry on; a published identity's client ID never changes. A
+  connection unused for 100 days is forgotten, after its sign-ins have ended (90 days).
 - **What apps send**: the door answers only in plain JSON, so a request whose `Accept` doesn't
   also offer `text/event-stream`, which the MCP SDK refuses with 406, is let in. The server
   introduces itself with its title, its website and each copy's own icon (`/icons/icon-192.png`).
@@ -567,8 +599,8 @@ rules; they differ in small ways, each handled once in the door, for every app (
 - **One door, every notebook.** Every tool takes an optional `notebook`; the library says which
   room that is, and the server's instructions, sent when an app connects, list the notebooks: their
   IDs in the first paragraph and their titles at the end. An unknown name is refused before any
-  room is touched. A tool call goes to its notebook's Durable Object over RPC, credited as above,
-  with what the library adds (`RoomContext`: the owner's instructions for every notebook, and for
+  room is touched. A tool call goes to its notebook's Durable Object over RPC, as the app's
+  connection (above), with what the library adds (`RoomContext`: the owner's instructions for every notebook, and for
   `map` the notebooks). The door has one tool of its own, `create_notebook` (`{title, about}`, or
   `{github}` to add a repo already in the organization), about 180 tokens of definition; its reply
   carries the new notebook's map and About section, so the AI can write at once.
@@ -603,9 +635,13 @@ on any device.
   and every live connection, must also carry Quillipi's own `Origin`. `GET /api/home` gives Home
   everything in one request (who is signed in, every card, the visit before this one, the
   default notebook). New notebook, archiving, the default and Add from GitHub go to the
-  library; the Agents page lists the apps connected to the door with the provider's
-  `listUserGrants` and disconnects one with `revokeGrant`. Each grant keeps the app's name in
-  its readable metadata from step 3.4a; older ones are named from the app's record.
+  library; the Agents page lists the connected AIs, the owner's connections with whether each can
+  still sign in (the provider's `listUserGrants`), hiding one signed out and unused for 30 days.
+  Rename (`POST /api/agents/rename`) changes the name its next work is credited by, never to a
+  person's or another AI's; Disconnect (`POST /api/agents/disconnect`) revokes every grant of the
+  connection's client with `revokeGrant`, and its uncommitted work stays, credited to it. Each
+  grant keeps the app's name in its readable metadata from step 3.4a; older ones are named from
+  the app's record.
 - **A notebook's calls go to its room**, only when the library has a card for it, so an unknown
   name creates nothing. The room (`notebook-object.ts`, `editor-door.ts`) answers them with the
   same `EditorApi` as the laptop, saves before replying, and pushes a new commit to GitHub. Its
@@ -859,12 +895,16 @@ runs.
 
 The library and every room record the shape of storage that wrote them: `LIBRARY_STORAGE`
 (`library.ts`, under `storage` in its `settings` table) and `ROOM_STORAGE` (`durable-store.ts`,
-under `storage` in the room's `meta` table). Both are 1, the shape kept before versions were
-recorded, and a database without one is version 1. `claimStorage` checks it before anything else
-is written: a database saved by a newer Quillipi is refused (`StorageTooNew`) and left exactly as
-it was, so going back to an older release can never damage a notebook; that room or library stays
-closed, saying why in `/status`, until Quillipi is updated again. A release that changes a shape
-raises its version and moves older databases forward as it opens them. Releases record both
+under `storage` in the room's `meta` table). A database without one is version 1, the shape kept
+before versions were recorded. Since 0.6.0 both are 2: the library has the table of connections,
+and a room's engine keeps makers in its local state (`makers`, which was `touches`).
+`claimStorage` checks it before anything else is written: a database saved by a newer Quillipi is
+refused (`StorageTooNew`) and left exactly as it was, so going back to an older release can never
+damage a notebook; that room or library stays closed, saying why in `/status`, until Quillipi is
+updated again. A release that changes a shape raises its version and moves older databases
+forward as it opens them: `claimStorage` raises the recorded version, so the older release won't
+open them again, and the code that opens them brings their shape up to date (new tables are made
+on every open; the engine reads `touches` as makers). Releases record both
 versions, and a copy's update notice and commit say when an update moves them, as reverting it
 afterwards would close what the newer one saved.
 
@@ -873,17 +913,21 @@ afterwards would close what the newer one saved.
 Quillipi is one owner with their AIs today; one notebook shared by several people, each with one or
 more AIs, is where it is going. What is in place for that, and what comes next:
 
-- **In place.** People are known by GitHub's numeric ID, which survives a rename, and Claude's
-  grants are kept per GitHub account. Every change and commit records who made it, a person or
-  an agent, and agents commit only their own changes. Each notebook is one Durable Object, which
-  takes its changes one at a time. Releases carry storage versions, so the shape that adds members
-  can move every notebook forward, and never back.
-- **Next.** Members with roles (owner, editor, viewer) per notebook; an actor per person in the
-  engine, where today `person` is the one owner and commits are made as `OWNER_NAME`, each with
-  their own agents and modes; the person-wins merge, per person; sign-in that lets in members, not
-  one account; and Yjs on the save path for two people typing in one block (Decisions). Workers
-  KV's free plan allows 1,000 writes a day, which a team's sign-ins would reach, so sign-in
-  records move to the library's SQLite before teams.
+- **In place.** People are known by GitHub's numeric ID, which survives a rename, and every AI
+  app's sign-in is a connection of that person's (since 0.6.0). Every uncommitted block records
+  its makers, the person or each AI by its connection, and every commit who made it; an AI commits
+  only the blocks it changed last. Each notebook is one Durable Object, which takes its changes one
+  at a time. Releases carry storage versions, so the shape that adds members can move every
+  notebook forward, and never back.
+- **Next**, in Design: many AIs and people at once (the InkLog notebook): chats told apart by a
+  visit each (M2), commits that snapshot their blocks and credit every AI that shared one (M3),
+  merges instead of refusals when two AIs edit one block (M4), a person and an AI on one block
+  (M5), and modes and limits per connection (M6). Then members with roles (owner, editor, viewer)
+  per notebook; a key per person in makers, where today `person` is the one owner and commits are
+  made as `OWNER_NAME`; sign-in that lets in members, not one account; and Yjs on the save path for
+  two people typing in one block (Decisions). Workers KV's free plan allows 1,000 writes a day,
+  which a team's sign-ins would reach, so sign-in records move to the library's SQLite before
+  teams.
 
 ## Editor
 
@@ -981,6 +1025,17 @@ are remembered per notebook in local storage.
 - `packages/engine/test/tools.test.ts`: the tools as every app sees them: schemas without unions
   and under 5,000 bytes, titles and hints, patch's flat ops and the shapes from before, map's
   notebooks, and the instructions' first 512 characters.
+- Who is who (0.6.0): `packages/engine/test/makers.test.ts` has two AIs, each by its connection,
+  committing only their own blocks, a block another AI changed after it left for that AI, a block
+  the person also changed left for the person, makers forgotten when a block is back as committed,
+  a renamed connection, who is here, the arrangement, state from before 0.6.0 (`touches`, visits
+  kept by name) and the call log's connections. `apps/cloud/test/connections.test.ts` has the
+  library's connections (made on a first call, found again, " (2)", taken over by an app that
+  registers anew, never by a published identity, the Agents page's list, forgetting after 100
+  days, renaming and its refusals, the actor from `route`) and, end to end through sign-in and real
+  rooms, two apps in one notebook each committing only its own work under its own name, an app
+  whose connection is made on its first call, an app that names itself after the owner, and the
+  Agents page renaming and disconnecting, with the disconnected AI's work kept and credited.
 - `packages/engine/test/instructions.test.ts` and `undo.test.ts`: AI instructions (when agents get
   them, across a restart, shared ones first, that no tool can change them, committing them) and
   undo this commit (later edits kept, sections made and deleted, moves, the order, instructions),

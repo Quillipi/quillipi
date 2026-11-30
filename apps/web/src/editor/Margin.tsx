@@ -8,6 +8,7 @@ import { type Block, type PendingChange, diffBlocks, diffCanvas, plainText, remo
 import type { Editor } from '@tiptap/core';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { aiNames, listed, madeBy } from '../makers';
 import { docToBlocks } from './convert';
 
 type Kind = 'added' | 'modified' | 'moved' | 'removed';
@@ -81,15 +82,15 @@ export function Margin({ editor, base, section, pending, readOnly = false, onRev
     <div className="margin" ref={column}>
       {marks.map((mark) => {
         const change = changes.get(keysOf(mark)[0]);
-        const byAgent = change?.by.includes('agent');
-        const classes = ['mark', `mark-${mark.kind}`, byAgent && 'by-agent', change && !change.included && 'left-out'].filter(Boolean).join(' ');
+        const ais = change ? aiNames(change.makers) : [];
+        const classes = ['mark', `mark-${mark.kind}`, ais.length && 'by-agent', change && !change.included && 'left-out'].filter(Boolean).join(' ');
         return (
           <button
             key={mark.key}
             type="button"
             className={classes}
             style={{ top: mark.top, height: mark.height }}
-            aria-label={`${KIND_NAMES[mark.kind]}${byAgent ? ' by AI' : ''}: show the change`}
+            aria-label={`${KIND_NAMES[mark.kind]}${ais.length ? ` by ${listed(ais)}` : ''}: show the change`}
             aria-expanded={openKey === mark.key}
             onClick={() => setOpenKey(openKey === mark.key ? undefined : mark.key)}
           />
@@ -165,7 +166,7 @@ function ChangeCard({ mark, before, keys, changes, section, readOnly, onRevert, 
     <div className="change-card" role="dialog" aria-label={`${KIND_NAMES[mark.kind]} block`} style={{ top: Math.max(0, mark.top - 8) }}>
       <header>
         <strong>{KIND_NAMES[mark.kind]}</strong>
-        {change && <span className={change.by.includes('agent') ? 'by-agent-label' : 'muted'}>{change.by.includes('agent') ? '✦ by AI' : 'by you'}</span>}
+        {change && (change.by.includes('agent') ? <span className="by-agent-label">✦ {madeBy(change.makers)}</span> : <span className="muted">by you</span>)}
         <button type="button" className="icon" aria-label="Close" onClick={onClose}>
           ×
         </button>

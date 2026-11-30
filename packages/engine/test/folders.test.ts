@@ -148,7 +148,7 @@ describe('the arrangement in commits', () => {
   it('is one pending change, and a commit can hold only it', async () => {
     const { store, engine } = await withResearch();
     await engine.organize([{ op: 'move', id: 'overview', to: 'research', after: null }], PERSON);
-    expect(engine.pending()).toEqual([{ ...LAYOUT_CHANGE, change: 'moved', by: ['person'], held: false, included: true }]);
+    expect(engine.pending()).toEqual([{ ...LAYOUT_CHANGE, change: 'moved', makers: [{ kind: 'person', name: 'Karan' }], by: ['person'], held: false, included: true }]);
     expect(await engine.commit('')).toMatchObject({ number: 3, message: 'Organize folders' });
     expect(engine.pending()).toEqual([]);
     expect(await committedFiles(store)).toEqual(['sections/research/overview.md', 'sections/research/pricing.md']);
@@ -313,7 +313,7 @@ describe('section IDs from files', () => {
     await engine.fileChanged('sections/pricing.md');
     await engine.fileChanged('sections/research/pricing.md');
     expect(engine.sectionIds()).toEqual(['overview', 'pricing']);
-    expect(engine.pending()).toEqual([{ ...LAYOUT_CHANGE, change: 'moved', by: ['person'], held: false, included: true }]);
+    expect(engine.pending()).toEqual([{ ...LAYOUT_CHANGE, change: 'moved', makers: [{ kind: 'person', name: 'Karan' }], by: ['person'], held: false, included: true }]);
   });
 });
 
@@ -368,7 +368,7 @@ describe('upgrading a notebook from before folders', () => {
     expect(await store.read('sections/product.md')).toBeUndefined();
     expect(await store.read('sections/product/pricing.md')).toContain('Free for one person.');
     // The uncommitted edit is still the agent's, under the new ID; the arrangement matches the commit.
-    expect(engine.pending()).toEqual([{ section: 'pricing', key: 'cccccccc', change: 'modified', by: ['agent'], held: false, included: true }]);
+    expect(engine.pending()).toEqual([{ section: 'pricing', key: 'cccccccc', change: 'modified', makers: [{ kind: 'agent', name: 'AI (before the update)' }], by: ['agent'], held: false, included: true }]);
     expect(await runTool(engine, AGENT, 'compare', { from: '#1' })).toBe(
       'Changes from #1 to now:\nproduct:\n  ↪ moved from the top to product/\npricing:\n  ~ ^cccccccc p: Free. → Free for one person.',
     );

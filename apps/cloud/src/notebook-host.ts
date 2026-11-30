@@ -6,7 +6,7 @@
  * After every change the room tells the library (library.ts) how it stands: a short summary for
  * the notebook's card on Home, sent at most every few seconds.
  */
-import type { Actor, BackupState, NotebookSummary, PendingChange, Person, RecentEdit, SectionMark, ServerMessage, TreeItem } from '@inklog/core';
+import type { Actor, AgentRef, BackupState, NotebookSummary, PendingChange, Person, RecentEdit, SectionMark, ServerMessage, TreeItem } from '@inklog/core';
 import { EditorApi, type EditorCall, type EditorReply, Engine, LAYOUT, UserError, initNotebook, runTool } from '@inklog/engine';
 import type { DurableStore } from './durable-store.js';
 import type { Directory } from './library.js';
@@ -107,7 +107,7 @@ export class NotebookHost {
    * Runs an agent's tool call. Everything it changed is saved before the reply goes back, and any
    * new commit is then pushed to GitHub. With a mirror, the first call imports the notebook.
    */
-  async runTool(agent: string, tool: string, args: unknown, { shared, directory }: RoomContext = {}): Promise<string> {
+  async runTool(agent: AgentRef, tool: string, args: unknown, { shared, directory }: RoomContext = {}): Promise<string> {
     await this.mirror?.ready();
     const engine = await this.open();
     const notebooks = directory && { ids: directory.notebooks.map((notebook) => notebook.id), fallback: directory.default, here: this.name };
@@ -277,15 +277,22 @@ export class NotebookHost {
   }
 }
 
-/** The sections that have changes, with how many and whether an agent made any; changes with no section of their own are left out. */
+/**
+ * The sections that have changes, with how many, which AIs made any of them, by name, and whether
+ * the person did; changes with no section of their own are left out.
+ */
 function marks(changes: readonly PendingChange[], places: ReadonlyMap<string, { title: string; folder: string }>): SectionMark[] {
-  const found = new Map<string, SectionMark>();
+  const found = new Map<string, SectionMark & { agents: string[] }>();
   for (const change of changes) {
     const place = places.get(change.section);
     if (!place) continue;
-    const mark = found.get(change.section) ?? { id: change.section, title: place.title, folder: place.folder, count: 0, agent: false };
+    const mark = found.get(change.section) ?? { id: change.section, title: place.title, folder: place.folder, count: 0, agent: false, agents: [], person: false };
     mark.count += 1;
-    mark.agent ||= change.by.includes('agent');
+    for (const maker of change.makers) {
+      if (maker.kind === 'person') mark.person = true;
+      else if (!mark.agents.includes(maker.name)) mark.agents.push(maker.name);
+    }
+    mark.agent = mark.agents.length > 0;
     found.set(change.section, mark);
   }
   return [...found.values()].slice(0, MARKED_SHOWN);

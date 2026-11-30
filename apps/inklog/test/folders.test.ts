@@ -93,7 +93,7 @@ describe('folders on the laptop', () => {
       git(dir, 'mv', 'sections/overview.md', 'sections/archive/overview.md');
       for (let waited = 0; engine.info().sections[0]?.folder !== 'archive' && waited < 5000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
       expect(engine.info().sections).toMatchObject([{ id: 'overview', folder: 'archive' }]);
-      expect(engine.pending()).toEqual([{ ...LAYOUT_CHANGE, change: 'moved', by: ['person'], held: false, included: true }]);
+      expect(engine.pending()).toEqual([{ ...LAYOUT_CHANGE, change: 'moved', makers: [{ kind: 'person', name: 'Karan' }], by: ['person'], held: false, included: true }]);
     } finally {
       await stop();
     }

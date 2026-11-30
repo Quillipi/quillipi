@@ -7,6 +7,7 @@ import { type BackupState, formatAgo } from '@inklog/core';
 import { Cloud, CloudAlert, CloudOff, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import { cn } from '../lib/cn';
+import { listed } from '../makers';
 
 /** ✦: an AI did this. Drawn, not typed, so it looks the same in every font. */
 export function AgentMark({ className, label = 'An AI changed it' }: { className?: string; label?: string }) {
@@ -30,15 +31,20 @@ export function WetDot({ count, className }: { count?: number; className?: strin
   );
 }
 
-/** A section's marks together: ✦ when an AI changed it, then the dot. */
-export function ChangeMarks({ count, agent, className }: { count: number; agent: boolean; className?: string }) {
+/** A section's marks together: ✦ when an AI changed it, saying which when they are known, then the dot. */
+export function ChangeMarks({ count, agent, agents = [], className }: { count: number; agent: boolean; agents?: string[]; className?: string }) {
   if (!count) return null;
   return (
     <span className={cn('inline-flex shrink-0 items-center gap-1', className)}>
-      {agent && <AgentMark label="An AI changed it; not committed yet" />}
+      {(agent || agents.length > 0) && <AgentMark label={changedBy(agents)} />}
       <WetDot count={count} />
     </span>
   );
+}
+
+/** What ✦ says on a section's uncommitted work: which AIs changed it. */
+export function changedBy(agents: readonly string[]): string {
+  return `${agents.length ? listed(agents) : 'An AI'} changed it; not committed yet`;
 }
 
 const BACKUP_ICON = { off: CloudOff, making: RefreshCw, importing: RefreshCw, pushing: RefreshCw, 'backed-up': Cloud, retrying: CloudAlert, stopped: CloudAlert } as const;

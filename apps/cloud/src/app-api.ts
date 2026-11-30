@@ -6,8 +6,9 @@
  *   latter, which Get started asks while it waits for Cloudflare to deploy the owner's commit), POST
  *   /api/notebooks (New notebook), archiving, the default notebook, and /api/library/ws, Home's
  *   live connection to the library.
- * - Agents: the AI apps connected to the door, disconnecting one, and the owner's AI instructions
- *   for every notebook (GET and POST /api/instructions), which no agent tool can change.
+ * - Agents: the AI apps connected to the door, each a connection with its name (library.ts),
+ *   renaming and disconnecting one, and the owner's AI instructions for every notebook (GET and POST
+ *   /api/instructions), which no agent tool can change.
  * - Quillipi's settings, as the owner may see them (GET /api/settings): where each comes from, and
  *   no secret's value.
  * - A notebook's own calls, files and live editor connection, /api/n/<id>/…, which go to its room
@@ -20,6 +21,7 @@ import { type AgentConnection, type HomeData, type Me, type Updates, estimateTok
 import { library } from './door.js';
 import type { Env, Served } from './env.js';
 import { type Session, readSession } from './session.js';
+import { grantsOf } from './sign-in.js';
 
 const HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
 
@@ -108,7 +110,14 @@ async function route(request: Request, url: URL, env: Env, { user, login }: Sess
       return json({ connections: await connections(env, user) });
     case 'POST /api/agents/disconnect': {
       const { id } = await body<{ id?: unknown }>(request);
-      await env.OAUTH_PROVIDER.revokeGrant(String(id ?? ''), user);
+      await disconnect(env, user, String(id ?? ''));
+      return json({ ok: true });
+    }
+    // A name of the owner's, by their GitHub account or the name Quillipi knows them by, can't be an AI's.
+    case 'POST /api/agents/rename': {
+      const { id, name } = await body<{ id?: unknown; name?: unknown }>(request);
+      if (typeof name !== 'string') throw new Error('Send the new name as text.');
+      await library(env).renameConnection(user, String(id ?? ''), name, [me.name, me.login]);
       return json({ ok: true });
     }
     case 'GET /api/settings':
@@ -161,22 +170,32 @@ async function connected(env: Env, user: string): Promise<boolean> {
 }
 
 /**
- * The AI apps connected to the door, newest first. Their names were kept with each grant since
- * step 3.4a; for an older grant the app's record names it, or the site its published identity is on.
+ * The AI apps connected to the door: the owner's connections (library.ts), the one used most
+ * recently first, each saying whether it can still sign in. The library is given each sign-in with
+ * its app's name, so an app that signed in before 0.6.0 is listed before it calls: the name was kept
+ * with each grant since step 3.4a; for an older grant the app's record names it, or the site its
+ * published identity is on.
  */
 async function connections(env: Env, user: string): Promise<AgentConnection[]> {
-  const oauth = env.OAUTH_PROVIDER;
-  const found: AgentConnection[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await oauth.listUserGrants(user, { limit: 100, ...(cursor ? { cursor } : {}) });
-    for (const grant of page.items) {
+  const grants = await Promise.all(
+    (await grantsOf(env, user)).map(async (grant) => {
       const kept = (grant.metadata as { agent?: unknown } | undefined)?.agent;
-      found.push({ id: grant.id, app: typeof kept === 'string' ? kept : await appName(env, grant.clientId), since: grant.createdAt * 1000 });
-    }
-    cursor = page.cursor;
-  } while (cursor);
-  return found.sort((a, b) => b.since - a.since);
+      return { client: grant.clientId, app: typeof kept === 'string' ? kept : await appName(env, grant.clientId) };
+    }),
+  );
+  return library(env).agents(user, grants);
+}
+
+/**
+ * Signs a connection out: every sign-in its app has here ends, at once in this location and within
+ * about a minute everywhere (Workers KV). Its uncommitted work stays in the notebooks, credited to it.
+ */
+async function disconnect(env: Env, user: string, id: string): Promise<void> {
+  const connection = await library(env).connection(user, id);
+  if (!connection) throw new Error('That AI isn’t connected any more.');
+  for (const grant of await grantsOf(env, user)) {
+    if (grant.clientId === connection.client) await env.OAUTH_PROVIDER.revokeGrant(grant.id, user);
+  }
 }
 
 async function appName(env: Env, clientId: string): Promise<string> {

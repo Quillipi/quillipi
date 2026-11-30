@@ -7,16 +7,18 @@
  * 2. POST /authorize: on Continue, the browser goes to GitHub, with PKCE.
  * 3. GET /callback: GitHub sends the browser back with a code. The code becomes a GitHub token,
  *    used once to ask who signed in and then dropped. Only GITHUB_USER_ID is let in, and the app
- *    gets its own code.
+ *    gets its own code. The app's sign-in becomes its connection in the library (library.ts), which
+ *    its work is credited to.
  *
  * Every app reaches GitHub through Quillipi's one GitHub App, so without the consent page a
  * stranger's app could ride on the owner's GitHub session (MCP calls this the confused deputy). The
  * library's consent and upstream helpers bind the page and GitHub's state to this browser.
  */
-import { AuthorizationError, CimdFetchError, type ConsentDescription, authorizationErrorRedirect } from '@cloudflare/workers-oauth-provider';
+import { AuthorizationError, CimdFetchError, type ConsentDescription, type GrantSummary, authorizationErrorRedirect } from '@cloudflare/workers-oauth-provider';
 import { type DoorProps, library } from './door.js';
 import type { Env, Served } from './env.js';
-import { consentPage, messagePage, pageHeaders } from './pages.js';
+import { type Caller, MAX_AI_NAME, type Via, aiName, isPersonName } from './library.js';
+import { consentPage, isAppLink, messagePage, pageHeaders } from './pages.js';
 import { base64url } from './session.js';
 import { isSetUp } from './settings.js';
 
@@ -96,15 +98,19 @@ export function callback(request: Request, env: Served): Promise<Response> {
     if (String(user.id) !== github.userId) {
       throw new SignInError(403, 'This GitHub account can’t use Quillipi', `Only ${github.login} can. You signed in to GitHub as ${user.login}. Switch accounts on GitHub, then connect again from the app.`);
     }
-    const agent = agentName(await oauth.describeConsent(original));
+    const app = await oauth.describeConsent(original);
+    // An app may not take a person's name, so its work is never taken for theirs.
+    const agent = agentName(app, [env.OWNER_NAME, github.login, user.login, user.name]);
     const props: DoorProps = { agent };
     const scope = original.scope.includes(OFFLINE) ? [SCOPE, OFFLINE] : [SCOPE];
     // The app's name is kept in the grant's readable metadata too, so the Agents page can list it.
     const { redirectTo } = await oauth.completeAuthorization({ request: original, userId: String(user.id), metadata: { login: user.login, agent }, scope, props });
-    // For Home's Get started card. The app is connected either way, so a failure here only waits for the next connection.
-    await library(env)
-      .noteAiConnected()
-      .catch((error: unknown) => console.error('Could not note that an AI app connected:', error));
+    // The app's connection, with where it signs in from; and for Home's Get started card, that an AI
+    // connected. The app is signed in either way, so a failure here waits for its first call, which
+    // finds or makes its connection too (door.ts).
+    await noteSignIn(env, { person: String(user.id), client: original.clientId, app: agent }, viaOf(app)).catch((error: unknown) =>
+      console.error('Could not note the app’s connection:', error),
+    );
     headers.set('location', redirectTo);
     return new Response(null, { status: 302, headers });
   });
@@ -219,19 +225,44 @@ async function guarded(work: () => Promise<Response>): Promise<Response> {
 }
 
 /**
- * How commits and the activity list name an app's work. An app with a published identity is named
- * by the site that publishes it, which it can't fake: chatgpt.com publishes ChatGPT's and Codex's,
- * vscode.dev VS Code's. Any other app is named by the name it gave itself, tidied; Claude's names
- * say where it runs, as on the laptop.
+ * How commits and the activity list name an app's work: the name its connection starts with. An app
+ * with a published identity is named by the site that publishes it, which it can't fake:
+ * chatgpt.com publishes ChatGPT's and Codex's, vscode.dev VS Code's. Any other app is named by the
+ * name it gave itself, tidied, unless that is one of `people`'s names; Claude's names say where it
+ * runs, as on the laptop.
  */
-function agentName({ clientId, clientName, clientDomain, redirectIsLoopback }: ConsentDescription): string {
+function agentName({ clientId, clientName, clientDomain, redirectIsLoopback }: ConsentDescription, people: readonly (string | undefined)[]): string {
   const site = clientDomain?.toLowerCase();
   if (site === 'chatgpt.com') return new URL(clientId).pathname.includes('/codex/') ? 'Codex' : 'ChatGPT';
   if (site === 'vscode.dev') return 'VS Code';
   // An app that gave no name is called by its client ID, which says nothing to a person.
-  const name = clientName === clientId ? '' : clientName.replace(/\s+/g, ' ').trim().slice(0, 60);
+  const said = clientName === clientId ? '' : aiName(clientName).slice(0, MAX_AI_NAME).trim();
+  const name = isPersonName(said, people) ? '' : said;
   if (site === 'claude.ai' || /claude/i.test(name)) return redirectIsLoopback ? 'Claude via Claude Code' : 'Claude via claude.ai';
   return name || site || 'An app';
+}
+
+/** Where an app signs in from: an app on a computer when access goes to this computer or an app link, else a website. */
+function viaOf({ redirectUri, redirectIsLoopback }: ConsentDescription): Via {
+  return redirectIsLoopback || isAppLink(new URL(redirectUri)) ? 'computer' : 'web';
+}
+
+/** Records an app's sign-in as its connection, with the apps that can still sign in, for one that registers anew (library.ts, signedIn). */
+async function noteSignIn(env: Served, caller: Caller, via: Via): Promise<void> {
+  const live = (await grantsOf(env, caller.person)).map((grant) => grant.clientId);
+  await library(env).signedIn(caller, via, live);
+}
+
+/** Every sign-in of the person's apps that can still be used (a grant each), as workers-oauth-provider keeps them. */
+export async function grantsOf(env: Env, user: string): Promise<GrantSummary[]> {
+  const grants: GrantSummary[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await env.OAUTH_PROVIDER.listUserGrants(user, { limit: 100, ...(cursor ? { cursor } : {}) });
+    grants.push(...page.items);
+    cursor = page.cursor;
+  } while (cursor);
+  return grants;
 }
 
 /**

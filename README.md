@@ -68,7 +68,7 @@ GitHub repo by itself.
 
 The same address opens the app in a browser, on the laptop or the phone: Home with every notebook,
 New notebook, each notebook's overview, the editor and the History panel, and Agents, where you
-see the apps connected to Claude and can disconnect one. Install it as an app so it opens in one
+see the AI apps connected, each by its name, and can rename or disconnect one. Install it as an app so it opens in one
 tap, even without a connection: on Android and computers (Chrome, Edge), the menu under your
 picture has **Install Quillipi**; on an iPhone or iPad, tap Share, then **Add to Home Screen**.
 After an update it is the new version the next time you open it or leave a notebook; Update,
@@ -78,8 +78,8 @@ beside the bell, does it at once. What you typed is saved first.
 
 - **The margin** shows a bar beside each block changed since the last commit: green for added,
   blue for edited, dashed amber for moved, a red marker where something was removed. ✦ marks a
-  change made by an AI agent. Click a bar to see the change, revert it, or leave it out of your
-  next commit.
+  change made by an AI agent, and the change says which one, such as ✦ ChatGPT. Click a bar to see
+  the change, revert it, or leave it out of your next commit.
 - **History** (the clock at the top right, or Ctrl+Enter) opens the History panel beside the
   page. **Now** lists the uncommitted changes by section; untick a section or a single change to
   leave it out, write a message and press Commit. Pressing a change shows it in the text.
@@ -91,7 +91,9 @@ beside the bell, does it at once. What you typed is saved first.
   reads.
 - **Agent safety:** if an agent's commit would delete a long paragraph or cut one by more than
   40%, it waits for you at the top of the History panel, where you can approve or undo it.
-  Agents also leave alone any paragraph you typed in during the last few seconds.
+  Agents also leave alone any paragraph you typed in during the last few seconds. Each AI commits
+  only the changes it made last: another AI's unfinished work stays uncommitted under that AI's
+  name, and a paragraph you changed too waits for you.
 - **AI instructions:** press AI instructions on a notebook's overview and write how AIs should
   work there, such as "Write completely and correctly. Say what you didn't check." Every agent
   gets them at the top of `map`, the first call of every chat, and again after 30 minutes. No

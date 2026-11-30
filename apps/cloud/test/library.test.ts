@@ -237,10 +237,26 @@ describe("the library's storage version", () => {
     expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe(String(LIBRARY_STORAGE));
     expect(first.settings()).toEqual({});
     await first.create({ title: 'Plan', by: 'The Octocat' });
-    sql.exec("UPDATE settings SET value = '2' WHERE key = 'storage'");
+    sql.exec("UPDATE settings SET value = '3' WHERE key = 'storage'");
     sql.exec('DROP TABLE visits'); // as a newer shape might have
-    expect(() => new Library(sql, { rooms: rooms().stub })).toThrow("Quillipi’s library was saved by a newer Quillipi (storage version 2; this one reads up to 1). Update this Quillipi to its newest release; nothing was changed.");
+    expect(() => new Library(sql, { rooms: rooms().stub })).toThrow("Quillipi’s library was saved by a newer Quillipi (storage version 3; this one reads up to 2). Update this Quillipi to its newest release; nothing was changed.");
     expect(sql.exec("SELECT name FROM sqlite_master WHERE name = 'visits'").toArray()).toEqual([]);
     expect(sql.exec('SELECT id FROM cards').toArray()).toEqual([{ id: 'plan' }]);
+  });
+
+  it('moves a library from 0.5.0 forward to 2, adding the table of connections and keeping its cards and settings', async () => {
+    expect(LIBRARY_STORAGE).toBe(2);
+    const sql = nodeSql();
+    const older = new Library(sql, { rooms: rooms().stub });
+    await older.create({ title: 'Plan', by: 'The Octocat' });
+    older.keepSettings({ OWNER_NAME: 'The Octocat' });
+    // As 0.5.0 left it: version 1, and no connections.
+    sql.exec('DROP TABLE connections');
+    sql.exec("UPDATE settings SET value = '1' WHERE key = 'storage'");
+    const library = new Library(sql, { rooms: rooms().stub });
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('2');
+    expect(library.cards().map((card) => card.id)).toEqual(['plan']);
+    expect(library.settings().OWNER_NAME).toBe('The Octocat');
+    expect(library.actorFor({ person: '583231', client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' })).toMatchObject({ kind: 'agent', agent: 'ChatGPT' });
   });
 });

@@ -118,7 +118,7 @@ describe('undo this commit', () => {
     await engine.commit('Rearrange');
     expect(await engine.undoCommit('#3')).toEqual(['Moved pricing to research/, staff to research/.', 'Put the folders and their order back as they were before #3.']);
     expect(engine.info().tree).toEqual(before);
-    expect(engine.pending()).toEqual([{ ...LAYOUT_CHANGE, change: 'moved', by: ['person'], held: false, included: true }]);
+    expect(engine.pending()).toEqual([{ ...LAYOUT_CHANGE, change: 'moved', makers: [{ kind: 'person', name: 'Karan' }], by: ['person'], held: false, included: true }]);
 
     // Moved again since: it stays, and the order isn't touched.
     await engine.commit('Undo #3');
@@ -153,7 +153,7 @@ describe('undo this commit', () => {
     await engine.commit('Change instructions');
     expect(await engine.undoCommit('#3')).toEqual(['Put the AI instructions back as they were before #3.']);
     expect(engine.instructions()).toBe('Be brief.');
-    expect(engine.pending()).toEqual([{ ...INSTRUCTIONS_CHANGE, change: 'modified', by: ['person'], held: false, included: true }]);
+    expect(engine.pending()).toEqual([{ ...INSTRUCTIONS_CHANGE, change: 'modified', makers: [{ kind: 'person', name: 'Karan' }], by: ['person'], held: false, included: true }]);
     await engine.setInstructions('Be kind.');
     expect(await engine.undoCommit('#3')).toEqual(['The AI instructions changed since #3, so they stay as they are.']);
     expect(readInstructions(await store.read('AGENTS.md'))).toBe('Be kind.');

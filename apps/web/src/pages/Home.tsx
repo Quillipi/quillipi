@@ -20,6 +20,7 @@ import { api } from '../api';
 import { follow } from '../frame/Rail';
 import { Band, TopBar } from '../frame/TopBar';
 import { cn } from '../lib/cn';
+import { listed } from '../makers';
 import { type NotebookOrder, backups, getStarted, madeByAgent, plural, sortNotebooks } from '../news';
 import { href } from '../router';
 import { loadHome, useShelf } from '../store';
@@ -451,7 +452,7 @@ function Sections({ cards }: { cards: NotebookCard[] }) {
                   <td className={cn(CELL, 'pl-3')}>
                     <SectionName card={card} id={mark.id} title={mark.title} folder={mark.folder} />
                   </td>
-                  <td className={cn(CELL, 'max-md:hidden')}>{mark.agent ? <Person name="AI and you" agent /> : <Person name="You" login={me?.login} />}</td>
+                  <td className={cn(CELL, 'max-md:hidden')}>{mark.agent ? <Person name={changers(mark)} agent /> : <Person name="You" login={me?.login} />}</td>
                   <td className={cn(CELL, 'pr-4')}>
                     {tab === 'review' ? (
                       <Pill tone="agent">
@@ -556,6 +557,12 @@ function SectionName({ card, id, title, folder }: { card: NotebookCard; id: stri
 }
 
 /** Who, as a face and a name. */
+/** Who made a section's uncommitted changes: its AIs by name, and you. A room's report from before 0.6.0 doesn't name them. */
+function changers(mark: SectionMark): string {
+  if (!mark.agents?.length) return 'AI and you';
+  return listed([...mark.agents, ...(mark.person ? ['you'] : [])]);
+}
+
 export function Person({ name, agent = false, login }: { name: string; agent?: boolean; login?: string }) {
   return (
     <span className={cn('flex min-w-0 items-center gap-2', agent && 'text-agent')}>

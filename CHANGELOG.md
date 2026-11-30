@@ -4,6 +4,30 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.6.0 (2026-11-30)
+
+**Every AI by its name**: each AI app's sign-in is now a connection of its own, such as ChatGPT,
+Codex or Claude via Claude Code, and the work it hasn't committed carries that name. When several
+AIs work in one notebook, each commits only its own work.
+
+- **Each AI commits only what it changed last.** A paragraph ChatGPT changed after Claude is left
+  for ChatGPT, which commits it, and Claude is told so; a paragraph you changed too waits for you,
+  as before. Before, one AI's commit could carry another AI's unfinished work under its own name.
+- **Names on every change**: the margin's card says who changed a paragraph, such as ✦ ChatGPT,
+  then you; the History panel names the AI after each uncommitted change; the tabs, the tree, Home
+  and the bell say which AIs changed what.
+- **Connected AIs on the Agents page**: each AI with where it signs in from and when it was last
+  used, and a ··· menu to **Rename** it (to tell two apart, such as Claude Code · laptop) or
+  **Disconnect** it. A disconnected AI stops within about a minute; what it hasn't committed
+  stays, marked with its name, for you to commit or undo. A second sign-in of an app with the same
+  name is called, say, Cursor (2). An AI can't take your name.
+- **Your apps keep working** with no new sign-in: an app that signed in before gets its connection
+  on its next call, under the name it was credited by.
+- **Upgrade**: the library and every notebook move to storage version 2, so an older Quillipi
+  can't open them after this update. Uncommitted work an AI made before it shows as "AI (before
+  the update)", and any AI may commit it, as before.
+- The laptop program tells apps apart by the name each gives, as before.
+
 ## 0.5.0 (2026-11-25)
 
 **Any AI app can connect, not only Claude**: ChatGPT (on chatgpt.com, and in the ChatGPT desktop

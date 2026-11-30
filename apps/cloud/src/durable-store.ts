@@ -30,10 +30,12 @@ export const CHUNK_BYTES = 512 * 1024;
 /**
  * The shape of a room's storage that this code reads and writes: these tables, and what the room
  * keeps in them (the working files, the engine's local state, the mirror's state). 1 is the shape
- * rooms have kept since step 2.4, including those from before it was recorded. A release that
+ * rooms kept from step 2.4, including those from before it was recorded. 2 (0.6.0): the engine's
+ * local state names each uncommitted block's makers by their connection (`makers`, which version 1
+ * called `touches`), and the engine moves a room's state forward when it opens it. A release that
  * changes the shape raises this and moves older rooms forward when it opens them.
  */
-export const ROOM_STORAGE = 1;
+export const ROOM_STORAGE = 2;
 
 /** A table every version keeps, holding the storage version under the key `storage`. */
 const META = 'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)';
@@ -418,8 +420,12 @@ export class StorageTooNew extends Error {}
  * Quillipi wrote it. `table` is the database's own (key, value) table, which every version keeps, and
  * the version is kept there under the key `storage`. A database written by a newer Quillipi is refused
  * and left as it is: a Quillipi going back to an older release can never damage what the newer one
- * wrote. No recorded version means version 1, the shape kept before versions were recorded; a
- * release that raises the version moves older databases forward here.
+ * wrote. No recorded version means version 1, the shape kept before versions were recorded.
+ *
+ * An older database is moved forward: its version is raised here, so the older Quillipi won't open
+ * it again, and the code that opens it brings its shape up to date. Every version's additions so far
+ * are made the same way on every open (new tables, and the engine's state as it is read), so there is
+ * nothing more to run here.
  */
 export function claimStorage(sql: SqlDatabase, table: 'meta' | 'settings', version: number, what: string): void {
   const saved = sql.exec(`SELECT value FROM ${table} WHERE key = 'storage'`).toArray()[0]?.value;
@@ -429,6 +435,7 @@ export function claimStorage(sql: SqlDatabase, table: 'meta' | 'settings', versi
     throw new StorageTooNew(`${what} was saved by a newer Quillipi (storage version ${found}; this one reads up to ${version}). Update this Quillipi to its newest release; nothing was changed.`);
   }
   if (saved === undefined) sql.exec(`INSERT INTO ${table} (key, value) VALUES ('storage', ?)`, String(version));
+  else if (found < version) sql.exec(`UPDATE ${table} SET value = ? WHERE key = 'storage'`, String(version));
 }
 
 /** A Durable Object's own SQLite database, as the stores here use it. */

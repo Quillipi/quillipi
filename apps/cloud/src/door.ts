@@ -3,19 +3,21 @@
  * token from sign-in. Each request gets a fresh MCP server on the SDK's web-standard transport,
  * stateless with plain JSON replies, as on the laptop, so nothing is kept between requests. One
  * address serves every notebook: each tool takes `notebook`, the library (library.ts) says which
- * room that is, and the call goes to that notebook's Durable Object. The door has one tool of its
- * own, create_notebook.
+ * room that is and which connection is calling, and the call goes to that notebook's Durable
+ * Object as that connection. The door has one tool of its own, create_notebook.
  */
+import type { OAuthResourceContext } from '@cloudflare/workers-oauth-provider';
+import { type AgentRef, agentActor } from '@inklog/core';
 import { createMcpServer, instructions } from '@inklog/engine';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { z } from 'zod';
 import pkg from '../package.json';
 import type { Env } from './env.js';
-import { type Directory, LIBRARY_NAME, MAX_TITLE } from './library.js';
+import { type Caller, type Directory, LIBRARY_NAME, MAX_TITLE } from './library.js';
 
 /** What sign-in stores with an app's grant, and the door gets with each of its requests. */
 export interface DoorProps {
-  /** How the app's work is credited, such as "Claude via claude.ai" or "ChatGPT". */
+  /** The app's name, as its sign-in credits it, such as "Claude via claude.ai" or "ChatGPT": its connection's first name. */
   agent: string;
 }
 
@@ -44,17 +46,17 @@ interface Opening {
 export const door = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (request.method !== 'POST') return Response.json({ error: 'Use POST.' }, { status: 405, headers: { allow: 'POST' } });
-    const { agent } = ctx.props as DoorProps;
+    const caller = callerOf(ctx as OAuthResourceContext<DoorProps>);
     const opening = await openingOf(request);
     // The list of notebooks goes in the instructions, which an app reads once, when it connects.
     let text = instructions();
     if (opening) {
       text = await instructionsFor(env);
       // One line per connection, so Cloudflare's logs show which app came, as what, and how.
-      console.log(`Connected: ${agent}, as ${describeApp(opening)}.`);
+      console.log(`Connected: ${typeof caller === 'string' ? caller : caller.app}, as ${describeApp(opening)}.`);
     }
-    const server = createMcpServer({ call: (tool, args, by) => callTool(env, by, tool, args) }, pkg.version, {
-      agent: () => agent,
+    // Calls are made as the caller's connection, which the library names (callTool).
+    const server = createMcpServer({ call: (tool, args) => callTool(env, caller, tool, args) }, pkg.version, {
       instructions: text,
       extraArgs: { notebook: z.string().optional() },
       tools: { create_notebook: CREATE_NOTEBOOK },
@@ -71,25 +73,30 @@ export function library(env: Env) {
   return env.LIBRARY.get(env.LIBRARY.idFromName(LIBRARY_NAME));
 }
 
-/** Runs a tool: create_notebook in the library, any other in its notebook's room. `notebook` belongs to the door, not to the tool. */
-export async function callTool(env: Env, agent: string, tool: string, args: unknown): Promise<string> {
-  if (tool === 'create_notebook') return createNotebook(env, agent, (args ?? {}) as { title?: string; about?: string; github?: string });
+/**
+ * Runs a tool: create_notebook in the library, any other in its notebook's room. `notebook` belongs
+ * to the door, not to the tool. A caller from the door is made an actor by the library, in the same
+ * call that finds the notebook; the dev routes name an agent themselves.
+ */
+export async function callTool(env: Env, who: Caller | AgentRef, tool: string, args: unknown): Promise<string> {
+  if (tool === 'create_notebook') return createNotebook(env, who, (args ?? {}) as { title?: string; about?: string; github?: string });
   const { notebook, ...toolArgs } = (args ?? {}) as { notebook?: string };
   // map names the notebooks, so an app that kept the instructions from when it connected still learns of new ones.
-  const { id, shared, directory } = await library(env).route(notebook, tool === 'map');
-  return room(env, id).runTool(id, agent, tool, toolArgs, { shared, directory });
+  const { id, shared, directory, actor } = await library(env).route(notebook, tool === 'map', isCaller(who) ? who : undefined);
+  return room(env, id).runTool(id, actor ?? agentActor(who as AgentRef), tool, toolArgs, { shared, directory });
 }
 
-async function createNotebook(env: Env, agent: string, { title, about, github }: { title?: string; about?: string; github?: string }): Promise<string> {
+async function createNotebook(env: Env, who: Caller | AgentRef, { title, about, github }: { title?: string; about?: string; github?: string }): Promise<string> {
+  const actor = isCaller(who) ? await library(env).actorFor(who) : agentActor(who);
   if (github !== undefined) {
-    const { card, status } = await library(env).add({ repo: github, by: agent, byAgent: true });
+    const { card, status } = await library(env).add({ repo: github, by: actor.agent, byAgent: true });
     return `Added notebook ${card.id} from GitHub. ${status} Tools wait until the import is done; pass notebook: "${card.id}".`;
   }
   if (!title?.trim()) throw new Error('Give the new notebook a title, or `github` to add one from GitHub.');
-  const card = await library(env).create({ title, ...(about ? { about } : {}), by: agent, byAgent: true });
+  const card = await library(env).create({ title, ...(about ? { about } : {}), by: actor.agent, byAgent: true });
   const { shared, directory } = await library(env).route(card.id, true);
   // Its map and its About section come with the reply, so the AI can write at once without another call.
-  const map = await room(env, card.id).runTool(card.id, agent, 'map', { read: ['about'] }, { shared, directory });
+  const map = await room(env, card.id).runTool(card.id, actor, 'map', { read: ['about'] }, { shared, directory });
   // The room has a GitHub mirror only with the App, its key and the organization (notebook-object.ts).
   const backup =
     env.GITHUB_APP_ID && env.GITHUB_APP_PRIVATE_KEY && env.GITHUB_OWNER
@@ -100,6 +107,21 @@ async function createNotebook(env: Env, agent: string, { title, about, github }:
 
 function room(env: Env, id: string) {
   return env.NOTEBOOK.get(env.NOTEBOOK.idFromName(id));
+}
+
+/**
+ * Who is calling: the person and the app's client ID, which workers-oauth-provider puts beside
+ * every token it checks, those of sign-ins from before 0.6.0 included, and the app's name from its
+ * sign-in. Without them, the app is known by its name alone.
+ */
+function callerOf(ctx: OAuthResourceContext<DoorProps>): Caller | string {
+  const { agent } = ctx.props;
+  const { userId, clientId } = ctx.auth ?? {};
+  return userId && clientId ? { person: userId, client: clientId, app: agent } : agent;
+}
+
+function isCaller(who: Caller | AgentRef): who is Caller {
+  return typeof who === 'object' && 'client' in who;
 }
 
 /** The instructions with the notebooks there are: their IDs in the first paragraph, which some apps read alone, and their titles at the end. */
