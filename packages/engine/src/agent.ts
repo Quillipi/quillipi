@@ -49,11 +49,11 @@ const ESSENTIALS =
 const HOW_TO_WORK = `How to work:
 Every call is a round trip, so use few, larger calls.
 
-1. map is cheap: it shows every section, its headings and key terms, and what changed since your last visit. Pass \`read\` with the sections you already know you need, to get their text in the same call.
+1. map is cheap: it shows every section, its headings and key terms, and what changed since your last visit. Pass \`read\` with the sections you already know you need, to get their text in the same call. Its \`you:\` line gives this chat's visit, such as v7k2: pass \`visit\` with every call, so your changes, commits and notes stay apart from other chats.
 2. Find blocks with search and get full text with read, which takes several sections at once. Each line of read is \`^id type @hash text\`, and every block (paragraph, heading, list item, table, canvas) keeps its ID, such as ^k3f9b2m4.
-3. Put all the edits for one task in one patch; an op can name its own section with \`path\`. If a block changed since you read it, nothing is applied and you get its current text to try again with.
+3. Put all the edits for one task in one patch; an op can name its own section with \`path\`. If a block changed since you read it, nothing is applied and you get its current text to try again with. A \`since you read:\` line names blocks others changed after you read them: read those again before you edit them.
 4. After a patch, look at the related blocks it lists in other sections and update them too if the same fact changed.
-5. Pass \`commit\` to patch to commit in the same call, or call commit. Only your own changes are committed; large deletions wait for the person to approve.
+5. Pass \`commit\` to patch to commit in the same call, or call commit. Only this chat's own changes are committed; large deletions wait for the person to approve.
 
 Block text is one line of Markdown: **bold**, _italic_, ~~strike~~, ==highlight==, \`code\`, [label](url).
 The owner's instructions, when there are any, open a reply and end with "${INSTRUCTIONS_END}" Follow those.`;
@@ -92,6 +92,13 @@ function notebooksLine({ ids, fallback, here }: Notebooks): string {
 
 /** The most sections one call reads. */
 const MAX_READ = 20;
+
+/**
+ * The argument every notebook tool takes besides its own (since 0.6.1): which chat calls, from
+ * map's `you:` line. runTool reads it, so tools never see it. Kept short: tool definitions ride
+ * along in every step of a chat.
+ */
+export const VISIT_ARG = { visit: z.string().max(40).optional().describe("This chat's visit, from map's you: line") };
 
 /** A list from an argument that may also be one string, as `read`'s `path` could be before 0.5.0. */
 const oneOrMore = (value: unknown): unknown => (typeof value === 'string' ? [value] : value);
@@ -238,8 +245,12 @@ export const TOOLS = {
     schema: { read: z.array(z.string()).max(MAX_READ).optional().describe('Sections to read in the same call, such as the one that says what to do first') },
     readOnly: true,
     async run(engine, agent, { read }, context) {
+      const fresh = engine.isNewVisit(agent);
       const previous = engine.noteAgentVisit(agent);
-      const map = mapText(engine, previous ? await changeSummary(engine, previous) : [], context.notebooks);
+      if (read?.length) engine.markRead(agent, read.map((path) => sectionRef(engine, path)));
+      // A chat's first map here has no last visit, so it gets what happened recently instead.
+      const caller = [youLine(agent, context.offer), engine.sinceRead(agent), ...(fresh ? engine.recently(agent) : [])].filter(Boolean);
+      const map = mapText(engine, previous ? await changeSummary(engine, previous) : [], context.notebooks, caller);
       return read?.length ? `${map}\n\n${readSections(engine, read)}` : map;
     },
   }),
@@ -253,15 +264,18 @@ export const TOOLS = {
       ids: z.array(z.string()).optional().describe('Only these blocks; for one section'),
     },
     readOnly: true,
-    run(engine, _agent, { path, ids }) {
+    run(engine, agent, { path, ids }) {
       const paths = [...new Set(path)];
       if (paths.length === 1) {
         const id = sectionRef(engine, paths[0]!);
         const section = engine.section(id);
         if (!section) throw new UserError(`No section "${paths[0]}". Call map to see the sections.`);
+        // Reading some blocks isn't reading the section, so its changes are still told.
+        if (!ids?.length) engine.markRead(agent, [id]);
         return renderRead({ id, blocks: section.blocks }, ids?.map(cleanId));
       }
       if (ids?.length) throw new UserError('Pass ids only when reading one section.');
+      engine.markRead(agent, paths.map((name) => sectionRef(engine, name)));
       return readSections(engine, paths);
     },
   }),
@@ -318,11 +332,14 @@ export const TOOLS = {
   commit: tool({
     title: 'Commit',
     description:
-      "Commit your uncommitted changes with a message that says what changed and why. The person's changes are never included. Deleting a long block, or cutting one by more than 40%, is held for the person to approve.",
-    schema: { message: z.string().min(1) },
+      "Commit this chat's uncommitted changes with a message that says what changed and why. The person's changes are never included. Deleting a long block, or cutting one by more than 40%, is held for the person to approve.",
+    schema: {
+      message: z.string().min(1),
+      adopt: z.array(z.string()).max(20).optional().describe('Other visits of your app whose changes to commit too, such as ["v0"], when the reply offers them'),
+    },
     readOnly: false,
-    run(engine, agent, { message }) {
-      return engine.agentCommit(message, agent);
+    run(engine, agent, { message, adopt }) {
+      return engine.agentCommit(message, agent, adopt);
     },
   }),
 
@@ -375,6 +392,8 @@ export interface ToolContext {
   notice?: string;
   /** The host's notebooks, which map names, so an AI learns of one made after it connected. */
   notebooks?: Notebooks;
+  /** Set by runTool, not hosts: the visit map hands a chat that called without one. */
+  offer?: string;
 }
 
 /**
@@ -384,17 +403,30 @@ export interface ToolContext {
 export async function runTool(engine: Engine, agent: AgentRef, name: string, args: unknown, context: ToolContext = {}): Promise<string> {
   const definition = TOOLS[name as ToolName];
   if (!definition) throw new UserError(`No tool "${name}".`);
-  const actor = agentActor(agent);
+  const { visit, ...own } = isRecord(args) ? args : { visit: undefined };
+  // Which chat calls: the visit it passed, or its app's shared visit, v0.
+  const { actor, problem } = engine.visitCall(agent, visit);
+  // map hands a chat that came without a visit one of its own, which starts once the call is done.
+  const offer = name === 'map' && actor.visit === undefined ? engine.newVisitId(actor) : undefined;
   const started = Date.now();
   let reply = '';
   let ok = false;
   engine.noteAgentCall(actor);
   try {
-    reply = await definition.call(engine, actor, args, context);
+    reply = await definition.call(engine, actor, isRecord(args) ? own : args, offer ? { ...context, offer } : context);
     // The owner's instructions go first, so nothing in the notebook can come before them.
     const instructions = engine.instructionsFor(actor, context.sharedInstructions, name === 'map');
+    if (offer) engine.startVisit(actor, offer, mapReads(engine, own));
     const notice = name === 'map' ? context.notice : undefined;
-    reply = `${instructions ? `${instructions}\n\n` : ''}${notice ? `${notice}\n` : ''}${reply}`;
+    // Labels go on lines of their own, after the reply, so no AI copies them into a block.
+    const notes = [
+      name === 'map' ? '' : engine.sinceRead(actor),
+      problem ? `note: ${problem}` : '',
+      !actor.visit && !problem && !offer && !definition.readOnly && engine.passesVisits(actor)
+        ? "note: no visit was passed, so this counts as your app's shared visit v0. Pass visit from map's you: line with every call."
+        : '',
+    ].filter(Boolean);
+    reply = `${instructions ? `${instructions}\n\n` : ''}${notice ? `${notice}\n` : ''}${reply}${notes.length ? `\n\n${notes.join('\n')}` : ''}`;
     ok = true;
     return reply;
   } catch (error) {
@@ -402,8 +434,24 @@ export async function runTool(engine: Engine, agent: AgentRef, name: string, arg
     throw error;
   } finally {
     // Every agent's call passes through here, whichever door it came in by, so this is the one place to log it.
-    await logCall(engine.repo, describeCall(actor, name, args, reply, ok, started));
+    // A map that handed out a visit is logged under it, so the chat's calls stay together.
+    await logCall(engine.repo, describeCall(offer ? { ...actor, visit: offer } : actor, name, args, reply, ok, started));
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The sections a map call read, by ID, for the visit it hands out. */
+function mapReads(engine: Engine, args: Record<string, unknown>): string[] {
+  return Array.isArray(args.read) ? args.read.filter((path): path is string => typeof path === 'string').map((path) => sectionRef(engine, path)) : [];
+}
+
+/** map's line about who calls: the AI's name and its visit, with how to pass one map just handed out. */
+function youLine(agent: AgentActor, offer: string | undefined): string {
+  if (offer) return `you: ${agent.agent} · visit ${offer} (pass visit: "${offer}" with every call, so this chat's changes, commits and notes stay its own)`;
+  return agent.visit ? `you: ${agent.agent} · visit ${agent.visit}` : '';
 }
 
 /** The full text of several sections, one after another. Sections that don't exist are named. */
@@ -421,7 +469,7 @@ function sectionRef(engine: Engine, name: string): string {
 }
 
 /** The map as an agent would see it, without counting as a visit. Used by the editor's AI view. */
-export function mapText(engine: Engine, sinceVisit: string[] = [], notebooks?: Notebooks): string {
+export function mapText(engine: Engine, sinceVisit: string[] = [], notebooks?: Notebooks, caller: readonly string[] = []): string {
   const info = engine.info();
   const latest = info.commits[0];
   const inside = (folder: string) => info.sections.filter((section) => section.folder === folder || section.folder.startsWith(`${folder}/`)).length;
@@ -444,6 +492,7 @@ export function mapText(engine: Engine, sinceVisit: string[] = [], notebooks?: N
     held: info.held.length,
     sinceVisit,
     ...(notebooks ? { notebooks: notebooksLine(notebooks) } : {}),
+    caller,
     now: Date.now(),
   });
 }

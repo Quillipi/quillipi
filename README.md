@@ -93,7 +93,9 @@ beside the bell, does it at once. What you typed is saved first.
   40%, it waits for you at the top of the History panel, where you can approve or undo it.
   Agents also leave alone any paragraph you typed in during the last few seconds. Each AI commits
   only the changes it made last: another AI's unfinished work stays uncommitted under that AI's
-  name, and a paragraph you changed too waits for you.
+  name, and a paragraph you changed too waits for you. Two chats of one app are told apart too:
+  each chat gets its own visit from `map` and commits only its own work, and an AI is told when
+  others changed a section it read.
 - **AI instructions:** press AI instructions on a notebook's overview and write how AIs should
   work there, such as "Write completely and correctly. Say what you didn't check." Every agent
   gets them at the top of `map`, the first call of every chat, and again after 30 minutes. No

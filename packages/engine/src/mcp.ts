@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { jsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/types.js';
 import type { ZodRawShape } from 'zod';
-import { INSTRUCTIONS, TOOLS } from './agent.js';
+import { INSTRUCTIONS, TOOLS, VISIT_ARG } from './agent.js';
 
 /** Where tool calls run: in this process, or in the Quillipi process that owns the folder. */
 export interface ToolHost {
@@ -85,7 +85,8 @@ export function createMcpServer(host: ToolHost, version: string, options: McpSer
     });
 
   const tools = [
-    ...Object.entries(TOOLS).map(([name, definition]) => [name, { ...definition, schema: { ...definition.schema, ...options.extraArgs } }] as const),
+    // Every notebook tool takes which chat calls, its visit, besides the host's own arguments.
+    ...Object.entries(TOOLS).map(([name, definition]) => [name, { ...definition, schema: { ...definition.schema, ...options.extraArgs, ...VISIT_ARG } }] as const),
     ...Object.entries(options.tools ?? {}),
   ];
   for (const [name, definition] of tools) {

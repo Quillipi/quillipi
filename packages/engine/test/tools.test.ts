@@ -43,6 +43,8 @@ describe('the tools as apps see them', () => {
       expect(schema, tool.name).not.toMatch(/"(oneOf|anyOf|allOf)"/);
       // Codex shrinks a schema past 5,000 bytes by cutting its descriptions.
       expect(schema.length, tool.name).toBeLessThan(5000);
+      // Which chat calls (0.6.1), on every tool, the laptop's included.
+      expect(Object.hasOwn(tool.inputSchema.properties ?? {}, 'visit'), tool.name).toBe(true);
     }
     // patch was 3.7 KB as a union of five shapes, the largest by far.
     expect(JSON.stringify(tools.find((tool) => tool.name === 'patch')!.inputSchema).length).toBeLessThan(2200);

@@ -16,6 +16,8 @@ export interface CallRecord {
   agent: string;
   /** The connection it called through, where that isn't its name (in the cloud, since 0.6.0). */
   connection?: string;
+  /** The chat it called from, when it passed its visit or map handed it one (since 0.6.1). */
+  visit?: string;
   tool: string;
   /** The section the call named, if it named one. */
   target?: string;
@@ -41,6 +43,7 @@ export function describeCall(agent: AgentRef, tool: string, args: unknown, reply
     at: started,
     agent: actor.agent,
     ...(actor.connection !== actor.agent ? { connection: actor.connection } : {}),
+    ...(actor.visit ? { visit: actor.visit } : {}),
     tool,
     ...(target ? { target: target.slice(0, 120) } : {}),
     sent: estimateTokens(JSON.stringify(args ?? {})),
@@ -104,24 +107,27 @@ function parseCall(line: string): CallRecord | undefined {
 
 export interface CallSession {
   agent: string;
+  /** The chat's visit, when it had one. */
+  visit?: string;
   start: number;
   end: number;
   calls: CallRecord[];
 }
 
 /**
- * Groups calls into sessions: one connection's calls, until it pauses for SESSION_GAP_MS. A session
- * is named by the latest name its connection worked under.
+ * Groups calls into sessions: one chat's calls, until it pauses for SESSION_GAP_MS. A chat is a
+ * connection's visit, or for calls without one, the connection. A session is named by the latest
+ * name its connection worked under.
  */
 export function sessionsOf(calls: readonly CallRecord[]): CallSession[] {
   const open = new Map<string, CallSession>();
   const sessions: CallSession[] = [];
   for (const call of [...calls].sort((a, b) => a.at - b.at)) {
-    const connection = call.connection ?? call.agent;
-    let session = open.get(connection);
+    const chat = `${call.connection ?? call.agent}${call.visit ? `#${call.visit}` : ''}`;
+    let session = open.get(chat);
     if (!session || call.at - session.end > SESSION_GAP_MS) {
-      session = { agent: call.agent, start: call.at, end: call.at, calls: [] };
-      open.set(connection, session);
+      session = { agent: call.agent, ...(call.visit ? { visit: call.visit } : {}), start: call.at, end: call.at, calls: [] };
+      open.set(chat, session);
       sessions.push(session);
     }
     session.agent = call.agent;
@@ -152,7 +158,7 @@ export function renderCalls(calls: readonly CallRecord[], { days, time = localTi
     const failed = session.calls.filter((call) => !call.ok).length;
     lines.push(
       '',
-      `${time(session.start)} to ${sameDay(session.start, session.end) ? clock(session.end) : time(session.end)} · ${session.agent} · ${count(session.calls.length, 'call')} · ${tokens(sum(session.calls, 'returned'))} tokens returned`,
+      `${time(session.start)} to ${sameDay(session.start, session.end) ? clock(session.end) : time(session.end)} · ${session.agent}${session.visit ? ` (visit ${session.visit})` : ''} · ${count(session.calls.length, 'call')} · ${tokens(sum(session.calls, 'returned'))} tokens returned`,
       `  ${byTool(session.calls)}`,
     );
     if (failed) lines.push(`  ${count(failed, 'call')} failed`);

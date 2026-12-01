@@ -174,7 +174,10 @@ describe('two AI apps in one notebook', () => {
     expect(pendingSections).toEqual([{ id: 'about', title: 'About', folder: '', count: 2, agent: true, agents: ['Claude via claude.ai', 'ChatGPT'], person: false }]);
 
     expect(text(await claude.callTool({ name: 'commit', arguments: { notebook: NOTEBOOK, message: 'Claude was here' } }))).toBe('✓ committed #2: Claude was here');
-    expect(text(await gpt.callTool({ name: 'commit', arguments: { notebook: NOTEBOOK, message: 'ChatGPT was here' } }))).toBe('✓ committed #3: ChatGPT was here');
+    // ChatGPT read the section before Claude's line came, so it is told, once, by Claude's name.
+    expect(text(await gpt.callTool({ name: 'commit', arguments: { notebook: NOTEBOOK, message: 'ChatGPT was here' } }))).toMatch(
+      /^✓ committed #3: ChatGPT was here\n\nsince you read: about \^[a-z2-9]{8} new by Claude via claude\.ai$/,
+    );
     const history = text(await gpt.callTool({ name: 'history', arguments: { notebook: NOTEBOOK } }));
     expect(history).toMatch(/^#3 · .* · The Octocat \(ChatGPT\): ChatGPT was here$/m);
     expect(history).toMatch(/^#2 · .* · The Octocat \(Claude via claude\.ai\): Claude was here$/m);
@@ -259,5 +262,38 @@ describe('the Agents page', () => {
     const after = await agentsOf(browser);
     expect(after.map((agent) => agent.id).sort()).toEqual(before.map((agent) => agent.id).sort());
     expect(after.filter((agent) => agent.signedIn)).toHaveLength(1);
+  });
+});
+
+describe('two chats of one app (M2, visits)', () => {
+  it('are told apart through the door by the visit map hands out: each keeps its own commits, and hears of the other’s changes', async () => {
+    const c = await cloud({}, { rooms: 'real' });
+    const claude = await connect(c, new TestApp('Claude', CLAUDE_AI));
+    const visitIn = (map: string) => /^you: Claude via claude\.ai · visit (v[0-9a-z]{4}) \(pass visit/m.exec(map)![1]!;
+    const one = visitIn(text(await claude.callTool({ name: 'map', arguments: { notebook: NOTEBOOK, read: ['about'] } })));
+    const two = visitIn(text(await claude.callTool({ name: 'map', arguments: { notebook: NOTEBOOK } })));
+    expect(one).not.toBe(two);
+
+    const about = text(await claude.callTool({ name: 'read', arguments: { notebook: NOTEBOOK, path: ['about'], visit: two } }));
+    const insert = (words: string, visit: string) => ({ notebook: NOTEBOOK, visit, path: 'about', ops: [{ op: 'insert', after: block(about, 'About').id, text: words }] });
+    await claude.callTool({ name: 'patch', arguments: insert('The first chat was here.', one) });
+    // The second chat read the section before the first chat's line came, so its next reply says so.
+    expect(text(await claude.callTool({ name: 'patch', arguments: insert('The second chat was here.', two) }))).toMatch(
+      new RegExp(`\\n\\nsince you read: about \\^[a-z2-9]{8} new by your other chat ${one}$`),
+    );
+    // The first chat read it with its first map, under the visit that map handed out, so it hears of the second's line too.
+    expect(text(await claude.callTool({ name: 'commit', arguments: { notebook: NOTEBOOK, visit: one, message: 'The first chat' } }))).toMatch(
+      new RegExp(`^✓ committed #2: The first chat\\n\\nsince you read: about \\^[a-z2-9]{8} new by your other chat ${two}$`),
+    );
+    expect(text(await claude.callTool({ name: 'commit', arguments: { notebook: NOTEBOOK, visit: two, message: 'The second chat' } }))).toMatch(/^✓ committed #3: The second chat/);
+  });
+
+  it('carry a chat’s visit into a notebook it makes', async () => {
+    const c = await cloud({}, { rooms: 'real' });
+    const claude = await connect(c, new TestApp('Claude', CLAUDE_AI));
+    const made = text(await claude.callTool({ name: 'create_notebook', arguments: { title: 'Gym rollup', visit: 'v7k2a' } }));
+    expect(made).toMatch(/\nyou: Claude via claude\.ai · visit v7k2a\n/);
+    // Without one, the new notebook's map hands one out.
+    expect(text(await claude.callTool({ name: 'create_notebook', arguments: { title: 'Gym plan' } }))).toMatch(/\nyou: Claude via claude\.ai · visit v[0-9a-z]{4} \(pass visit/);
   });
 });

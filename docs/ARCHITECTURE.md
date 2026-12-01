@@ -420,6 +420,48 @@ History is real Git through isomorphic-git, so people don't need Git installed.
   'agent', an AI from before the update, is shown as such and goes with any AI's commit, as then.
   Visits and when each AI last got the owner's instructions are kept by maker key too, moved from
   the AI's name the first time it comes back.
+- **Visits** (since 0.6.1, step M2). A visit is one chat: `v` and 4 letters or digits, such as
+  `v7k2`. A map called without one hands the chat one in its `you:` line (`you: Claude via
+  claude.ai · visit v7k2 (pass visit: "v7k2" with every call…)`), and every tool takes an optional
+  `visit` (`VISIT_ARG`, which `createMcpServer` adds to every notebook tool, the laptop's included;
+  `runTool` takes it out of the arguments, so tools never see it). A call without one, or with
+  `v0`, is the connection's shared visit, v0, as every call was before; one that isn't Quillipi's
+  shape counts as v0 and its reply says so. An AI with a visit has the maker key
+  `ai:<connection>#v7k2`; v0's is `ai:<connection>`, M1's key, so makers from 0.6.0 are v0's
+  work. Per visit (`LocalState.visits`, with `seen` and `instructed` by the same key): its first
+  and last call, its own 'since your last visit', the owner's instructions on its own clock, and the
+  sections it read. The visit map hands out starts where that map left v0 (`startVisit`): the same
+  last visit, the instructions as just given and the sections that map read, so passing it back
+  costs nothing twice. A visit this notebook hasn't seen, such as one handed out in another
+  notebook, starts here: its first call gets the instructions, whichever tool it is, and its first
+  map has `recently:` (the last three commits and what others haven't committed) in place of
+  'since your last visit'. A visit from another connection is a visit of the caller's own
+  connection, since keys hold the connection, so no app can act as another.
+- **An AI's commit takes its own chat's blocks**: those whose last maker is its visit (or v0), as
+  above. One another chat of the same app changed after it is left 'for your other chat v9pq'.
+  `adopt` on `commit` names other visits of the same app whose blocks go in too: v0 at any time
+  (work a chat did when it forgot its visit), an earlier chat once idle for 30 minutes
+  (`IDLE_VISIT_MS`); the reply offers them ('1 change(s) are from your earlier chat v9pq, idle 2h;
+  pass adopt: ["v9pq"]…'). A person's words are never adopted. In the app, two chats of one app are
+  one name (`made()` keeps each name once, where the later is).
+- **Since you read.** Each block's last change is stamped (`LocalState.stamps`: the change count,
+  the maker key, when, and whether it was edited, added or deleted; `changeCount` numbers every
+  change). Reading a whole section with `read`, or with map's `read`, marks it with the change
+  count. Every later reply, from any tool, ends with one line naming the blocks others changed in
+  sections the chat read, since it read them and since it was last told: `since you read: overview
+  ^p1 ^p4 changed, ^p9 new by ChatGPT · pricing deleted` (in map, after `you:`). Each change is
+  told once; reading the section again starts afresh. Others are named as people read them, or as
+  'your other chat v9pq' and "your app's shared visit v0".
+- **Limits.** A visit is forgotten 30 days after its last call, and one map handed out but never
+  passed back after 2 hours, unless it has uncommitted work; past 500 per notebook, those unused
+  longest go first, and their `seen` and `instructed` go with them. A visit keeps its latest 50 read
+  marks. Stamps are kept for 7 days, the newest 5,000 at most (looked over every 10 minutes); names
+  are kept for stamped makers too, so a chat is told who even after a commit. All of it is local
+  state, never committed. The storage version doesn't change: 0.6.0 reads 0.6.1's state, keeping
+  what it doesn't know, though its AIs can't commit blocks a visit made (the person can).
+- A write without a visit, from an app that has passed visits before (`passesVisits`), ends with a
+  reminder; an app that never passes one never sees it. The call log records each call's visit
+  (map's handed-out one included), and `quillipi calls` groups a session by chat.
 - Commit numbers (#1, #2…) are positions in history, used in the editor and in agent text.
 - **Undo this commit** (`Engine.undoCommit`, the editor's `POST undo`) turns a commit's changes
   back into uncommitted changes, credited to the person. Each section is merged three ways with
@@ -919,8 +961,9 @@ more AIs, is where it is going. What is in place for that, and what comes next:
   only the blocks it changed last. Each notebook is one Durable Object, which takes its changes one
   at a time. Releases carry storage versions, so the shape that adds members can move every
   notebook forward, and never back.
-- **Next**, in Design: many AIs and people at once (the InkLog notebook): chats told apart by a
-  visit each (M2), commits that snapshot their blocks and credit every AI that shared one (M3),
+- **In place since 0.6.1**: chats told apart by a visit each (M2), with their own commits, last
+  visits, instructions and 'since you read' notes.
+- **Next**, in Design: many AIs and people at once (the InkLog notebook): commits that snapshot their blocks and credit every AI that shared one (M3),
   merges instead of refusals when two AIs edit one block (M4), a person and an AI on one block
   (M5), and modes and limits per connection (M6). Then members with roles (owner, editor, viewer)
   per notebook; a key per person in makers, where today `person` is the one owner and commits are
@@ -1036,6 +1079,15 @@ are remembered per notebook in local storage.
   rooms, two apps in one notebook each committing only its own work under its own name, an app
   whose connection is made on its first call, an app that names itself after the owner, and the
   Agents page renaming and disconnecting, with the disconnected AI's work kept and credited.
+- Chats told apart (0.6.1): `packages/engine/test/visits.test.ts` has map handing out a visit,
+  the visit starting where that map left off, a visit new to the notebook (instructions on any
+  first call, `recently:`), a last visit and the instructions per chat, two chats of one app each
+  committing only its own, an app that never passes visits working as before, the reminder and
+  adopting v0, a visit from another app, a visit of the wrong shape, 'since you read' (once, new
+  and deleted blocks, the person, another chat, a deleted section, v0), adopting an idle chat,
+  what is kept across a reopen, the limits and expiry, and the call log's chats.
+  `connections.test.ts` runs two chats of claude.ai through the door and a visit carried into a
+  notebook `create_notebook` makes.
 - `packages/engine/test/instructions.test.ts` and `undo.test.ts`: AI instructions (when agents get
   them, across a restart, shared ones first, that no tool can change them, committing them) and
   undo this commit (later edits kept, sections made and deleted, moves, the order, instructions),

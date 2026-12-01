@@ -12,11 +12,16 @@ export type Author = 'person' | 'agent';
  * An AI app at work: the name its work is credited by, and the connection it works through. In the
  * cloud a connection is one app's sign-in, kept in the library (apps/cloud/src/library.ts); on the
  * laptop an app is known by the name it gives, so there its connection is that name.
+ *
+ * A visit is one chat of that app (since 0.6.1): a short ID such as `v7k2`, which map hands out and
+ * the AI passes back with every call, so two chats of one app are told apart. Without one, the call
+ * is the connection's shared visit, `v0`, as every call was before.
  */
 export interface AgentActor {
   kind: 'agent';
   agent: string;
   connection: string;
+  visit?: string;
 }
 
 export type Actor = { kind: 'person' } | AgentActor;

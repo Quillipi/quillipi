@@ -181,6 +181,7 @@ describe('the door, for every app', () => {
       expect(schema, tool.name).not.toMatch(/"(oneOf|anyOf|allOf)"/);
       expect(schema.length, tool.name).toBeLessThan(5000);
       expect(Object.hasOwn(tool.inputSchema.properties ?? {}, 'notebook'), tool.name).toBe(tool.name !== 'create_notebook');
+      expect(Object.hasOwn(tool.inputSchema.properties ?? {}, 'visit'), tool.name).toBe(true);
       expect(tool.title, tool.name).toBeTruthy();
       expect(tool.annotations).toMatchObject({ title: tool.title, openWorldHint: false, readOnlyHint: ['map', 'read', 'search', 'changes', 'compare', 'history'].includes(tool.name) });
     }

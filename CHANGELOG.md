@@ -4,6 +4,29 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.6.1 (2026-12-01)
+
+**Every chat by itself**: two chats of one AI app, such as two claude.ai chats or Claude Code on
+two computers, are now told apart, so one chat never commits the other's unfinished work.
+
+- **A visit for each chat.** `map` gives a chat its visit, such as `v7k2`, in a new `you:` line,
+  and every tool takes it back as `visit`. Each chat then has its own "since your last visit", gets
+  your AI instructions on its own clock, and commits only its own changes; a paragraph another chat
+  of the same app changed after it is left for that chat. An app that never passes its visit works
+  as before.
+- **Told what changed since it read.** When someone else changes a section an AI read, the AI's
+  next reply, from any tool, ends with a line such as `since you read: pricing ^p1 changed by
+  ChatGPT`, once, so it reads it again before building on old text.
+- **Work a chat left behind.** `commit` takes `adopt`, such as `["v9pq"]`, for the uncommitted
+  work of an earlier chat of the same app once it has been idle for 30 minutes, or `["v0"]` for
+  changes a chat made without its visit; the commit's reply offers them. Your words are never
+  adopted, and you can still commit or undo any of it in the History panel.
+- **A chat's first map in a notebook** says what happened recently, the last three commits and
+  what others haven't committed, in place of "since your last visit".
+- `quillipi calls` lists each chat as its own session.
+- Each tool's definition is about 15 tokens longer, for `visit`. Nothing to set up: your apps get
+  the new argument on their next connection. The storage versions don't change.
+
 ## 0.6.0 (2026-11-30)
 
 **Every AI by its name**: each AI app's sign-in is now a connection of its own, such as ChatGPT,

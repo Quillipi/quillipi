@@ -206,9 +206,9 @@ describe('notebooks from before 0.6.0', () => {
     // Claude's visit was kept by its name: map still says what changed since.
     expect(await runTool(engine, CLAUDE, 'map', {})).toContain('since your last visit: overview: 2 edited');
     await engine.flush();
-    // Kept under its connection now, and no longer under its name.
+    // Kept under its connection now, and no longer under its name; the visit that map handed out starts from it.
     const { seen } = JSON.parse((await store.read('.inklog/state.json'))!);
-    expect(Object.keys(seen)).toEqual(['ai:c1aaaaaa']);
+    expect(Object.keys(seen)).toEqual(['ai:c1aaaaaa', expect.stringMatching(/^ai:c1aaaaaa#v[0-9a-z]{4}$/)]);
   });
 });
 

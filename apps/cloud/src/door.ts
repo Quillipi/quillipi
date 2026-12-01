@@ -8,7 +8,7 @@
  */
 import type { OAuthResourceContext } from '@cloudflare/workers-oauth-provider';
 import { type AgentRef, agentActor } from '@inklog/core';
-import { createMcpServer, instructions } from '@inklog/engine';
+import { VISIT_ARG, createMcpServer, instructions } from '@inklog/engine';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { z } from 'zod';
 import pkg from '../package.json';
@@ -33,6 +33,7 @@ export const CREATE_NOTEBOOK = {
     title: z.string().max(MAX_TITLE).optional().describe('Such as "Gym rollup"'),
     about: z.string().max(300).optional().describe('One line on what it is for'),
     github: z.string().optional().describe("A repo's name, to add instead of making one"),
+    ...VISIT_ARG,
   },
   readOnly: false,
 };
@@ -79,14 +80,21 @@ export function library(env: Env) {
  * call that finds the notebook; the dev routes name an agent themselves.
  */
 export async function callTool(env: Env, who: Caller | AgentRef, tool: string, args: unknown): Promise<string> {
-  if (tool === 'create_notebook') return createNotebook(env, who, (args ?? {}) as { title?: string; about?: string; github?: string });
+  if (tool === 'create_notebook') return createNotebook(env, who, (args ?? {}) as NewNotebook);
   const { notebook, ...toolArgs } = (args ?? {}) as { notebook?: string };
   // map names the notebooks, so an app that kept the instructions from when it connected still learns of new ones.
   const { id, shared, directory, actor } = await library(env).route(notebook, tool === 'map', isCaller(who) ? who : undefined);
   return room(env, id).runTool(id, actor ?? agentActor(who as AgentRef), tool, toolArgs, { shared, directory });
 }
 
-async function createNotebook(env: Env, who: Caller | AgentRef, { title, about, github }: { title?: string; about?: string; github?: string }): Promise<string> {
+interface NewNotebook {
+  title?: string;
+  about?: string;
+  github?: string;
+  visit?: string;
+}
+
+async function createNotebook(env: Env, who: Caller | AgentRef, { title, about, github, visit }: NewNotebook): Promise<string> {
   const actor = isCaller(who) ? await library(env).actorFor(who) : agentActor(who);
   if (github !== undefined) {
     const { card, status } = await library(env).add({ repo: github, by: actor.agent, byAgent: true });
@@ -95,8 +103,9 @@ async function createNotebook(env: Env, who: Caller | AgentRef, { title, about, 
   if (!title?.trim()) throw new Error('Give the new notebook a title, or `github` to add one from GitHub.');
   const card = await library(env).create({ title, ...(about ? { about } : {}), by: actor.agent, byAgent: true });
   const { shared, directory } = await library(env).route(card.id, true);
-  // Its map and its About section come with the reply, so the AI can write at once without another call.
-  const map = await room(env, card.id).runTool(card.id, actor, 'map', { read: ['about'] }, { shared, directory });
+  // Its map and its About section come with the reply, so the AI can write at once without another
+  // call, as the chat's visit when it passed one, which carries on in the new notebook.
+  const map = await room(env, card.id).runTool(card.id, actor, 'map', { read: ['about'], ...(visit ? { visit } : {}) }, { shared, directory });
   // The room has a GitHub mirror only with the App, its key and the organization (notebook-object.ts).
   const backup =
     env.GITHUB_APP_ID && env.GITHUB_APP_PRIVATE_KEY && env.GITHUB_OWNER

@@ -43,6 +43,7 @@ import {
   countChanges,
   diffBlocks,
   folderItems,
+  formatAgo,
   folderNames,
   frontMatterId,
   isReservedName,
@@ -112,6 +113,27 @@ const INSTRUCTIONS_EVERY_MS = 30 * 60_000;
  */
 const UNUSED_ASSET_MS = 24 * 60 * 60_000;
 
+const DAY_MS = 24 * 60 * 60_000;
+/** A visit's ID, as Quillipi makes them: 'v' and 4 letters or digits. */
+const VISIT_ID = /^v[0-9a-z]{4}$/;
+/** What a visit's ID is called in a maker key, after the connection: `ai:<connection>#v7k2`. */
+const VISIT_IN_KEY = /#(v[0-9a-z]{4})$/;
+/** A visit's record stays this long after its last call, and while it has uncommitted work. */
+const VISIT_KEPT_MS = 30 * DAY_MS;
+/** A visit map handed out that no call has passed back yet is forgotten after this long. */
+const OFFER_KEPT_MS = 2 * 60 * 60_000;
+/** The most visits one notebook keeps; past it, those unused longest without uncommitted work go first. */
+const MAX_VISITS = 500;
+/** The most sections a visit's read marks keep, the latest read. */
+const MAX_READ_MARKS = 50;
+/** A chat idle this long can have its uncommitted work adopted by another chat of the same app. */
+export const IDLE_VISIT_MS = 30 * 60_000;
+/** Who last changed each block is kept this long, for at most this many blocks, for 'since you read'. */
+const STAMP_KEPT_MS = 7 * DAY_MS;
+const MAX_STAMPS = 5000;
+/** How often old stamps are looked for. */
+const STAMP_TIDY_MS = 10 * 60_000;
+
 /**
  * Who made a change, as local state keeps it (a maker key): the person, or an AI by its connection,
  * `ai:<connection>`. Teams will add a person's ID after `person`.
@@ -165,6 +187,32 @@ interface LocalState {
   visited?: number;
   /** The agent that used the tools last, and when, for Home's status card. */
   lastAgent?: { agent: string; at: number };
+  /** Each AI chat at work here, by its maker key: its visit, or its connection's shared visit v0 (since 0.6.1). */
+  visits?: Record<string, VisitRecord>;
+  /** Who last changed each block, and when: section → block ID → stamp. For 'since you read'. */
+  stamps?: Record<string, Record<string, Stamp>>;
+  /** Counts the changes to blocks; stamps and read marks are numbers on it. */
+  changeCount?: number;
+}
+
+/** One AI chat: when it called first and last, and which sections it read when. */
+interface VisitRecord {
+  first: number;
+  last: number;
+  /** A call passed this visit back, so the app passes visits; one map only handed out isn't yet. */
+  passed?: boolean;
+  /** The sections it read, by the change count when it read them, the latest last. */
+  read?: Record<string, number>;
+  /** The change count when it was last told what others changed in a section, so it is told once. */
+  told?: Record<string, number>;
+}
+
+/** The last change to a block: its number on the change count, its maker key, when, and what it did. */
+interface Stamp {
+  n: number;
+  by: string;
+  at: number;
+  how: 'edited' | 'added' | 'deleted';
 }
 
 /** Every section of one commit: their blocks and their files, by section ID. */
@@ -234,8 +282,10 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   private typing = new Map<string, number>();
   private writeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private repoTimer?: ReturnType<typeof setTimeout>;
-  /** Each AI's latest call, by its maker key, for who is working here now. */
+  /** Each AI's latest call, by its connection's maker key, for who is working here now. */
   private agentsSeen = new Map<string, { name: string; at: number }>();
+  /** When old stamps were last looked for. */
+  private stampsTidied = 0;
   private activity: Activity[] = [];
   /** Commits run one at a time. */
   private committing: Promise<unknown> = Promise.resolve();
@@ -539,7 +589,9 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /** Makers as people read them, by name, and the kinds among them. */
   private made(keys: readonly string[]): Pick<PendingChange, 'makers' | 'by'> {
-    const makers = keys.map((key): Maker => ({ kind: key === PERSON_KEY ? 'person' : 'agent', name: this.nameOf(key) }));
+    const named = keys.map((key): Maker => ({ kind: key === PERSON_KEY ? 'person' : 'agent', name: this.nameOf(key) }));
+    // Two chats of one app are one name to people, placed where the later of them is.
+    const makers = named.filter((maker, index) => !named.slice(index + 1).some((other) => other.kind === maker.kind && other.name === maker.name));
     return { makers, by: [...new Set(makers.map((maker) => maker.kind))] };
   }
 
@@ -904,22 +956,29 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   }
 
   /**
-   * Commits the agent's own changes: those it made last, where no person also made changes. A
-   * change another AI made after it is left for that AI to commit, and one a person also made is
-   * left for the person. Risky changes (long deletions, big cuts) are held until the person
-   * approves them. Changes from before 0.6.0, whose AI isn't known, go with any AI's commit, as
-   * they did then. The arrangement goes in on the same terms.
+   * Commits the agent's own changes: those its chat (its visit) made last, where no person also
+   * made changes. A change another AI, or another chat of the same app, made after it is left for
+   * that one to commit, and one a person also made is left for the person. `adopt` names other
+   * visits of the same app whose changes go in too: v0, the app's shared visit, at any time, and
+   * an earlier chat once it has been idle for 30 minutes. Risky changes (long deletions, big cuts)
+   * are held until the person approves them. Changes from before 0.6.0, whose AI isn't known, go
+   * with any AI's commit, as they did then. The arrangement goes in on the same terms.
    */
-  async agentCommit(message: string, agent: AgentRef): Promise<string> {
+  async agentCommit(message: string, agent: AgentRef, adopt: readonly string[] = []): Promise<string> {
     const actor = agentActor(agent);
     const me = this.seeAgent(actor);
+    const notes: string[] = [];
+    const takes = new Set([me, EARLIER_AI, ...this.adopted(actor, adopt, notes)]);
     const pending = this.pending().map((change) => ({ change, keys: this.makerKeys(change.section, change.key) }));
-    const last = (keys: readonly string[]) => keys.at(-1);
-    const madeLast = (keys: readonly string[]) => last(keys) === me || last(keys) === EARLIER_AI;
-    const madeAny = (keys: readonly string[]) => keys.includes(me) || keys.includes(EARLIER_AI);
+    const last = (keys: readonly string[]) => keys.at(-1)!;
+    const madeLast = (keys: readonly string[]) => takes.has(last(keys));
+    const madeAny = (keys: readonly string[]) => keys.some((key) => takes.has(key));
     const mine = pending.filter(({ change, keys }) => madeLast(keys) && !keys.includes(PERSON_KEY) && !change.held).map(({ change }) => change);
     const forPerson = pending.filter(({ keys }) => madeAny(keys) && keys.includes(PERSON_KEY)).map(({ change }) => change);
     const forOthers = pending.filter(({ keys }) => madeAny(keys) && !madeLast(keys) && !keys.includes(PERSON_KEY));
+    // Work of this app's other chats that this one never touched, which it may adopt.
+    const app = connectionKey(me);
+    const adoptable = pending.filter(({ keys }) => !madeAny(keys) && !keys.includes(PERSON_KEY) && connectionKey(last(keys)) === app);
     const lines: string[] = [];
     const included = new Set<string>();
 
@@ -944,16 +1003,46 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       if (commit) lines.unshift(`✓ committed #${commit.number}: ${message}`);
     }
     if (!lines.length) lines.push('Nothing of yours to commit.');
+    lines.push(...notes);
     if (forPerson.length) {
       const what = forPerson.some((change) => change.section === LAYOUT_CHANGE.section && change.key === LAYOUT_CHANGE.key) ? ' (the folders and order among them)' : '';
       lines.push(`Left ${forPerson.length} change(s)${what} uncommitted for ${this.person.name}, who also made changes there.`);
     }
-    const others = new Map<string, number>();
-    for (const { keys } of forOthers) others.set(this.nameOf(last(keys)!), (others.get(this.nameOf(last(keys)!)) ?? 0) + 1);
-    for (const [name, count] of others) lines.push(`Left ${count} change(s) uncommitted for ${name}, who changed them after you and commits them.`);
-    this.logActivity(actor.agent, lines[0]);
+    for (const [key, count] of countBy(forOthers.map(({ keys }) => last(keys)))) {
+      lines.push(`Left ${count} change(s) uncommitted for ${this.whoFor(key, me)}, who changed them after you and commits them.`);
+    }
+    for (const [key, count] of countBy(adoptable.map(({ keys }) => last(keys)))) {
+      const visit = visitOf(key);
+      const record = this.state.visits?.[key];
+      if (!visit && actor.visit) {
+        lines.push(`${count} change(s) are under your app's shared visit v0, made without passing a visit; pass adopt: ["v0"] to commit them if they are yours.`);
+      } else if (visit && record && Date.now() - record.last >= IDLE_VISIT_MS) {
+        lines.push(`${count} change(s) are from your earlier chat ${visit}, idle ${formatAgo(record.last, Date.now()).replace(/ ago$/, '')}; pass adopt: ["${visit}"] to commit them.`);
+      }
+    }
+    this.logActivity(actor.agent, lines[0]!);
     this.repoChanged();
     return lines.join('\n');
+  }
+
+  /** The maker keys of the visits an AI asked to adopt that it may: its app's, and idle unless v0. Says why of any it may not. */
+  private adopted(actor: AgentActor, asked: readonly string[], notes: string[]): string[] {
+    const keys: string[] = [];
+    for (const raw of new Set(asked.map(cleanVisit))) {
+      const visit = raw === 'v0' ? undefined : raw;
+      if (visit === actor.visit) continue;
+      if (visit !== undefined && !VISIT_ID.test(visit)) {
+        notes.push(`Can't adopt "${raw.slice(0, 20)}": a visit is v0 or v and 4 letters or digits, such as v7k2.`);
+        continue;
+      }
+      const key = makerKey({ ...actor, visit });
+      const record = this.state.visits?.[key];
+      if (visit && !record) notes.push(`Can't adopt ${visit}: your app has no chat ${visit} in this notebook.`);
+      else if (visit && record && Date.now() - record.last < IDLE_VISIT_MS) {
+        notes.push(`Can't adopt ${visit} yet: it called ${formatAgo(record.last, Date.now())}, so it may still be at work. A chat can be adopted after 30 idle minutes.`);
+      } else keys.push(key);
+    }
+    return keys;
   }
 
   /** Every tool call: who called, for the presence line in the editor and Home's status card. */
@@ -971,9 +1060,12 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    */
   private seeAgent(actor: AgentActor): string {
     const key = makerKey(actor);
-    this.agentsSeen.set(key, { name: actor.agent, at: Date.now() });
-    if (this.state.names?.[key] !== undefined && this.state.names[key] !== actor.agent) {
-      this.state.names[key] = actor.agent;
+    const app = connectionKey(key);
+    // Who is here is told by app: two chats of one app are one name to people.
+    this.agentsSeen.set(app, { name: actor.agent, at: Date.now() });
+    for (const [other, name] of Object.entries(this.state.names ?? {})) {
+      if (connectionKey(other) !== app || name === actor.agent) continue;
+      this.state.names![other] = actor.agent;
       this.repoChanged();
     }
     return key;
@@ -983,7 +1075,15 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   private nameOf(key: string): string {
     if (key === PERSON_KEY) return this.person.name;
     if (key === EARLIER_AI) return EARLIER_AI_NAME;
-    return this.state.names?.[key] ?? key.replace(/^ai:/, '');
+    return this.state.names?.[key] ?? this.state.names?.[connectionKey(key)] ?? connectionKey(key).replace(/^ai:/, '');
+  }
+
+  /** A maker as an AI reads it in its replies: you, another chat of your app, or by name. */
+  private whoFor(key: string, me: string): string {
+    if (key === me) return 'you';
+    if (key === PERSON_KEY || key === EARLIER_AI || connectionKey(key) !== connectionKey(me)) return this.nameOf(key);
+    const visit = visitOf(key);
+    return visit ? `your other chat ${visit}` : "your app's shared visit v0";
   }
 
   /** The agent that used the tools last, and when, kept across restarts. */
@@ -1004,11 +1104,194 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const actor = agentActor(agent);
     const key = this.seeAgent(actor);
     // Before 0.6.0 a visit was kept under the agent's name; its first visit since moves it to its key.
-    const previous = this.state.seen[key] ?? this.state.seen[actor.agent];
-    delete this.state.seen[actor.agent];
+    const previous = this.state.seen[key] ?? (actor.visit ? undefined : this.state.seen[actor.agent]);
+    if (!actor.visit) delete this.state.seen[actor.agent];
     if (this.head) this.state.seen[key] = this.head;
     this.repoChanged();
     return previous;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Visits: one chat, one ID (since 0.6.1)
+
+  /**
+   * Starts an AI's call: which of its app's chats it is, from the visit it passed, and when that
+   * chat called. A call without one, or with `v0`, is the app's shared visit, as every call was
+   * before visits. A visit that isn't Quillipi's shape counts as v0, and `problem` says so. A visit
+   * this notebook hasn't seen, such as one map handed out in another notebook, starts here.
+   */
+  visitCall(agent: AgentRef, given?: unknown): { actor: AgentActor; problem?: string } {
+    const app = sharedVisit(agent);
+    let visit: string | undefined;
+    let problem: string | undefined;
+    if (typeof given === 'string' && given.trim()) {
+      const id = cleanVisit(given);
+      if (VISIT_ID.test(id)) visit = id;
+      else if (id !== 'v0') problem = `visit "${given.trim().slice(0, 20)}" isn't one Quillipi gave (v and 4 letters or digits), so this call counts as your app's shared visit v0.`;
+    }
+    const actor: AgentActor = visit ? { ...app, visit } : app;
+    const now = Date.now();
+    const visits = (this.state.visits ??= {});
+    const key = makerKey(actor);
+    if (!visits[key]) {
+      visits[key] = { first: now, last: now };
+      this.tidyVisits(now);
+    }
+    visits[key]!.last = now;
+    if (visit) visits[key]!.passed = true;
+    this.repoChanged();
+    return problem ? { actor, problem } : { actor };
+  }
+
+  /** A new visit's ID for one of an app's chats, unlike any the app has here. */
+  newVisitId(agent: AgentRef): string {
+    const app = connectionKey(makerKey(agentActor(agent)));
+    for (;;) {
+      const visit = `v${newId().slice(0, 4)}`;
+      if (!this.state.visits?.[`${app}#${visit}`]) return visit;
+    }
+  }
+
+  /**
+   * Starts the visit map handed out in a call without one: it begins where that call left the
+   * app's shared visit, with the same 'since your last visit', the owner's instructions as just
+   * given, and the sections that call read, so passing it back costs nothing twice.
+   */
+  startVisit(from: AgentRef, visit: string, read: readonly string[]): void {
+    const shared = sharedVisit(from);
+    const fromKey = makerKey(shared);
+    const key = makerKey({ ...shared, visit });
+    const now = Date.now();
+    const marks = this.state.visits?.[fromKey]?.read ?? {};
+    const copied = Object.fromEntries(read.flatMap((section) => (marks[section] === undefined ? [] : [[section, marks[section]!]])));
+    (this.state.visits ??= {})[key] = { first: now, last: now, ...(Object.keys(copied).length ? { read: copied } : {}) };
+    const seen = this.state.seen[fromKey];
+    if (seen) this.state.seen[key] = seen;
+    const instructed = this.state.instructed?.[fromKey];
+    if (instructed) this.state.instructed = { ...this.state.instructed, [key]: { ...instructed } };
+    this.tidyVisits(now);
+    this.repoChanged();
+  }
+
+  /** Whether this is the first call of a visit here: one passed back, with no record of what it saw. */
+  isNewVisit(agent: AgentRef): boolean {
+    const actor = agentActor(agent);
+    return actor.visit !== undefined && this.state.seen[makerKey(actor)] === undefined;
+  }
+
+  /** Whether the AI's app passes visits back, so a call without one is worth a reminder. */
+  passesVisits(agent: AgentRef): boolean {
+    const app = connectionKey(makerKey(agentActor(agent)));
+    return Object.entries(this.state.visits ?? {}).some(([key, record]) => record.passed && connectionKey(key) === app);
+  }
+
+  /** Notes that an AI read whole sections now, so it is told what others change in them after. */
+  markRead(agent: AgentRef, sections: readonly string[]): void {
+    const record = this.state.visits?.[makerKey(agentActor(agent))];
+    if (!record) return;
+    const read = { ...record.read };
+    for (const section of sections) {
+      if (!this.sections.has(section)) continue;
+      // Deleted first, so the latest read is last and the oldest go first past the limit.
+      delete read[section];
+      read[section] = this.state.changeCount ?? 0;
+      if (record.told) delete record.told[section];
+    }
+    const kept = Object.entries(read).slice(-MAX_READ_MARKS);
+    record.read = Object.fromEntries(kept);
+    this.repoChanged();
+  }
+
+  /**
+   * What others changed in the sections this AI's chat read, since it read them and since it was
+   * last told, as one line for its reply; '' when nothing. Each change is told once.
+   */
+  sinceRead(agent: AgentRef): string {
+    const me = makerKey(agentActor(agent));
+    const record = this.state.visits?.[me];
+    if (!record?.read) return '';
+    const now = this.state.changeCount ?? 0;
+    const parts: string[] = [];
+    for (const [section, mark] of Object.entries(record.read)) {
+      if (!this.sections.has(section)) {
+        parts.push(`${section} deleted`);
+        delete record.read[section];
+        if (record.told) delete record.told[section];
+        continue;
+      }
+      const from = Math.max(mark, record.told?.[section] ?? 0);
+      const byWho = new Map<string, Record<Stamp['how'], string[]>>();
+      for (const [block, stamp] of Object.entries(this.state.stamps?.[section] ?? {})) {
+        if (stamp.n <= from || stamp.by === me) continue;
+        const who = this.whoFor(stamp.by, me);
+        const found = byWho.get(who) ?? { edited: [], added: [], deleted: [] };
+        found[stamp.how].push(`^${block}`);
+        byWho.set(who, found);
+      }
+      if (!byWho.size) continue;
+      for (const [who, { edited, added, deleted }] of byWho) {
+        const what = [listed(edited, 'changed'), listed(added, 'new'), listed(deleted, 'deleted')].filter(Boolean).join(', ');
+        parts.push(`${section} ${what} by ${who}`);
+      }
+      record.told = { ...record.told, [section]: now };
+    }
+    if (!parts.length) return '';
+    this.repoChanged();
+    return `since you read: ${parts.join(' · ')}`;
+  }
+
+  /**
+   * For a chat's first map here, in place of 'since your last visit': the last three commits, and
+   * what others haven't committed yet, by section.
+   */
+  recently(agent: AgentRef): string[] {
+    const me = makerKey(agentActor(agent));
+    const now = Date.now();
+    const lines: string[] = [];
+    const commits = this.commits.slice(0, 3).map((commit) => `#${commit.number} ${commit.agent ?? commit.author} ${formatAgo(commit.at, now)}: ${oneLine(commit.message).slice(0, 80)}`);
+    if (commits.length) lines.push(`recently: ${commits.join(' · ')}`);
+    const bySection = new Map<string, { count: number; names: Set<string> }>();
+    for (const change of this.pending()) {
+      const keys = this.makerKeys(change.section, change.key);
+      if (keys.includes(me)) continue;
+      const entry = bySection.get(change.section || 'folders') ?? { count: 0, names: new Set<string>() };
+      entry.count++;
+      for (const key of keys) entry.names.add(this.nameOf(key));
+      bySection.set(change.section || 'folders', entry);
+    }
+    const uncommitted = [...bySection].map(([section, { count, names }]) => `${section} ${count} (${[...names].join(', ')})`);
+    if (uncommitted.length) lines.push(`uncommitted by others: ${uncommitted.join(' · ')}`);
+    return lines;
+  }
+
+  /**
+   * Keeps visits few and fresh: a visit goes 30 days after its last call, and one map handed out
+   * but never passed back after 2 hours, unless it has uncommitted work; past 500, those unused
+   * longest go first. What was kept for it goes with it.
+   */
+  private tidyVisits(now: number): void {
+    const visits = this.state.visits;
+    if (!visits) return;
+    const busy = new Set([...Object.values(this.state.makers).flatMap((blocks) => Object.values(blocks).flat()), ...(this.state.layout ?? [])]);
+    const drop = (key: string) => {
+      delete visits[key];
+      delete this.state.seen[key];
+      if (this.state.instructed) delete this.state.instructed[key];
+    };
+    for (const [key, record] of Object.entries(visits)) {
+      if (busy.has(key)) continue;
+      const unclaimed = visitOf(key) !== undefined && !record.passed && now - record.last > OFFER_KEPT_MS;
+      if (unclaimed || now - record.last > VISIT_KEPT_MS) drop(key);
+    }
+    const idle = Object.entries(visits)
+      .filter(([key]) => !busy.has(key))
+      .sort(([, a], [, b]) => a.last - b.last);
+    let count = Object.keys(visits).length;
+    for (const [key] of idle) {
+      if (count <= MAX_VISITS) break;
+      drop(key);
+      count--;
+    }
   }
 
   logActivity(agent: string, text: string): void {
@@ -1043,10 +1326,10 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const key = makerKey(actor);
     const version = textFingerprint(text);
     // Kept under the agent's name before 0.6.0, and moved to its key the next time it gets them.
-    const last = this.state.instructed?.[key] ?? this.state.instructed?.[actor.agent];
+    const last = this.state.instructed?.[key] ?? (actor.visit ? undefined : this.state.instructed?.[actor.agent]);
     if (!always && last?.version === version && Date.now() - last.at < INSTRUCTIONS_EVERY_MS) return '';
     const instructed = { ...this.state.instructed };
-    delete instructed[actor.agent];
+    if (!actor.visit) delete instructed[actor.agent];
     instructed[key] = { at: Date.now(), version };
     this.state.instructed = instructed;
     this.repoChanged();
@@ -1385,8 +1668,12 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       if (!Object.keys(makers).length) delete this.state.makers[section];
     }
     if (!pending.has(LAYOUT_KEY)) delete this.state.layout;
-    // Names are kept only for AIs that still have uncommitted changes.
-    const named = new Set([...Object.values(this.state.makers).flatMap((blocks) => Object.values(blocks).flat()), ...(this.state.layout ?? [])]);
+    // Names are kept only for AIs that still have uncommitted changes, or whose recent changes a chat may be told of.
+    const named = new Set([
+      ...Object.values(this.state.makers).flatMap((blocks) => Object.values(blocks).flat()),
+      ...(this.state.layout ?? []),
+      ...Object.values(this.state.stamps ?? {}).flatMap((blocks) => Object.values(blocks).map((stamp) => stamp.by)),
+    ]);
     const names = Object.entries(this.state.names ?? {}).filter(([key]) => named.has(key));
     if (names.length) this.state.names = Object.fromEntries(names);
     else delete this.state.names;
@@ -1421,6 +1708,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     // The actor is now the block's last maker. A block back as the last commit has it has no
     // uncommitted change, so nobody made one: its makers go, and whoever changes it next starts afresh.
     const key = this.noteMaker(actor);
+    this.stamp(id, diff, key);
     const sinceHead = diffBlocks(this.blocksAtHead(id), blocks);
     const differs = new Set([...sinceHead.changes.keys(), ...sinceHead.removed.flatMap((removal) => removal.blocks.map((block) => block.id))]);
     const makers = (this.state.makers[id] ??= {});
@@ -1434,6 +1722,34 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     this.emit('section', { id, version: section.version, blocks, actor });
     this.repoChanged();
     return changed;
+  }
+
+  /** Notes who changed which blocks of a section, for chats that read it before ('since you read'). */
+  private stamp(section: string, diff: ReturnType<typeof diffBlocks>, key: string): void {
+    const n = (this.state.changeCount = (this.state.changeCount ?? 0) + 1);
+    const at = Date.now();
+    const stamps = ((this.state.stamps ??= {})[section] ??= {});
+    for (const [blockId, change] of diff.changes) {
+      if (change !== 'moved') stamps[blockId] = { n, by: key, at, how: change === 'added' ? 'added' : 'edited' };
+    }
+    for (const removal of diff.removed) for (const block of removal.blocks) stamps[block.id] = { n, by: key, at, how: 'deleted' };
+    if (at - this.stampsTidied > STAMP_TIDY_MS) this.tidyStamps(at);
+  }
+
+  /** Keeps stamps for a week, and the newest 5,000 at most. */
+  private tidyStamps(now: number): void {
+    this.stampsTidied = now;
+    const all = Object.entries(this.state.stamps ?? {}).flatMap(([section, blocks]) => Object.entries(blocks).map(([block, stamp]) => ({ section, block, stamp })));
+    const old = all.filter(({ stamp }) => now - stamp.at > STAMP_KEPT_MS);
+    const over = all
+      .filter(({ stamp }) => now - stamp.at <= STAMP_KEPT_MS)
+      .sort((a, b) => a.stamp.n - b.stamp.n)
+      .slice(0, Math.max(0, all.length - old.length - MAX_STAMPS));
+    for (const { section, block } of [...old, ...over]) {
+      const blocks = this.state.stamps![section]!;
+      delete blocks[block];
+      if (!Object.keys(blocks).length) delete this.state.stamps![section];
+    }
   }
 
   private touchLayout(actor: Actor): void {
@@ -1933,8 +2249,44 @@ function readState(text: string | undefined): Partial<LocalState> {
   return touches && !rest.makers ? { ...rest, makers: touches } : rest;
 }
 
+/** An actor's maker key: the person, or an AI by its connection, with its visit when it passed one (`ai:<connection>#v7k2`). */
 function makerKey(actor: Actor): string {
-  return actor.kind === 'person' ? PERSON_KEY : `ai:${actor.connection}`;
+  if (actor.kind === 'person') return PERSON_KEY;
+  return actor.visit ? `ai:${actor.connection}#${actor.visit}` : `ai:${actor.connection}`;
+}
+
+/** An AI as its app's shared visit, v0, whatever visit it came with. */
+function sharedVisit(agent: AgentRef): AgentActor {
+  const { agent: name, connection } = agentActor(agent);
+  return { kind: 'agent', agent: name, connection };
+}
+
+/** The app a maker key belongs to: the key of its connection's shared visit, v0. */
+function connectionKey(key: string): string {
+  return key.replace(VISIT_IN_KEY, '');
+}
+
+/** The visit in a maker key; undefined for the shared visit v0, the person and AIs from before 0.6.0. */
+function visitOf(key: string): string | undefined {
+  return key.startsWith('ai:') ? VISIT_IN_KEY.exec(key)?.[1] : undefined;
+}
+
+/** A visit as an AI may write it: with quotes or spaces, or in capitals. */
+function cleanVisit(visit: string): string {
+  return visit.trim().replace(/^["'`]+|["'`]+$/g, '').toLowerCase();
+}
+
+/** How many times each value comes, in the order they first come. */
+function countBy(values: readonly string[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
+  return counts;
+}
+
+/** Block IDs for 'since you read', such as "^a ^b changed", at most eight and then how many more. */
+function listed(ids: readonly string[], what: string): string {
+  if (!ids.length) return '';
+  return `${ids.slice(0, 8).join(' ')}${ids.length > 8 ? ` and ${ids.length - 8} more` : ''} ${what}`;
 }
 
 /** Makers with `key` as the last: whoever changed it most recently. */
