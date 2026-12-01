@@ -7,6 +7,7 @@ import {
   type AgentActor,
   type AgentRef,
   type Block,
+  type CommitSummary,
   type MapFolder,
   type MapSection,
   type PatchOp,
@@ -249,7 +250,7 @@ export const TOOLS = {
       const previous = engine.noteAgentVisit(agent);
       if (read?.length) engine.markRead(agent, read.map((path) => sectionRef(engine, path)));
       // A chat's first map here has no last visit, so it gets what happened recently instead.
-      const caller = [youLine(agent, context.offer), engine.sinceRead(agent), ...(fresh ? engine.recently(agent) : [])].filter(Boolean);
+      const caller = [youLine(agent, context.offer), engine.sinceRead(agent), engine.wentIn(agent), ...(fresh ? engine.recently(agent) : [])].filter(Boolean);
       const map = mapText(engine, previous ? await changeSummary(engine, previous) : [], context.notebooks, caller);
       return read?.length ? `${map}\n\n${readSections(engine, read)}` : map;
     },
@@ -335,11 +336,12 @@ export const TOOLS = {
       "Commit this chat's uncommitted changes with a message that says what changed and why. The person's changes are never included. Deleting a long block, or cutting one by more than 40%, is held for the person to approve.",
     schema: {
       message: z.string().min(1),
+      sections: z.array(z.string()).max(MAX_READ).optional().describe('Only these sections, for one commit per task; the folders and order go in only without it'),
       adopt: z.array(z.string()).max(20).optional().describe('Other visits of your app whose changes to commit too, such as ["v0"], when the reply offers them'),
     },
     readOnly: false,
-    run(engine, agent, { message, adopt }) {
-      return engine.agentCommit(message, agent, adopt);
+    run(engine, agent, { message, sections, adopt }) {
+      return engine.agentCommit(message, agent, { adopt, sections });
     },
   }),
 
@@ -362,7 +364,7 @@ export const TOOLS = {
       const commits = path ? await engine.sectionHistory(sectionRef(engine, path), limit) : engine.commitList().slice(0, limit);
       if (!commits.length) return path ? `No commits have changed ${path}.` : 'No commits yet.';
       const now = Date.now();
-      return commits.map((commit) => `#${commit.number} · ${formatAgo(commit.at, now)} · ${commit.author}${commit.agent ? ` (${commit.agent})` : ''}: ${commit.message.split('\n')[0]}`).join('\n');
+      return commits.map((commit) => `#${commit.number} · ${formatAgo(commit.at, now)} · ${commit.author}${madeBy(commit)}: ${commit.message.split('\n')[0]}`).join('\n');
     },
   }),
 
@@ -421,6 +423,7 @@ export async function runTool(engine: Engine, agent: AgentRef, name: string, arg
     // Labels go on lines of their own, after the reply, so no AI copies them into a block.
     const notes = [
       name === 'map' ? '' : engine.sinceRead(actor),
+      name === 'map' ? '' : engine.wentIn(actor),
       problem ? `note: ${problem}` : '',
       !actor.visit && !problem && !offer && !definition.readOnly && engine.passesVisits(actor)
         ? "note: no visit was passed, so this counts as your app's shared visit v0. Pass visit from map's you: line with every call."
@@ -446,6 +449,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** The sections a map call read, by ID, for the visit it hands out. */
 function mapReads(engine: Engine, args: Record<string, unknown>): string[] {
   return Array.isArray(args.read) ? args.read.filter((path): path is string => typeof path === 'string').map((path) => sectionRef(engine, path)) : [];
+}
+
+/** Who made a commit, after its author, for history: the AI, and the other AIs it credits, such as " (ChatGPT, with Claude via claude.ai)". */
+function madeBy(commit: CommitSummary): string {
+  const others = commit.coAgents?.length ? `with ${commit.coAgents.join(', ')}` : '';
+  const who = [commit.agent, others].filter(Boolean).join(', ');
+  return who ? ` (${who})` : '';
 }
 
 /** map's line about who calls: the AI's name and its visit, with how to pass one map just handed out. */

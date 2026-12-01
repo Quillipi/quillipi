@@ -2,9 +2,9 @@
  * Who made a change, in the words the app shows (0.6.0): each AI by the name its work is credited
  * by, the person as "you".
  */
-import type { Maker, PendingChange } from '@inklog/core';
+import type { CommitSummary, Maker, PendingChange } from '@inklog/core';
 import { describe, expect, it } from 'vitest';
-import { aiNames, aisIn, lastAi, listed, madeBy } from '../src/makers.js';
+import { aiNames, aisIn, creditOf, lastAi, listed, madeBy, othersThan, ownerOf } from '../src/makers.js';
 
 const chatgpt: Maker = { kind: 'agent', name: 'ChatGPT' };
 const codex: Maker = { kind: 'agent', name: 'Codex' };
@@ -33,5 +33,29 @@ describe('who made a change', () => {
     expect(listed(['ChatGPT'])).toBe('ChatGPT');
     expect(listed(['ChatGPT', 'Codex'])).toBe('ChatGPT and Codex');
     expect(listed(['ChatGPT', 'Codex', 'you'])).toBe('ChatGPT, Codex and you');
+  });
+});
+
+describe('whose a change is, in Now (0.6.2)', () => {
+  it('is its last maker’s, who would commit it, and the person’s when nobody is recorded', () => {
+    expect(ownerOf({ makers: [codex, chatgpt] } as PendingChange)).toEqual(chatgpt);
+    expect(ownerOf({ makers: [chatgpt, karan] } as PendingChange)).toEqual(karan);
+    expect(ownerOf({ makers: [] as Maker[] } as PendingChange)).toEqual({ kind: 'person', name: 'you' });
+  });
+
+  it('names the others who changed it, the person as you', () => {
+    expect(othersThan(chatgpt, [codex, karan, chatgpt])).toEqual(['Codex', 'you']);
+    expect(othersThan(karan, [chatgpt, karan])).toEqual(['ChatGPT']);
+    expect(othersThan(chatgpt, [chatgpt])).toEqual([]);
+  });
+});
+
+describe('who a commit credits (0.6.2)', () => {
+  const commit = (over: Partial<CommitSummary>): CommitSummary => ({ oid: 'a1', number: 3, message: 'Tighten', author: 'Karan', at: 0, ...over });
+
+  it('says who made it, and the other AIs whose changes it holds', () => {
+    expect(creditOf(commit({ agent: 'ChatGPT', coAgents: ['Claude via claude.ai'] }), 'Karan')).toEqual({ who: 'ChatGPT', agent: true, others: ['Claude via claude.ai'] });
+    expect(creditOf(commit({ coAgents: ['Codex'] }), 'Karan')).toEqual({ who: 'You', agent: false, others: ['Codex'] });
+    expect(creditOf(commit({ author: 'Riya' }), 'Karan')).toEqual({ who: 'Riya', agent: false, others: [] });
   });
 });

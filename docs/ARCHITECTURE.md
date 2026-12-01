@@ -8,7 +8,7 @@ This file explains how the code is organised and why. Read it before making larg
 
 **InkLog is Quillipi's code name.** The project was called InkLog until 0.4.0. The name stays where
 changing it would break what already exists, and nowhere people read: the notebook format
-(`inklog.json`, `.inklog/`, the `InkLog-Agent` commit trailer, and the key `inklog` that names a
+(`inklog.json`, `.inklog/`, the `InkLog-Agent` and `InkLog-Co-Agent` commit trailers, and the key `inklog` that names a
 release file's format), the packages (`@inklog/*`, `apps/inklog`), and names a browser keeps
 (cookies such as `__Host-inklog`, local storage keys, the service worker's caches). Everything
 else, from the app to the setup, the agent tools' text and the docs, says Quillipi.
@@ -397,7 +397,9 @@ Only one engine runs per folder. The first `quillipi serve` or `quillipi mcp` pr
 History is real Git through isomorphic-git, so people don't need Git installed.
 
 - A commit is repo-wide. Its author is the person; when an agent made the change, a trailer
-  says so: `InkLog-Agent: Claude via Claude Code`.
+  says so: `InkLog-Agent: Claude via Claude Code`. Since 0.6.2 one `InkLog-Co-Agent: <name>` follows
+  for each other AI whose changes the commit holds, and a person's commit that holds AIs' changes
+  has only those lines (`core/credit.ts`; credit, below).
 - **Partial commits:** people can leave out single changes. The engine builds the staged
   version of each file block by block (`core/partial.ts`) and writes the commit's tree
   directly, so the working files keep everything. Git's index is then reset to the new commit,
@@ -412,8 +414,8 @@ History is real Git through isomorphic-git, so people don't need Git installed.
   An AI is an `AgentActor`: the name its work is credited by and the connection it works through
   (core's `protocol.ts`). So an AI's commit takes only blocks whose last maker is its own
   connection: a block another AI changed after it is left for that AI, which commits it, and the
-  reply says so ('Left 1 change(s) uncommitted for ChatGPT, who changed them after you and commits
-  them.'). No commit carries another app's work. A block put back as the last commit has it loses
+  reply says so ('Left 1 change uncommitted for ChatGPT, who changed it after you and will credit
+  you: overview ^p1.', since 0.6.2). No commit carries another app's work. A block put back as the last commit has it loses
   its makers, so whoever changes it next is its only maker. `PendingChange.makers` names them for
   the app (✦ ChatGPT, then you); `by` keeps only their kinds, for apps from before 0.6.0. Before
   0.6.0 local state kept `touches`, only 'person' or 'agent' per block: it is read as makers, and
@@ -462,6 +464,54 @@ History is real Git through isomorphic-git, so people don't need Git installed.
 - A write without a visit, from an app that has passed visits before (`passesVisits`), ends with a
   reminder; an app that never passes one never sees it. The call log records each call's visit
   (map's handed-out one included), and `quillipi calls` groups a session by chat.
+- **Safe commits** (since 0.6.2, step M3). A commit holds its changes as they were when it was
+  asked for. `commitKeys` takes a `Staged` at once, before waiting for any commit asked for
+  earlier: the keys, every section's blocks and front matter (blocks are never changed in place,
+  so keeping the lists costs nothing), where each file is, the tree, the AI instructions when it
+  takes them, and the change count. `writeCommit` then builds the commit from that on top of the
+  last commit as it is when its turn comes, so two commits asked for at once become two commits in
+  a row, each with its own blocks, and a change made while one waits (by an AI, or the person
+  typing) stays uncommitted, credited to its maker. Before 0.6.2 the commit read the live blocks
+  after waiting its turn and while it read images, so such a change went in under the wrong name.
+- **Numbered changes.** Every change to a block or to the arrangement takes the next number on
+  the change count (`nextChange`). Local state keeps only each block's makers; the engine also
+  keeps, in memory, each uncommitted block's changes with their numbers (`changeLog`, by `section
+  blockId`, the arrangement by its key), read from the makers, numbered 0, the first time they are
+  needed, since no commit waits across a restart. A commit credits the AIs with a change up to its
+  number (`creditFor`), and afterwards (`settle`) a block it took keeps only the changes made after
+  that number, so a later maker stays credited and the committed ones go.
+- **Credit.** The commit's message ends with its trailers (`withCredit`): `InkLog-Agent` for the AI
+  that made it, then one `InkLog-Co-Agent` per other AI with a change in what it took, the first
+  to change first. Two chats of one app are one name; an AI from before 0.6.0 isn't named.
+  `readCredit` reads a last paragraph made wholly of trailer lines, as Git does, so the same words
+  inside a message credit nobody; other trailers there, such as Co-authored-by, stay in the
+  message, and commits from before 0.6.2 read as before. `CommitSummary.coAgents` carries the
+  names, `history` says `Karan (ChatGPT, with Claude via claude.ai)`, and each AI chat whose
+  changes a commit by someone else took is told once, in its next reply from any tool: `your
+  changes went in #158 by ChatGPT (plan ^p1), crediting you` (`VisitRecord.went`, at most 10).
+- **What an AI commits, and what it is told.** `commit` takes `sections` (section IDs, or paths as
+  IDs were before folders): only their changes go in, and the arrangement only without it; the
+  reply names unknown sections and the AI's changes left outside. The same commit asked for again
+  by the same chat within 5 minutes, with nothing new of its own (an app retrying after a timeout),
+  is answered 'Already committed as #157.' (`VisitRecord.committed`). The reply names the blocks it
+  left and for whom: 'Left 2 changes uncommitted for Karan, who also changed them: pricing ^p2
+  ^p7.', '… for ChatGPT, who changed it after you and will credit you: …', and '1 change you worked
+  on waits for Karan's review: …'.
+- **Risky changes are held per maker.** The review looks only at the committing chat's own blocks,
+  and the held change records everyone who made them (`HeldChange.makers`, shown on its card in
+  the app). Approving it commits its changes as they are then, with the AI's message, crediting
+  that AI and every other AI with a change there; the AIs are told where their changes went.
+- **The person's commit** credits the AIs whose changes it holds. A change whose last maker is an
+  AI that changed it less than 2 minutes ago (`WORKING_MS`, core's `protocol.ts`, by the block's
+  stamp; the arrangement is stamped too, under the section "") may still be that AI's work in
+  progress, so it starts unticked: `PendingChange.working` says how many more milliseconds that
+  lasts, and `included` is false until then unless the person ticked it (`LocalState.ticked`,
+  forgotten when that AI changes it again). The app sends the changes it showed ticked with
+  `POST commit` (`keys`), and only those go in, so a change an AI made after the person looked
+  never slips in; the reply's `note` says when that left one out. The app asks for the notebook
+  again when the first of those 2 minutes ends.
+- None of this changes stored data (library 2, room 2): `ticked`, `committed` and `went` are new
+  fields an older Quillipi keeps without reading.
 - Commit numbers (#1, #2…) are positions in history, used in the editor and in agent text.
 - **Undo this commit** (`Engine.undoCommit`, the editor's `POST undo`) turns a commit's changes
   back into uncommitted changes, credited to the person. Each section is merged three ways with
@@ -963,8 +1013,10 @@ more AIs, is where it is going. What is in place for that, and what comes next:
   notebook forward, and never back.
 - **In place since 0.6.1**: chats told apart by a visit each (M2), with their own commits, last
   visits, instructions and 'since you read' notes.
-- **Next**, in Design: many AIs and people at once (the InkLog notebook): commits that snapshot their blocks and credit every AI that shared one (M3),
-  merges instead of refusals when two AIs edit one block (M4), a person and an AI on one block
+- **In place since 0.6.2**: commits that hold their changes as they were when asked for and credit
+  every AI whose changes they hold, in trailers (M3).
+- **Next**, in Design: many AIs and people at once (the InkLog notebook): merges instead of
+  refusals when two AIs edit one block (M4), a person and an AI on one block
   (M5), and modes and limits per connection (M6). Then members with roles (owner, editor, viewer)
   per notebook; a key per person in makers, where today `person` is the one owner and commits are
   made as `OWNER_NAME`; sign-in that lets in members, not one account; and Yjs on the save path for
@@ -996,7 +1048,10 @@ A notebook's pages share one frame: the bar of tabs along the top (`components/T
 first tab is the overview; a tab shows its section's marks, and × when pointed at), then one
 toolbar row (`Toolbar.tsx`, with the Doc, File and AI view switch at its end), then the page, with
 the breadcrumb above the title, and beside it the History panel (`frame/HistoryPanel.tsx`):
-changes waiting for approval, the uncommitted changes with ticks and Commit, and every commit,
+changes waiting for approval, the uncommitted changes with ticks and Commit (since 0.6.2 by who
+changed each last, then by section, with 'still working here' under an AI whose changes start
+unticked), and every commit, named with everyone it credits ('✦ ChatGPT, with Claude via
+claude.ai'),
 each opening in place to what it touched (`GET commit`, worked out once per commit by
 `Engine.commitDetails`) with View this version, Compare with now and Undo this commit. The panel
 holds the notebook's tree (`frame/NotebookTree.tsx`), which is the 21st.dev `animated-file-tree`
@@ -1088,6 +1143,14 @@ are remembered per notebook in local storage.
   what is kept across a reopen, the limits and expiry, and the call log's chats.
   `connections.test.ts` runs two chats of claude.ai through the door and a visit carried into a
   notebook `create_notebook` makes.
+- Safe commits (0.6.2): `packages/engine/test/commits.test.ts` has two commits asked for at once,
+  changes made while a commit waits behind another (an AI's and the person's) and while its own is
+  written, the arrangement and the AI instructions taken when asked, the person's commit as pressed,
+  credit for every AI and each told once, the person's commit crediting AIs, two chats of one app as
+  one name, `sections`, a repeated commit, the blocks left and for whom, holds per maker with their
+  approval, and an AI's work in progress unticked for 2 minutes (the ticks, the arrangement, the
+  app's shown changes). `packages/core/test/credit.test.ts` reads and writes the trailers, old
+  commits included, and `editor-api.test.ts` commits only what the app showed ticked.
 - `packages/engine/test/instructions.test.ts` and `undo.test.ts`: AI instructions (when agents get
   them, across a restart, shared ones first, that no tool can change them, committing them) and
   undo this commit (later edits kept, sections made and deleted, moves, the order, instructions),

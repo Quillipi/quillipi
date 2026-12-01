@@ -105,6 +105,23 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
     };
   }, [id]);
 
+  // An AI's work in progress starts unticked for 2 minutes; when that ends, the notebook is asked
+  // again, so the History panel and the margin tick it without waiting for the next change.
+  const working = info?.pending.reduce((soonest, change) => Math.min(soonest, change.working ?? Infinity), Infinity) ?? Infinity;
+  const infoAt = useApp((state) => state.infoAt);
+  useEffect(() => {
+    if (!Number.isFinite(working)) return;
+    const timer = setTimeout(
+      () =>
+        void api.repo().then(
+          (fresh) => useApp.getState().notebook === id && useApp.getState().setInfo(fresh),
+          () => {},
+        ),
+      Math.max(0, working - (Date.now() - infoAt)) + 250,
+    );
+    return () => clearTimeout(timer);
+  }, [id, working, infoAt]);
+
   if (error) return <Problem error={error} />;
   if (!info || !live || open !== id) return <Notice>Opening…</Notice>;
   return (

@@ -1,5 +1,5 @@
 /** The editor's calls and live connection, answered by the shared EditorApi on a store in memory, as in the cloud. */
-import type { Block, ServerMessage } from '@inklog/core';
+import { type Block, type ServerMessage, blockHash } from '@inklog/core';
 import { describe, expect, it } from 'vitest';
 import { runTool } from '../src/agent.js';
 import { EditorApi, MAX_JSON_BYTES } from '../src/editor-api.js';
@@ -52,6 +52,26 @@ describe('EditorApi', () => {
     expect(await ask(api, 'POST', 'commit', 'x'.repeat(MAX_JSON_BYTES + 1))).toEqual({ status: 400, json: { error: 'That is too large.' } });
     expect(await ask(api, 'GET', 'nothing')).toEqual({ status: 404, json: { error: 'Not found.' } });
     expect(await ask(api, 'GET', 'undo')).toEqual({ status: 404, json: { error: 'Not found.' } });
+  });
+
+  it('commits only the changes the app showed ticked, and says which an AI changed again just now', async () => {
+    const api = await editorApi();
+    const engine = api.engine;
+    const claude = { kind: 'agent', agent: 'Claude via claude.ai', connection: 'c1aaaaaa' } as const;
+    const heading = engine.section('overview')!.blocks[0]!;
+    await runTool(engine, claude, 'patch', { path: 'overview', ops: [{ op: 'insert', after: heading.id, text: 'Price: 999 a month.' }] });
+    await engine.createSection('Notes');
+    const price = engine.section('overview')!.blocks[1]!;
+    // The person ticks Claude's line while Claude is at work, and the app shows it ticked; then Claude changes it again.
+    await ask(api, 'POST', 'include', json({ section: 'overview', key: price.id, included: true }));
+    const shown = engine.pending().filter((change) => change.included).map((change) => `${change.section} ${change.key}`);
+    expect(shown).toContain(`overview ${price.id}`);
+    await runTool(engine, claude, 'patch', { path: 'overview', ops: [{ op: 'replace', id: price.id, base: blockHash(price), text: 'Price: 1,499 a month.' }] });
+
+    const committed = await ask(api, 'POST', 'commit', json({ message: 'Add notes', keys: shown }));
+    expect(committed).toMatchObject({ status: 200, json: { commit: { number: 2 }, note: 'Claude via claude.ai changed one of them just now, so it waits for your next commit.' } });
+    expect(engine.pending().map((change) => change.key)).toEqual([price.id]);
+    expect(await ask(api, 'POST', 'commit', json({ message: 'x', keys: 'all' }))).toEqual({ status: 400, json: { error: 'Send the ticked changes as a list.' } });
   });
 
   it('adds images and serves only files from assets and canvas, sandboxed', async () => {

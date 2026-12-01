@@ -8,7 +8,7 @@ import { type Block, type PendingChange, diffBlocks, diffCanvas, plainText, remo
 import type { Editor } from '@tiptap/core';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { aiNames, listed, madeBy } from '../makers';
+import { aiNames, lastAi, listed, madeBy } from '../makers';
 import { docToBlocks } from './convert';
 
 type Kind = 'added' | 'modified' | 'moved' | 'removed';
@@ -173,6 +173,7 @@ function ChangeCard({ mark, before, keys, changes, section, readOnly, onRevert, 
       </header>
       <ChangeDetails mark={mark} before={before} />
       {held && <p className="muted">Held for your review. Approve it from Commit.</p>}
+      {change && !held && !included && change.working !== undefined && <p className="muted">{lastAi(change.makers) ?? 'An AI'} is still working here, so it isn’t ticked for your commit yet.</p>}
       {!readOnly && (
         <footer>
           <button type="button" onClick={() => onRevert(keys)}>

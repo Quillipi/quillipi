@@ -4,6 +4,40 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.6.2 (2026-12-01)
+
+**Safe commits**: a commit holds its changes as they were when it was asked for, and names every
+AI whose work is in it.
+
+- **Nothing slips into a waiting commit.** A commit takes its changes the moment it is asked for.
+  If it waits behind another commit, or while it is written, a change made meanwhile by an AI or
+  by you stays uncommitted and credited to whoever made it. Before, it could go into that commit
+  under the wrong name. Two commits asked for at once become two commits in a row, each with its
+  own changes.
+- **Credit for every AI.** When ChatGPT commits a paragraph Claude also edited, the commit ends
+  with `InkLog-Agent: ChatGPT` and `InkLog-Co-Agent: Claude via claude.ai`, so GitHub shows it too.
+  Your own commits name the AIs whose changes they hold. History shows "✦ ChatGPT, with Claude via
+  claude.ai" and "You, with ✦ Codex", and an opened commit names everyone. An AI whose changes
+  someone else committed is told once, in its next reply: `your changes went in #158 by ChatGPT
+  (plan ^p1), crediting you`.
+- **Now is grouped by who.** The History panel lists the uncommitted changes under you and each
+  AI, then by section, each with its own tick. An AI's changes from the last 2 minutes start
+  unticked, with "still working here", so its half-done work isn't committed by accident; tick them
+  to include them. Commit takes exactly what is ticked on your screen. When you alone have changes,
+  they show by section, as before.
+- **One commit per task.** `commit` takes `sections`, such as `["pricing"]`, to commit only those
+  sections' changes; the folders and order go in only without it.
+- **Clear replies.** A commit's reply names the blocks it left and for whom ("Left 1 change
+  uncommitted for ChatGPT, who changed it after you and will credit you: plan ^p4."), and what
+  waits for your review. The same commit sent again within 5 minutes, as when an app retries after
+  a timeout, says "Already committed as #157."
+- **Held changes per AI.** A big deletion or cut is held with only the committing AI's own
+  changes, and its card in Waiting for you names everyone who made them. Approving it credits them.
+- `commit`'s definition is about 30 tokens longer, for `sections`; no other tool changes, and
+  nothing needs setting up.
+- The storage versions don't change, so 0.6.1 can still open what 0.6.2 saved. An older Quillipi
+  shows a commit that credits more than one AI as yours, with the credit lines in its message.
+
 ## 0.6.1 (2026-12-01)
 
 **Every chat by itself**: two chats of one AI app, such as two claude.ai chats or Claude Code on

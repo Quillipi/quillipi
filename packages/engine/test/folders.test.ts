@@ -184,7 +184,7 @@ describe('the arrangement in commits', () => {
     await runTool(engine, AGENT, 'organize', { ops: [{ op: 'move', id: 'pricing', in: 'ideas' }] });
     const left = await runTool(engine, AGENT, 'commit', { message: 'Move pricing' });
     expect(left).toContain('Nothing of yours to commit.');
-    expect(left).toContain('Left 1 change(s) (the folders and order among them) uncommitted for Karan');
+    expect(left).toContain('Left 1 change uncommitted for Karan, who also changed it: the folders and order.');
     expect(engine.pending()).toMatchObject([{ key: 'layout', by: ['person', 'agent'] }]);
   });
 

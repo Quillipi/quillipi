@@ -19,6 +19,7 @@ import { editorExtensions } from '../editor/schema';
 import { follow } from '../frame/Rail';
 import { cn } from '../lib/cn';
 import { useLive } from '../live-context';
+import { listed } from '../makers';
 import { madeByAgent, plural } from '../news';
 import { href } from '../router';
 import { useApp, useShelf } from '../store';
@@ -479,7 +480,7 @@ function Row({ to, icon, title, sub, last, none, info }: { to: string; icon: Rea
       </td>
       <td className="w-[200px] py-2.5 pr-3 @max-4xl:hidden">
         {last && (
-          <span className={cn('flex items-center gap-2', last.agent && 'text-agent')}>
+          <span className={cn('flex items-center gap-2', last.agent && 'text-agent')} title={last.coAgents?.length ? `Made by ${who}, with ${listed(last.coAgents)}` : undefined}>
             <Face name={who} agent={Boolean(last.agent)} size={22} className="ring-0" />
             <span className="truncate">{who}</span>
           </span>

@@ -135,7 +135,7 @@ describe('visits: one chat, one ID', () => {
     // Two chats of one app are one name to people.
     expect(engine.pending().find((change) => change.key === line(engine, 'Price').id)?.makers).toEqual([{ kind: 'agent', name: 'Claude via claude.ai' }]);
     expect(await runTool(engine, CLAUDE, 'commit', { message: 'Price again', visit: one.visit })).toBe(
-      `Nothing of yours to commit.\nLeft 1 change(s) uncommitted for your other chat ${two.visit}, who changed them after you and commits them.`,
+      `Nothing of yours to commit.\nLeft 1 change uncommitted for your other chat ${two.visit}, who changed it after you and will credit you: overview ^${line(engine, 'Price').id}.`,
     );
     expect(await runTool(engine, CLAUDE, 'commit', { message: 'Pune, and the price', visit: two.visit })).toMatch(/^✓ committed #4: Pune, and the price/);
     expect(engine.pending()).toEqual([]);
@@ -273,7 +273,9 @@ describe('adopting an earlier chat’s work', () => {
     await edit(engine, CLAUDE, undefined, 'Price', 'Price: 1,299 a month.');
     const section = engine.section('overview')!;
     engine.save('overview', section.version, section.blocks.map((block) => (block.text.startsWith('Price') ? { ...block, text: 'Price: 1,199 a month.' } : block)));
-    expect(await runTool(engine, CLAUDE, 'commit', { message: 'x', visit, adopt: ['v0'] })).toBe('Nothing of yours to commit.\nLeft 1 change(s) uncommitted for Karan, who also made changes there.');
+    expect(await runTool(engine, CLAUDE, 'commit', { message: 'x', visit, adopt: ['v0'] })).toBe(
+      `Nothing of yours to commit.\nLeft 1 change uncommitted for Karan, who also changed it: overview ^${line(engine, 'Price').id}.`,
+    );
   });
 });
 

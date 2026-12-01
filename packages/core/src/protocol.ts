@@ -50,6 +50,12 @@ export const LAYOUT_CHANGE = { section: '', key: 'layout' } as const;
 /** The pending change that stands for the notebook's AI instructions, its AGENTS.md. Only the person makes it. */
 export const INSTRUCTIONS_CHANGE = { section: '', key: 'instructions' } as const;
 
+/**
+ * An AI that changed something this recently may still be at work on it, so the change starts
+ * unticked for the person's commit: half-done work isn't committed by accident (since 0.6.2).
+ */
+export const WORKING_MS = 2 * 60_000;
+
 export interface PendingChange {
   /** A section's ID, or "" for the arrangement (LAYOUT_CHANGE) and the AI instructions (INSTRUCTIONS_CHANGE). */
   section: string;
@@ -60,9 +66,15 @@ export interface PendingChange {
   makers: Maker[];
   /** Whether the person, an AI or both made it: the kinds among its makers, also read by apps from before 0.6.0. */
   by: Author[];
+  /** Whether the person's next commit takes it: not left out by them, not held, and not still being worked on by an AI. */
   included: boolean;
   /** Held for the person to review before an agent's commit. */
   held: boolean;
+  /**
+   * An AI changed it last, less than 2 minutes ago, so it may still be at work on it: how many more
+   * milliseconds that lasts. Until then it starts unticked for the person's commit (since 0.6.2).
+   */
+  working?: number;
 }
 
 export interface CommitSummary {
@@ -73,6 +85,8 @@ export interface CommitSummary {
   author: string;
   /** Set when an agent made the change, such as "Claude via Claude Desktop". */
   agent?: string;
+  /** Other AIs whose changes the commit holds, credited by name, the first to change first (since 0.6.2). */
+  coAgents?: string[];
   at: number;
 }
 
@@ -83,6 +97,8 @@ export interface HeldChange {
   message: string;
   agent: string;
   at: number;
+  /** Who made the held changes, the one who changed them first first (since 0.6.2). */
+  makers?: Maker[];
 }
 
 export interface Activity {

@@ -87,10 +87,12 @@ describe('makers and commits, with several AIs', () => {
       { kind: 'agent', name: 'ChatGPT' },
     ]);
     expect(await runTool(engine, CLAUDE, 'commit', { message: 'Raise the price' })).toBe(
-      'Nothing of yours to commit.\nLeft 1 change(s) uncommitted for ChatGPT, who changed them after you and commits them.',
+      `Nothing of yours to commit.\nLeft 1 change uncommitted for ChatGPT, who changed it after you and will credit you: overview ^${line(engine, 'Price').id}.`,
     );
-    expect(await runTool(engine, CHATGPT, 'commit', { message: 'Settle the price' })).toBe('✓ committed #3: Settle the price');
-    expect(engine.commitList()[0]).toMatchObject({ agent: 'ChatGPT' });
+    expect(await runTool(engine, CHATGPT, 'commit', { message: 'Settle the price' })).toBe(
+      '✓ committed #3: Settle the price\nAlso credited: Claude via claude.ai, whose changes it holds.',
+    );
+    expect(engine.commitList()[0]).toMatchObject({ agent: 'ChatGPT', coAgents: ['Claude via claude.ai'] });
     expect(engine.pending()).toEqual([]);
   });
 
@@ -101,9 +103,9 @@ describe('makers and commits, with several AIs', () => {
     await edit(engine, CLAUDE, 'Price', 'Price: 1,399 a month.');
     expect(makersOf(engine, 'Price')!.map((maker) => maker.name)).toEqual(['ChatGPT', 'Claude via claude.ai']);
     expect(await runTool(engine, CHATGPT, 'commit', { message: 'Settle the price' })).toBe(
-      'Nothing of yours to commit.\nLeft 1 change(s) uncommitted for Claude via claude.ai, who changed them after you and commits them.',
+      `Nothing of yours to commit.\nLeft 1 change uncommitted for Claude via claude.ai, who changed it after you and will credit you: overview ^${line(engine, 'Price').id}.`,
     );
-    expect(await runTool(engine, CLAUDE, 'commit', { message: 'Settle the price' })).toBe('✓ committed #3: Settle the price');
+    expect(await runTool(engine, CLAUDE, 'commit', { message: 'Settle the price' })).toBe('✓ committed #3: Settle the price\nAlso credited: ChatGPT, whose changes it holds.');
   });
 
   it('leaves a block the person also changed for the person', async () => {
@@ -117,7 +119,7 @@ describe('makers and commits, with several AIs', () => {
     expect(engine.pending()[0]!.by).toEqual(['agent', 'person']);
     expect(await runTool(engine, CHATGPT, 'commit', { message: 'Nothing here' })).toBe('Nothing of yours to commit.');
     expect(await runTool(engine, CLAUDE, 'commit', { message: 'Raise the price' })).toBe(
-      'Nothing of yours to commit.\nLeft 1 change(s) uncommitted for Karan, who also made changes there.',
+      `Nothing of yours to commit.\nLeft 1 change uncommitted for Karan, who also changed it: overview ^${line(engine, 'Price').id}.`,
     );
   });
 
@@ -165,9 +167,9 @@ describe('makers and commits, with several AIs', () => {
       expect.objectContaining({ ...LAYOUT_CHANGE, makers: [{ kind: 'agent', name: 'Claude via claude.ai' }, { kind: 'agent', name: 'ChatGPT' }] }),
     ]);
     expect(await runTool(engine, CLAUDE, 'commit', { message: 'Move the overview' })).toBe(
-      'Nothing of yours to commit.\nLeft 1 change(s) uncommitted for ChatGPT, who changed them after you and commits them.',
+      'Nothing of yours to commit.\nLeft 1 change uncommitted for ChatGPT, who changed it after you and will credit you: the folders and order.',
     );
-    expect(await runTool(engine, CHATGPT, 'commit', { message: 'Rearrange' })).toBe('✓ committed #4: Rearrange');
+    expect(await runTool(engine, CHATGPT, 'commit', { message: 'Rearrange' })).toBe('✓ committed #4: Rearrange\nAlso credited: Claude via claude.ai, whose changes it holds.');
   });
 
   it('keeps an AI out of a block the person is typing in, whichever AI it is', async () => {
@@ -227,11 +229,12 @@ describe('the call log', () => {
 describe('the person', () => {
   it('is the only maker of a deleted section', async () => {
     const { engine } = await planned();
-    await edit(engine, CLAUDE, 'Price', 'Price: 1,499 a month.');
     await engine.createSection('Notes', '', PERSON);
+    await edit(engine, CLAUDE, 'Price', 'Price: 1,499 a month.');
     await engine.commit('Add notes');
     await engine.deleteSection('notes');
-    expect(engine.pending().every((change) => change.makers.every((maker) => maker.kind === 'person'))).toBe(true);
+    // Claude's price, still its work in progress, wasn't in the person's commit; the deletion is the person's.
+    expect(engine.pending().filter((change) => change.section === 'notes').every((change) => change.makers.every((maker) => maker.kind === 'person'))).toBe(true);
     expect(await runTool(engine, CHATGPT, 'commit', { message: 'Delete notes' })).toBe('Nothing of yours to commit.');
   });
 });

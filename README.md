@@ -81,10 +81,14 @@ beside the bell, does it at once. What you typed is saved first.
   change made by an AI agent, and the change says which one, such as ✦ ChatGPT. Click a bar to see
   the change, revert it, or leave it out of your next commit.
 - **History** (the clock at the top right, or Ctrl+Enter) opens the History panel beside the
-  page. **Now** lists the uncommitted changes by section; untick a section or a single change to
-  leave it out, write a message and press Commit. Pressing a change shows it in the text.
+  page. **Now** lists the uncommitted changes under who made them, you and each AI, then by
+  section; untick someone, a section or a single change to leave it out, write a message and
+  press Commit, which takes exactly what is ticked. An AI's changes from the last 2 minutes start
+  unticked, marked "still working here", so its half-done work isn't committed by accident.
+  Pressing a change shows it in the text.
 - **The history** under it shows every commit, newest first: a dot for yours, an orange diamond
-  for an AI's, hollow until GitHub has it. Click one to see what it touched, view that version,
+  for an AI's, hollow until GitHub has it, and who made it, with every other AI whose changes it
+  holds ("✦ ChatGPT, with Claude"). Click one to see what it touched, view that version,
   compare it with now, or **undo that commit**, which turns its changes back into uncommitted
   changes for you to look over and commit.
 - **File** shows the section exactly as stored on disk. **AI view** shows exactly what an agent
@@ -92,10 +96,12 @@ beside the bell, does it at once. What you typed is saved first.
 - **Agent safety:** if an agent's commit would delete a long paragraph or cut one by more than
   40%, it waits for you at the top of the History panel, where you can approve or undo it.
   Agents also leave alone any paragraph you typed in during the last few seconds. Each AI commits
-  only the changes it made last: another AI's unfinished work stays uncommitted under that AI's
-  name, and a paragraph you changed too waits for you. Two chats of one app are told apart too:
-  each chat gets its own visit from `map` and commits only its own work, and an AI is told when
-  others changed a section it read.
+  only the changes it made last, as they were when it asked: another AI's unfinished work, and
+  anything changed while a commit waits its turn, stays uncommitted under its maker's name, and a
+  paragraph you changed too waits for you. A commit credits every AI whose changes it holds, in
+  `InkLog-Co-Agent` lines that GitHub shows too. Two chats of one app are told apart too: each
+  chat gets its own visit from `map` and commits only its own work, and an AI is told when others
+  changed a section it read, or committed its changes.
 - **AI instructions:** press AI instructions on a notebook's overview and write how AIs should
   work there, such as "Write completely and correctly. Say what you didn't check." Every agent
   gets them at the top of `map`, the first call of every chat, and again after 30 minutes. No

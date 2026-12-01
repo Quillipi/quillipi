@@ -6,7 +6,7 @@
  * can't drift apart. Each home keeps only what is its own: sign-in, address checks, the built
  * editor's files and its sockets.
  */
-import { type Block, type NotebookOverview, type RepoInfo, type ServerMessage, estimateTokens, renderRead } from '@inklog/core';
+import { type Block, type NotebookOverview, type PendingChange, type RepoInfo, type ServerMessage, estimateTokens, renderRead } from '@inklog/core';
 import { ORGANIZE_OPS, mapText, organizeOps, toolList } from './agent.js';
 import { type Engine, type SectionEvent, UserError } from './engine.js';
 import { LAYOUT, checkPath } from './store.js';
@@ -147,8 +147,11 @@ export class EditorApi<Connection = unknown> {
         return { ok: true };
       }
       case 'POST commit': {
-        const { message } = await readJson<{ message?: unknown }>(call);
-        return { commit: (await engine.commit(String(message ?? ''))) ?? null };
+        // `keys`: the changes the app showed ticked (since 0.6.2), so nothing it showed unticked goes in.
+        const { message, keys } = await readJson<{ message?: unknown; keys?: unknown }>(call);
+        if (keys !== undefined && !(Array.isArray(keys) && keys.every((key) => typeof key === 'string'))) throw new UserError('Send the ticked changes as a list.');
+        const late = keys ? lateChanges(engine.pending(), keys) : '';
+        return { commit: (await engine.commit(String(message ?? ''), keys)) ?? null, ...(late ? { note: late } : {}) };
       }
       case 'POST include': {
         const { section, key, included } = await readJson<{ section?: unknown; key?: unknown; included?: unknown }>(call);
@@ -230,6 +233,19 @@ export class EditorApi<Connection = unknown> {
 
 /** The editor acts for the person. */
 const PERSON = { kind: 'person' } as const;
+
+/**
+ * Ticked changes that an AI changed again after the app showed them, which a commit leaves out:
+ * a sentence saying so, or ''.
+ */
+function lateChanges(pending: readonly PendingChange[], keys: readonly string[]): string {
+  const shown = new Set(keys);
+  const late = pending.filter((change) => shown.has(`${change.section} ${change.key}`) && !change.included && change.working !== undefined);
+  if (!late.length) return '';
+  const names = [...new Set(late.map((change) => change.makers.filter((maker) => maker.kind === 'agent').at(-1)?.name ?? 'An AI'))];
+  const who = names.length < 2 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+  return `${who} changed ${late.length === 1 ? 'one of them' : `${late.length} of them`} just now, so ${late.length === 1 ? 'it waits' : 'they wait'} for your next commit.`;
+}
 
 class NotFound extends Error {}
 

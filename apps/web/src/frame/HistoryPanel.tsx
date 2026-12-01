@@ -13,18 +13,18 @@
  * It is beside the page on a wide screen, a drawer from the right on a narrower one and a sheet
  * from the bottom on a phone. Ctrl+Enter anywhere opens it with the caret in the message.
  */
-import { type Block, type CommitDetails, type CommitSummary, INSTRUCTIONS_CHANGE, LAYOUT_CHANGE, type Maker, type PendingChange, type RepoInfo, formatAgo, inlineToPlain } from '@inklog/core';
+import { type Block, type CommitDetails, type CommitSummary, INSTRUCTIONS_CHANGE, LAYOUT_CHANGE, type Maker, type PendingChange, type RepoInfo, WORKING_MS, formatAgo, inlineToPlain } from '@inklog/core';
 import { ArrowLeftRight, ArrowUpDown, Check, ChevronRight, ChevronsRight, Copy, Eye, FileText, ExternalLink, FolderTree, type LucideIcon, Minus, PenLine, Plus, Search, Settings2, Sparkles, Undo2, X } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { cn } from '../lib/cn';
-import { aisIn, lastAi, listed, madeBy } from '../makers';
+import { aisIn, creditOf, listed, madeBy, othersThan, ownerOf } from '../makers';
 import { plural } from '../news';
 import { folderName } from './NotebookTree';
 import { navigate, useRoute } from '../router';
 import { useApp, useShelf } from '../store';
 import { Button } from '../ui/Button';
-import { AgentMark, BackupLine, Face, Pill } from '../ui/Marks';
+import { AgentMark, BackupLine, Face, Pill, Who } from '../ui/Marks';
 import { Drop } from '../ui/NotebookTile';
 import { Tooltip } from '../ui/Tooltip';
 
@@ -247,7 +247,8 @@ function Waiting({ info }: { info: RepoInfo }) {
             <p className="flex items-start gap-2 text-[13px] leading-snug">
               <Face name={held.agent} agent size={22} className="mt-px ring-0" />
               <span>
-                <strong className="font-semibold text-agent">{held.agent}</strong> wants to commit “{held.message}” in {title(held.section)}.
+                <strong className="font-semibold text-agent">{held.agent}</strong> wants to commit “{held.message}” in {title(held.section)}
+                {heldWith(held.agent, held.makers)}.
               </span>
             </p>
             <p className="mt-1.5 pl-[30px] text-[12.5px] leading-snug text-muted-foreground">It {held.reasons.join('; ')}.</p>
@@ -267,24 +268,49 @@ function Waiting({ info }: { info: RepoInfo }) {
   );
 }
 
-/** The uncommitted changes, by section, with ticks, the message and Commit. */
+/** Who else made a held change, after its AI's name: ", with changes by ChatGPT and you", or nothing. */
+function heldWith(agent: string, makers: readonly Maker[] = []): string {
+  const others = othersThan({ kind: 'agent', name: agent }, makers);
+  return others.length ? `, with changes by ${listed(others)}` : '';
+}
+
+/**
+ * The uncommitted changes, by who made them (each change goes with whoever changed it last, who
+ * would commit it) and then by section, with ticks, the message and Commit. When you alone have
+ * changes, they show by section. An AI's work of the last 2 minutes starts unticked.
+ */
 function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook: string; message: string; setMessage(message: string): void }) {
   const { title, folder } = useTitles(info);
   const focus = useApp((state) => state.commitFocus);
+  const infoAt = useApp((state) => state.infoAt);
+  const github = useShelf((state) => state.me?.github);
   const box = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [note, setNote] = useState<string>();
   const [expanded, setExpanded] = useState<string[]>([]);
   const changes = info.pending.filter((change) => !change.held);
-  const included = changes.filter((change) => change.included).length;
+  const included = changes.filter((change) => change.included);
+  const order = useMemo(() => new Map(info.sections.map((section, index) => [section.id, index])), [info.sections]);
+  const inOrder = (a: string, b: string) => (order.get(a) ?? 1e6) - (order.get(b) ?? 1e6);
 
-  // In the notebook's order, with the changes that have no section of their own last.
-  const groups = useMemo(() => {
-    const found = new Map<string, PendingChange[]>();
-    for (const change of changes) found.set(groupOf(change), [...(found.get(groupOf(change)) ?? []), change]);
-    const order = new Map(info.sections.map((section, index) => [section.id, index]));
-    return [...found].sort(([a], [b]) => (order.get(a) ?? 1e6) - (order.get(b) ?? 1e6));
-  }, [info.pending, info.sections]);
+  // You first, then each AI by name; inside, sections in the notebook's order, with the changes that have no section of their own last.
+  const owners = useMemo(() => {
+    const found = new Map<string, { owner: Maker; sections: Map<string, PendingChange[]> }>();
+    for (const change of info.pending.filter((pending) => !pending.held)) {
+      const owner = ownerOf(change);
+      const key = `${owner.kind}:${owner.name}`;
+      const entry = found.get(key) ?? { owner, sections: new Map<string, PendingChange[]>() };
+      entry.sections.set(groupOf(change), [...(entry.sections.get(groupOf(change)) ?? []), change]);
+      found.set(key, entry);
+    }
+    return [...found]
+      .sort(([, a], [, b]) => (a.owner.kind === b.owner.kind ? a.owner.name.localeCompare(b.owner.name) : a.owner.kind === 'person' ? -1 : 1))
+      .map(([key, { owner, sections }]) => ({ key, owner, sections: [...sections].sort(([a], [b]) => inOrder(a, b)) }));
+  }, [info.pending, order]);
+  const alone = owners.length === 1 && owners[0]!.owner.kind === 'person';
+  useEvery(changes.some((change) => change.working !== undefined), 10_000);
+  const now = Date.now();
 
   useEffect(() => {
     if (focus) box.current?.focus();
@@ -292,6 +318,7 @@ function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook
 
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
+    setNote(undefined);
     try {
       await action();
       setError(undefined);
@@ -304,13 +331,35 @@ function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook
     }
   };
   const commit = async () => {
-    if (included && (await run(() => api.commit(message)))) setMessage('');
+    if (!included.length) return;
+    // Exactly what is shown ticked goes in: a change an AI makes after you looked waits.
+    const keys = included.map((change) => `${change.section} ${change.key}`);
+    if (await run(async () => setNote((await api.commit(message, keys)).note))) setMessage('');
   };
   const include = (list: PendingChange[], value: boolean) =>
     void run(async () => {
       for (const change of list) if (change.included !== value) await api.include(change.section, change.key, value);
     });
-  const draft = groups.length ? `Update ${groups.filter(([, list]) => list.some((change) => change.included)).map(([group]) => title(group)).slice(0, 3).join(', ')}` : '';
+  const toggle = (key: string) => setExpanded(expanded.includes(key) ? expanded.filter((other) => other !== key) : [...expanded, key]);
+  const draftGroups = [...new Set(included.map(groupOf))].sort(inOrder);
+  const draft = draftGroups.length ? `Update ${draftGroups.map(title).slice(0, 3).join(', ')}` : '';
+
+  const sectionRows = (owner: Maker, ownerKey: string, sections: [string, PendingChange[]][]) =>
+    sections.map(([group, list]) => (
+      <SectionRow
+        key={`${ownerKey}|${group}`}
+        group={group}
+        list={list}
+        owner={owner}
+        notebook={notebook}
+        title={title(group)}
+        folder={folder(group)}
+        busy={busy}
+        open={expanded.includes(`${ownerKey}|${group}`)}
+        onToggle={() => toggle(`${ownerKey}|${group}`)}
+        onInclude={include}
+      />
+    ));
 
   return (
     <section aria-label="Now" className="rounded-2xl border border-border bg-background shadow-[0_1px_2px_rgb(27_24_38/4%)]">
@@ -328,33 +377,37 @@ function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook
       ) : (
         <>
           <ul className="px-1.5 pb-1">
-            {groups.map(([group, list]) => {
-              const on = list.filter((change) => change.included).length;
-              const isOpen = expanded.includes(group);
-              const real = !group.startsWith(' ');
-              const ais = aisIn(list);
-              return (
-                <li key={group}>
-                  <div className="flex min-h-9 items-center gap-1 rounded-lg pr-2 pl-1 hover:bg-muted">
-                    <Tick checked={on === list.length} mixed={on > 0 && on < list.length} disabled={busy} label={`Include ${title(group)} in the commit`} onChange={(value) => include(list, value)} />
-                    <button
-                      type="button"
-                      aria-expanded={real ? isOpen : undefined}
-                      onClick={() => real && setExpanded(isOpen ? expanded.filter((other) => other !== group) : [...expanded, group])}
-                      className={cn('flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1.5 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring', !real && 'cursor-default')}
-                    >
-                      {real ? <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /> : group === ` ${INSTRUCTIONS_CHANGE.key}` ? <Sparkles className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /> : <FolderTree className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
-                      <span className="min-w-0 truncate font-medium">{title(group)}</span>
-                      {folder(group) && <span className="max-w-[30%] shrink-0 truncate text-[12px] text-faint">{folder(group)}</span>}
-                      {ais.length > 0 && <AgentMark label={`${listed(ais)} made some of these`} className="text-[11px]" />}
-                    </button>
-                    {real && <Counts counts={countKinds(list)} />}
-                    {real && <ChevronRight className={cn('size-3.5 shrink-0 text-faint transition-transform', isOpen && 'rotate-90')} aria-hidden="true" />}
-                  </div>
-                  {real && isOpen && <SectionChanges notebook={notebook} section={group} changes={list} busy={busy} onInclude={(change, value) => include([change], value)} />}
-                </li>
-              );
-            })}
+            {alone
+              ? sectionRows(owners[0]!.owner, owners[0]!.key, owners[0]!.sections)
+              : owners.map(({ key, owner, sections }) => {
+                  const list = sections.flatMap(([, items]) => items);
+                  const on = list.filter((change) => change.included).length;
+                  const name = owner.kind === 'person' ? 'You' : owner.name;
+                  const working = owner.kind === 'agent' ? workingAgo(list, infoAt, now) : undefined;
+                  return (
+                    <li key={key}>
+                      <div className="flex min-h-9 items-center gap-1 rounded-lg pr-2 pl-1 hover:bg-muted">
+                        <Tick
+                          checked={on === list.length}
+                          mixed={on > 0 && on < list.length}
+                          disabled={busy}
+                          label={`Include ${owner.kind === 'person' ? 'your' : `${owner.name}’s`} changes in the commit`}
+                          onChange={(value) => include(list, value)}
+                        />
+                        <Face name={owner.kind === 'person' ? info.person.name : owner.name} agent={owner.kind === 'agent'} login={owner.kind === 'person' ? github : undefined} size={20} className="mr-0.5 ring-0" />
+                        <span className={cn('min-w-0 flex-1 truncate text-[13px] font-semibold', owner.kind === 'agent' && 'text-agent')}>{name}</span>
+                        <span className="shrink-0 text-[12px] text-muted-foreground tabular-nums">{plural(list.length, 'change')}</span>
+                      </div>
+                      {working && (
+                        <p className="flex items-center gap-1.5 pb-1 pl-[42px] text-[12px] text-agent" role="status">
+                          <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-agent-mark" aria-hidden="true" />
+                          still working here · {working}
+                        </p>
+                      )}
+                      <ul className="pl-6">{sectionRows(owner, key, sections)}</ul>
+                    </li>
+                  );
+                })}
           </ul>
           <div className="border-t border-border p-2.5">
             <textarea
@@ -373,20 +426,76 @@ function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook
               }}
               className="block w-full resize-none rounded-xl border border-input bg-background px-3 py-2 text-[13.5px] leading-snug outline-none transition-[border-color,box-shadow] placeholder:text-faint focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:text-[16px]"
             />
-            <Button variant="primary" className="mt-2 w-full" disabled={busy || !included} onClick={() => void commit()}>
-              {included ? `Commit ${plural(included, 'change')}` : 'Nothing is ticked'}
-              {included > 0 && <kbd className="ml-1 font-sans text-[11.5px] font-normal text-white/70 touch:hidden">Ctrl ↵</kbd>}
+            <Button variant="primary" className="mt-2 w-full" disabled={busy || !included.length} onClick={() => void commit()}>
+              {included.length ? `Commit ${plural(included.length, 'change')}` : 'Nothing is ticked'}
+              {included.length > 0 && <kbd className="ml-1 font-sans text-[11.5px] font-normal text-white/70 touch:hidden">Ctrl ↵</kbd>}
             </Button>
           </div>
         </>
+      )}
+      {note && (
+        <p className="px-3.5 pb-3 text-[12.5px] leading-snug text-muted-foreground" role="status">
+          {note}
+        </p>
       )}
       {error && <ErrorLine className="px-3.5 pb-3">{error}</ErrorLine>}
     </section>
   );
 }
 
-/** One section's changes, each with its kind, its first words and who made it. Pressing one shows it in the text. */
-function SectionChanges({ notebook, section, changes, busy, onInclude }: { notebook: string; section: string; changes: PendingChange[]; busy: boolean; onInclude(change: PendingChange, included: boolean): void }) {
+/** One section's changes by one maker: a tick for them all, the section's name and counts, and its single changes when opened. */
+function SectionRow({
+  group,
+  list,
+  owner,
+  notebook,
+  title,
+  folder,
+  busy,
+  open,
+  onToggle,
+  onInclude,
+}: {
+  group: string;
+  list: PendingChange[];
+  owner: Maker;
+  notebook: string;
+  title: string;
+  folder: string;
+  busy: boolean;
+  open: boolean;
+  onToggle(): void;
+  onInclude(list: PendingChange[], included: boolean): void;
+}) {
+  const on = list.filter((change) => change.included).length;
+  const real = !group.startsWith(' ');
+  // Other AIs who changed some of these, besides the one whose work they are.
+  const ais = aisIn(list).filter((name) => owner.kind === 'person' || name !== owner.name);
+  return (
+    <li>
+      <div className="flex min-h-9 items-center gap-1 rounded-lg pr-2 pl-1 hover:bg-muted">
+        <Tick checked={on === list.length} mixed={on > 0 && on < list.length} disabled={busy} label={`Include ${title} in the commit`} onChange={(value) => onInclude(list, value)} />
+        <button
+          type="button"
+          aria-expanded={real ? open : undefined}
+          onClick={() => real && onToggle()}
+          className={cn('flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1.5 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring', !real && 'cursor-default')}
+        >
+          {real ? <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /> : group === ` ${INSTRUCTIONS_CHANGE.key}` ? <Sparkles className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /> : <FolderTree className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
+          <span className="min-w-0 truncate font-medium">{title}</span>
+          {folder && <span className="max-w-[30%] shrink-0 truncate text-[12px] text-faint">{folder}</span>}
+          {ais.length > 0 && <AgentMark label={`${listed(ais)} ${owner.kind === 'person' ? 'made' : 'also made'} some of these`} className="text-[11px]" />}
+        </button>
+        {real && <Counts counts={countKinds(list)} />}
+        {real && <ChevronRight className={cn('size-3.5 shrink-0 text-faint transition-transform', open && 'rotate-90')} aria-hidden="true" />}
+      </div>
+      {real && open && <SectionChanges notebook={notebook} section={group} owner={owner} changes={list} busy={busy} onInclude={(change, value) => onInclude([change], value)} />}
+    </li>
+  );
+}
+
+/** One section's changes, each with its kind, its first words and who else made it. Pressing one shows it in the text. */
+function SectionChanges({ notebook, section, owner, changes, busy, onInclude }: { notebook: string; section: string; owner: Maker; changes: PendingChange[]; busy: boolean; onInclude(change: PendingChange, included: boolean): void }) {
   const [blocks, setBlocks] = useState<Map<string, Block>>();
   const keys = changes.map((change) => change.key).join(' ');
 
@@ -421,7 +530,7 @@ function SectionChanges({ notebook, section, changes, busy, onInclude }: { noteb
               <kind.icon className={cn('size-3.5 shrink-0', kind.colour)} strokeWidth={2.4} aria-hidden="true" />
               <span className="sr-only">{kind.label}:</span>
               <span className={cn('min-w-0 flex-1 truncate', change.change === 'removed' && 'text-muted-foreground line-through', !change.included && 'opacity-55')}>{block ? snippet(block) : kind.label}</span>
-              <AiName makers={change.makers} />
+              <WithOthers owner={owner} makers={change.makers} />
             </button>
           </li>
         );
@@ -431,18 +540,38 @@ function SectionChanges({ notebook, section, changes, busy, onInclude }: { noteb
 }
 
 /**
- * The AI that made a change, by name after ✦: the last AI to change it, which commits it; everyone
- * who changed it, in order, on pointing. Nothing for a change only the person made.
+ * Who else made a change besides the one whose work it is, after "with": AIs by name after ✦, the
+ * person as "you"; everyone in order on pointing. Nothing when its owner alone made it.
  */
-function AiName({ makers }: { makers: Maker[] }) {
-  const name = lastAi(makers);
-  if (!name) return null;
+function WithOthers({ owner, makers }: { owner: Maker; makers: Maker[] }) {
+  const others = othersThan(owner, makers);
+  if (!others.length) return null;
+  const ai = makers.some((maker) => maker.kind === 'agent' && (maker.name !== owner.name || owner.kind === 'person'));
   return (
-    <span className="flex max-w-[46%] shrink-0 items-center gap-1 text-[11.5px] font-medium text-agent" title={`Made by ${madeBy(makers)}`}>
-      <AgentMark label="" className="text-[10px]" />
-      <span className="truncate">{name}</span>
+    <span className={cn('flex max-w-[46%] shrink-0 items-center gap-1 text-[11.5px] font-medium', ai ? 'text-agent' : 'text-muted-foreground')} title={`Made by ${madeBy(makers)}`}>
+      with
+      {ai && <AgentMark label="" className="text-[10px]" />}
+      <span className="truncate">{others.join(', ')}</span>
     </span>
   );
+}
+
+/** How long ago an AI last changed any of these, while it may still be at work on them: "just now", "40s ago"; undefined once it isn't. */
+function workingAgo(list: readonly PendingChange[], infoAt: number, now: number): string | undefined {
+  const left = Math.max(...list.map((change) => change.working ?? -Infinity)) - (now - infoAt);
+  if (!(left > 0)) return undefined;
+  const ago = WORKING_MS - left;
+  return ago < 5_000 ? 'just now' : ago < 60_000 ? `${Math.round(ago / 1000)}s ago` : `${Math.floor(ago / 60_000)}m ago`;
+}
+
+/** Draws again every `every` milliseconds while `active`, so words such as "40s ago" stay true. */
+function useEvery(active: boolean, every: number): void {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => setTick((tick) => tick + 1), every);
+    return () => clearInterval(timer);
+  }, [active, every]);
 }
 
 /** A block's first words, or what it is when it has none. */
@@ -532,7 +661,7 @@ function Timeline({ info, notebook, filter, query, section, onUndone }: { info: 
   const rows = info.commits
     .map((commit, index) => ({ commit, onGitHub: index >= unpushed }))
     .filter(({ commit }) => (filter === 'mine' ? !commit.agent : filter === 'ai' ? Boolean(commit.agent) : filter === 'section' ? (inSection?.has(commit.oid) ?? false) : true))
-    .filter(({ commit }) => !words || commit.message.toLowerCase().includes(words) || `#${commit.number}` === words || (commit.agent ?? '').toLowerCase().includes(words));
+    .filter(({ commit }) => !words || commit.message.toLowerCase().includes(words) || `#${commit.number}` === words || [commit.agent ?? '', ...(commit.coAgents ?? [])].some((name) => name.toLowerCase().includes(words)));
   const shown = rows.slice(0, limit);
   const now = Date.now();
   let day = '';
@@ -666,7 +795,7 @@ function CommitRow({
   onToggle(): void;
   onUndone(): void;
 }) {
-  const who = commit.agent ?? (commit.author === info.person.name ? 'You' : commit.author);
+  const { who, agent, others } = creditOf(commit, info.person.name);
   const date = new Date(commit.at);
   const state = !tracks ? '' : onGitHub ? ', on GitHub' : ', not on GitHub yet';
   return (
@@ -695,9 +824,19 @@ function CommitRow({
         </span>
         <span className="min-w-0 pl-2">
           <span className="line-clamp-2 text-[13px] leading-snug font-medium">{commit.message}</span>
-          <span className={cn('mt-0.5 flex items-center gap-1 truncate text-[12px] text-muted-foreground', commit.agent && 'text-agent')}>
-            {commit.agent && <AgentMark label="" className="text-[10px]" />}
-            <span className="min-w-0 truncate">{who}</span>
+          <span className={cn('mt-0.5 flex items-center gap-1 truncate text-[12px] text-muted-foreground', agent && 'text-agent')} title={others.length ? `Made by ${who}, with ${listed(others)}` : undefined}>
+            {agent && <AgentMark label="" className="text-[10px]" />}
+            <span className="min-w-0 truncate">
+              {who}
+              {others.length > 0 &&
+                (agent ? (
+                  `, with ${others.join(', ')}`
+                ) : (
+                  <span className="text-agent">
+                    , with <AgentMark label="" className="text-[10px]" /> {others.join(', ')}
+                  </span>
+                ))}
+            </span>
             {first ? <span className="shrink-0 text-faint">· started the notebook</span> : tracks && !onGitHub ? <span className="shrink-0 text-faint">· not on GitHub yet</span> : null}
           </span>
         </span>
@@ -747,8 +886,23 @@ function CommitOpen({ commit, info, notebook, first, onGitHub, onUndone }: { com
   };
   const other = details ? [details.layout && 'Folders and order', details.instructions && 'AI instructions', details.details && 'The notebook’s name, line or colour'].filter(Boolean) : [];
 
+  const credit = creditOf(commit, info.person.name);
+
   return (
     <div className="relative z-10 mt-1 mb-2 ml-[64px] rounded-xl border border-border bg-background p-2.5 text-[12.5px] shadow-[0_1px_2px_rgb(27_24_38/4%)]">
+      {credit.others.length > 0 && (
+        <p className="mb-1.5 px-1 leading-snug">
+          <span className="text-muted-foreground">Made by </span>
+          <Who name={credit.agent ? credit.who : 'you'} agent={credit.agent} />
+          <span className="text-muted-foreground">, with </span>
+          {credit.others.map((name, index) => (
+            <span key={name}>
+              {index > 0 && <span className="text-muted-foreground">{index === credit.others.length - 1 ? ' and ' : ', '}</span>}
+              <Who name={name} agent />
+            </span>
+          ))}
+        </p>
+      )}
       {!details && !error && <p className="text-muted-foreground">Looking at what it changed…</p>}
       {details && (
         <ul className="flex flex-col">

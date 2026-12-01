@@ -15,6 +15,8 @@ interface AppState {
   /** The notebook open now, and its info once it has loaded. */
   notebook?: string;
   info?: RepoInfo;
+  /** When `info` arrived, by this device's clock: its times in milliseconds, such as an AI's time still at work, count from then. */
+  infoAt: number;
   online: boolean;
   tabs: string[];
   active?: string;
@@ -92,6 +94,7 @@ function historyStartsOpen(): boolean {
 
 export const useApp = create<AppState>()((set, get) => ({
   online: false,
+  infoAt: 0,
   tabs: [],
   view: 'doc',
   historyOpen: historyStartsOpen(),
@@ -125,7 +128,7 @@ export const useApp = create<AppState>()((set, get) => ({
       const ids = new Set(info.sections.map((section) => section.id));
       const tabs = state.tabs.filter((id) => ids.has(id));
       const active = state.active && ids.has(state.active) ? state.active : tabs[0];
-      return { info, tabs, active };
+      return { info, infoAt: Date.now(), tabs, active };
     }),
   setOnline: (online) => set({ online }),
   open: (id) => set((state) => ({ active: id, tabs: state.tabs.includes(id) ? state.tabs : [...state.tabs, id], viewing: undefined })),

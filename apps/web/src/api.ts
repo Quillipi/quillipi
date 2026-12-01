@@ -104,7 +104,8 @@ export const api = {
   renameFolder: (path: string, name: string) => post<{ lines: string[] }>(`${calls()}/organize`, { ops: [{ op: 'rename', id: `${path}/`, name }] }),
   deleteSection: (section: string) => post(`${calls()}/delete`, { section }),
   deleteFolder: (folder: string) => post<{ sections: number }>(`${calls()}/delete`, { folder }),
-  commit: (message: string) => post<{ commit: CommitSummary | null }>(`${calls()}/commit`, { message }),
+  /** Commits the changes shown ticked, by `section key`; `note` says when an AI changed one of them again just now, so it waits. */
+  commit: (message: string, keys: string[]) => post<{ commit: CommitSummary | null; note?: string }>(`${calls()}/commit`, { message, keys }),
   /** What a commit changed, for its row in the History panel, and the commits that changed one section. */
   commitDetails: (commit: string) => request<CommitDetails>(`${calls()}/commit?commit=${encodeURIComponent(commit)}`),
   sectionHistory: (section: string) => request<{ commits: string[] }>(`${calls()}/history?section=${encodeURIComponent(section)}`),
