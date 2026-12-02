@@ -16,10 +16,14 @@
  * - And the first-time setups in progress (setup.ts), each for an hour after its last step.
  * - And the AI apps' connections (since 0.6.0): one for each app's sign-in, by the person and the
  *   app's client ID, with the name its work is credited by, which the person can change.
+ * - And the access keys (since 0.6.3), each a connection too, for a script or an agent that can't
+ *   sign in: only its fingerprint (SHA-256) is kept, never the key.
  */
 import {
+  type AccessKey,
   type AgentActor,
   type AgentConnection,
+  MAX_ACCESS_KEYS,
   MAX_INSTRUCTIONS,
   MAX_NOTEBOOK_TITLE,
   type LibraryMessage,
@@ -66,8 +70,10 @@ const AI_CONNECTED_KEY = 'claude';
 /**
  * The shape of the library's storage that this code reads and writes: its tables and what they
  * hold. 1 is the shape it kept from step 3.3, including before it was recorded; 2 (0.6.0) adds the
- * table of connections. A release that changes the shape raises this and moves an older library
- * forward when it opens (durable-store.ts).
+ * table of connections. A release that changes the shape so that an older Quillipi would misread
+ * it raises this, and moves an older library forward when it opens (durable-store.ts). The access
+ * keys of 0.6.3 only add columns that 0.6.2 never reads, so it stays 2: 0.6.2 still opens the
+ * library, where keys simply don't work.
  */
 export const LIBRARY_STORAGE = 2;
 
@@ -83,6 +89,8 @@ const USED_EVERY_MS = 60_000;
 const CONNECTION_KEPT_MS = 100 * DAY_MS;
 /** The Agents page leaves out a connection that can't sign in and hasn't been used for this long. */
 export const SIGNED_OUT_SHOWN_MS = 30 * DAY_MS;
+/** An access key's connection has the client ID `key:` and its own ID, which no app's client ID can be. */
+const KEY_CLIENT = 'key:';
 
 /** The notebooks' rooms, as the library reaches them. */
 export interface Rooms {
@@ -109,18 +117,27 @@ export interface Route {
   actor?: AgentActor;
 }
 
-/** Who is calling through the door: the person an app works for, and the app's sign-in. */
+/** Who is calling through the door: the person an app works for, and the app's sign-in or access key. */
 export interface Caller {
   /** The person's GitHub account number, which stays the same when they rename the account. */
   person: string;
-  /** The app's client ID: its published identity (an https address), or what it registered as. */
+  /** The app's client ID: its published identity (an https address), or what it registered as; for an access key, `key:` and its connection's ID. */
   client: string;
-  /** The app's name, as its sign-in credits it (sign-in.ts). */
+  /** The app's name, as its sign-in credits it (sign-in.ts), or the access key's. */
   app: string;
 }
 
-/** Where an app signs in from: a website, or an app on a computer (this computer's address, or an app link). */
-export type Via = 'web' | 'computer';
+/**
+ * Where an app signs in from: a website, or an app on a computer (this computer's address, or an
+ * app link); or `key` for an access key, which never signs in.
+ */
+export type Via = 'web' | 'computer' | 'key';
+
+/** An access key's connection, as the door needs it on every request that sends the key (keys.ts). */
+export interface KeyCaller extends Caller {
+  /** Whether it may only read. */
+  readOnly: boolean;
+}
 
 /**
  * One app's sign-in for one person. Signing in again from the same app keeps it, so its name, its
@@ -137,6 +154,9 @@ export interface Connection {
   via?: Via;
   made: number;
   used?: number;
+  /** For an access key: whether it may only read, and whether it can still be used (until it is deleted). */
+  readOnly?: boolean;
+  live?: boolean;
 }
 
 /** A new notebook: from the app's New notebook, or from a chat (`byAgent`), credited `by` the owner or the AI. */
@@ -187,8 +207,14 @@ export class Library {
       via TEXT,
       made INTEGER NOT NULL,
       used INTEGER,
+      secret TEXT,
+      mode TEXT,
       UNIQUE (person, client)
     )`);
+    // An access key's fingerprint, until it is deleted, and whether it may write ('read' or 'edit').
+    // A library from 0.6.0 to 0.6.2 gets the columns here; those releases never read them.
+    addColumns(sql, 'connections', { secret: 'TEXT', mode: 'TEXT' });
+    sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS connection_secrets ON connections (secret)');
     this.signIns = new SignInLimits(sql, this.now);
   }
 
@@ -471,13 +497,12 @@ export class Library {
 
   /**
    * The actor an app's call is made as: its connection, found by the person and the app's client
-   * ID, or made on its first call, as for an app that signed in before 0.6.0. The call marks it used.
+   * ID, or made on its first call, as for an app that signed in before 0.6.0. An access key's is
+   * never made here, and one deleted since the door checked it is refused. The call marks it used.
    */
   actorFor(caller: Caller): AgentActor {
-    const connection = this.connect(caller);
-    if (connection.used === undefined || this.now() - connection.used >= USED_EVERY_MS) {
-      this.sql.exec('UPDATE connections SET used = ? WHERE id = ?', this.now(), connection.id);
-    }
+    const connection = caller.client.startsWith(KEY_CLIENT) ? this.liveKey(caller) : this.connect(caller);
+    this.markUsed(connection);
     return { kind: 'agent', agent: connection.label, connection: connection.id };
   }
 
@@ -504,23 +529,22 @@ export class Library {
   }
 
   /**
-   * The person's connections for the Agents page, the one used most recently first. `grants` are
-   * the apps' sign-ins now, each with the name it was credited by: an app that signed in before
-   * 0.6.0 and hasn't called since gets its connection here. One that can't sign in any more is left
-   * out once unused for 30 days.
+   * The person's AI apps for the Agents page's Connected AIs, the one used most recently first; the
+   * access keys have their own list (keys). `grants` are the apps' sign-ins now, each with the name it
+   * was credited by: an app that signed in before 0.6.0 and hasn't called since gets its connection
+   * here. One that can't sign in any more is left out once unused for 30 days.
    */
   agents(person: string, grants: readonly { client: string; app: string }[]): AgentConnection[] {
     for (const grant of grants) this.connect({ person, ...grant });
     const live = new Set(grants.map((grant) => grant.client));
-    const lastUse = (connection: Connection) => connection.used ?? connection.made;
     return this.connectionsOf(person)
-      .filter((connection) => live.has(connection.client) || this.now() - lastUse(connection) < SIGNED_OUT_SHOWN_MS)
-      .sort((a, b) => lastUse(b) - lastUse(a) || a.label.localeCompare(b.label))
+      .filter((connection) => connection.via !== 'key' && (live.has(connection.client) || this.now() - lastUse(connection) < SIGNED_OUT_SHOWN_MS))
+      .sort(byLastUse)
       .map((connection) => ({
         id: connection.id,
         app: connection.label,
         ...(connection.label !== connection.app ? { original: connection.app } : {}),
-        ...(connection.via ? { via: connection.via } : {}),
+        ...(connection.via === 'web' || connection.via === 'computer' ? { via: connection.via } : {}),
         since: connection.made,
         ...(connection.used !== undefined ? { used: connection.used } : {}),
         signedIn: live.has(connection.client),
@@ -540,29 +564,123 @@ export class Library {
   renameConnection(person: string, id: string, name: string, people: readonly (string | undefined)[]): Connection {
     const connection = this.connection(person, id);
     if (!connection) throw new UserError('That AI isn’t connected any more.');
-    const label = aiName(name);
-    if (!label) throw new UserError('Give it a name.');
-    if (label.length > MAX_AI_NAME) throw new UserError(`A name can be at most ${MAX_AI_NAME} characters.`);
-    if (isPersonName(label, people)) throw new UserError(`“${label}” is a person’s name. An AI goes by a name of its own, so its work is never taken for a person’s.`);
-    const other = this.connectionsOf(person).find((candidate) => candidate.id !== id && candidate.label.toLowerCase() === label.toLowerCase());
-    if (other) throw new UserError(`Another AI is already called “${other.label}”.`);
+    if (connection.via === 'key' && !connection.live) throw new UserError('That key was deleted.');
+    const label = this.nameFor(person, name, people, id);
     this.sql.exec('UPDATE connections SET label = ? WHERE id = ?', label, id);
     return { ...connection, label };
   }
 
-  /** The caller's connection, made the first time with a name no other of the person's connections has. */
+  // Access keys -----------------------------------------------------------------------------
+
+  /** The person's access keys that can be used, the one used most recently first. */
+  keys(person: string): AccessKey[] {
+    return this.connectionsOf(person)
+      .filter((connection) => connection.via === 'key' && connection.live)
+      .sort(byLastUse)
+      .map((key) => ({ id: key.id, name: key.label, readOnly: key.readOnly === true, made: key.made, ...(key.used !== undefined ? { used: key.used } : {}) }));
+  }
+
+  /**
+   * Makes an access key's connection, named by the same rules as Rename, from the key's fingerprint
+   * (`secret`: its SHA-256, in hex). The key itself never reaches the library. At most 20 at once.
+   */
+  makeKey(person: string, name: string, readOnly: boolean, secret: string, people: readonly (string | undefined)[]): AccessKey {
+    if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error('An access key is kept as its SHA-256, in hex.');
+    if (this.keys(person).length >= MAX_ACCESS_KEYS) throw new UserError(`You can have at most ${MAX_ACCESS_KEYS} access keys. Delete one you no longer use, then make this one.`);
+    const label = this.nameFor(person, name, people);
+    const id = newId(this.takenIds());
+    const made = this.now();
+    this.sql.exec(
+      'INSERT INTO connections (id, person, client, app, label, via, made, secret, mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id,
+      person,
+      `${KEY_CLIENT}${id}`,
+      label,
+      label,
+      'key',
+      made,
+      secret,
+      readOnly ? 'read' : 'edit',
+    );
+    return { id, name: label, readOnly, made };
+  }
+
+  /**
+   * Deletes an access key: its fingerprint goes, so the very next request with it is refused. Its
+   * connection stays, so its uncommitted work keeps its name, and its name is free for a new key.
+   */
+  deleteKey(person: string, id: string): void {
+    const key = this.connection(person, id);
+    if (key?.via !== 'key' || !key.live) throw new UserError('That key is already deleted.');
+    this.sql.exec('UPDATE connections SET secret = NULL WHERE id = ?', id);
+  }
+
+  /**
+   * The access key with this fingerprint, as the door checks it on every request that sends one,
+   * or undefined: none was made, or it was deleted. It is marked used at most once a minute, and
+   * its first use tells Home's Get started card that an AI connected.
+   */
+  keyCaller(secret: string): KeyCaller | undefined {
+    const row = this.sql.exec("SELECT * FROM connections WHERE secret = ? AND via = 'key'", secret).toArray()[0];
+    if (!row) return undefined;
+    const key = connectionOf(row);
+    if (key.used === undefined) this.noteAiConnected();
+    this.markUsed(key);
+    return { person: key.person, client: key.client, app: key.label, readOnly: key.readOnly === true };
+  }
+
+  // Inside the connections --------------------------------------------------------------------
+
+  /**
+   * The caller's connection, made the first time with a name no other of the person's connections
+   * has. Making one forgets those unused for 100 days, but never a key that can still be used.
+   */
   private connect({ person, client, app }: Caller): Connection {
     const found = this.byClient(person, client);
     if (found) return found;
-    this.sql.exec('DELETE FROM connections WHERE COALESCE(used, made) < ?', this.now() - CONNECTION_KEPT_MS);
-    const existing = this.connectionsOf(person);
-    const ids = new Set(existing.map((connection) => connection.id));
-    const labels = new Set(existing.map((connection) => connection.label.toLowerCase()));
+    this.sql.exec('DELETE FROM connections WHERE COALESCE(used, made) < ? AND secret IS NULL', this.now() - CONNECTION_KEPT_MS);
+    const labels = new Set(this.named(person).map((connection) => connection.label.toLowerCase()));
     let label = app;
     for (let n = 2; labels.has(label.toLowerCase()); n++) label = `${app} (${n})`;
-    const connection: Connection = { id: newId(ids), person, client, app, label, made: this.now() };
+    const connection: Connection = { id: newId(this.takenIds()), person, client, app, label, made: this.now() };
     this.sql.exec('INSERT INTO connections (id, person, client, app, label, made) VALUES (?, ?, ?, ?, ?, ?)', connection.id, person, client, app, label, connection.made);
     return connection;
+  }
+
+  /**
+   * A connection's name from what the person typed, tidied: never a person's name (`people`), so an
+   * AI's work is never taken for theirs, and never another connection's, so credit stays plain.
+   */
+  private nameFor(person: string, name: string, people: readonly (string | undefined)[], except?: string): string {
+    const label = aiName(name);
+    if (!label) throw new UserError('Give it a name.');
+    if (label.length > MAX_AI_NAME) throw new UserError(`A name can be at most ${MAX_AI_NAME} characters.`);
+    if (isPersonName(label, people)) throw new UserError(`“${label}” is a person’s name. An AI goes by a name of its own, so its work is never taken for a person’s.`);
+    const other = this.named(person).find((candidate) => candidate.id !== except && candidate.label.toLowerCase() === label.toLowerCase());
+    if (other) throw new UserError(`Another AI is already called “${other.label}”.`);
+    return label;
+  }
+
+  /** An access key's connection, for a call the door let in: one deleted since is refused, and none is ever made here. */
+  private liveKey({ person, client }: Caller): Connection {
+    const key = this.byClient(person, client);
+    if (!key?.live) throw new UserError('This access key was deleted. Make a new one on the Agents page.');
+    return key;
+  }
+
+  /** The person's connections whose names are taken: all but deleted keys, which no list shows. */
+  private named(person: string): Connection[] {
+    return this.connectionsOf(person).filter((connection) => connection.via !== 'key' || connection.live);
+  }
+
+  private markUsed(connection: Connection): void {
+    if (connection.used === undefined || this.now() - connection.used >= USED_EVERY_MS) {
+      this.sql.exec('UPDATE connections SET used = ? WHERE id = ?', this.now(), connection.id);
+    }
+  }
+
+  private takenIds(): Set<string> {
+    return new Set(this.sql.exec('SELECT id FROM connections').toArray().map((row) => String(row.id)));
   }
 
   private byClient(person: string, client: string): Connection | undefined {
@@ -622,21 +740,43 @@ export class Library {
 }
 
 function connectionOf(row: Record<string, unknown>): Connection {
+  const via = row.via === 'web' || row.via === 'computer' || row.via === 'key' ? row.via : undefined;
   return {
     id: String(row.id),
     person: String(row.person),
     client: String(row.client),
     app: String(row.app),
     label: String(row.label),
-    ...(row.via === 'web' || row.via === 'computer' ? { via: row.via } : {}),
+    ...(via ? { via } : {}),
     made: Number(row.made),
     ...(row.used === null || row.used === undefined ? {} : { used: Number(row.used) }),
+    ...(via === 'key' ? { readOnly: row.mode === 'read', live: row.secret !== null && row.secret !== undefined } : {}),
   };
 }
 
-/** A client ID an app registered with (dynamic registration), not a published identity, which is an https address. */
+function lastUse(connection: Connection): number {
+  return connection.used ?? connection.made;
+}
+
+/** The one used most recently first, then by name. */
+function byLastUse(a: Connection, b: Connection): number {
+  return lastUse(b) - lastUse(a) || a.label.localeCompare(b.label);
+}
+
+/** A client ID an app registered with (dynamic registration): not a published identity, which is an https address, nor an access key's. */
 function registered(client: string): boolean {
-  return !/^https:\/\//i.test(client);
+  return !/^https:\/\//i.test(client) && !client.startsWith(KEY_CLIENT);
+}
+
+/**
+ * Adds the columns a table lacks. Each release opens the library the same way, so this is how a
+ * table gains columns that an older release leaves alone (LIBRARY_STORAGE).
+ */
+function addColumns(sql: SqlDatabase, table: string, columns: Record<string, string>): void {
+  const present = new Set(sql.exec(`PRAGMA table_info(${table})`).toArray().map((row) => String(row.name)));
+  for (const [name, type] of Object.entries(columns)) {
+    if (!present.has(name)) sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+  }
 }
 
 /** A name for an AI as people read it: on one line, with its spaces tidied. */

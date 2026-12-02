@@ -3,7 +3,8 @@
  *
  * AI apps (Claude, ChatGPT, Codex, Cursor and any other that speaks MCP) connect at /mcp (door.ts)
  * after signing in with GitHub (sign-in.ts). In front of both is workers-oauth-provider: it answers
- * discovery, registers apps, issues tokens and checks the token on every request to /mcp. Each
+ * discovery, registers apps, issues tokens and checks the token on every request to /mcp; a script
+ * or an agent that can't sign in sends an access key instead, which keys.ts checks. Each
  * notebook is a Durable Object that runs the engine on its own SQLite database (notebook-object.ts)
  * and mirrors its history to the GitHub repo of the same name (mirror.ts). /status is public, and
  * the /dev/ routes exist only under `wrangler dev`.
@@ -28,6 +29,7 @@ import { appSignIn } from './app-sign-in.js';
 import { callTool, door, library } from './door.js';
 import type { Env, Served } from './env.js';
 import { importAppKey } from './github.js';
+import { fingerprint, newKey, resolveKey } from './keys.js';
 import { messagePage, pageHeaders } from './pages.js';
 import { readSession, sessionStatus } from './session.js';
 import { isSetUp, withSettings } from './settings.js';
@@ -132,6 +134,8 @@ function signInFor(origin: string): OAuthProvider<Served> {
     resourceMetadata: { resource: `${origin}/mcp`, authorization_servers: [origin], resource_name: 'Quillipi' },
     refreshTokenTTL: REFRESH_TOKEN_LIFETIME,
     refreshTokenIdleTTL: REFRESH_TOKEN_LIFETIME,
+    // A bearer token the provider didn't issue: an access key, or nothing that gets in (keys.ts).
+    resolveExternalToken: ({ token, env }) => resolveKey(token, env as Served, `${origin}/mcp`),
   });
 }
 
@@ -213,13 +217,14 @@ async function githubHealth(env: Env): Promise<string> {
  * Routes for trying the cloud by hand under `wrangler dev`, without signing in:
  * POST /dev/tool runs a tool as the door would, create_notebook included; GET /dev/status?notebook=
  * shows a notebook and its mirror; POST /dev/mirror {"action": "retry"} lets a stopped or waiting
- * mirror carry on; GET /dev/library shows every card.
+ * mirror carry on; GET /dev/library shows every card; POST /dev/key {"name": "n8n", "readOnly":
+ * true} makes an access key for the owner and shows it, for trying keys at /mcp with curl.
  */
 async function dev(request: Request, url: URL, env: Env): Promise<Response> {
   const route = url.pathname.slice('/dev/'.length);
   if (route === 'library') return json(await library(env).cards());
-  if (!['tool', 'status', 'mirror'].includes(route)) return json({ error: 'Not found.' }, 404);
-  let body: { notebook?: string; agent?: string; tool?: string; args?: unknown; action?: string } = {};
+  if (!['tool', 'status', 'mirror', 'key'].includes(route)) return json({ error: 'Not found.' }, 404);
+  let body: { notebook?: string; agent?: string; tool?: string; args?: unknown; action?: string; name?: string; readOnly?: boolean } = {};
   if (route !== 'status') {
     if (request.method !== 'POST') return json({ error: 'POST a JSON body, such as {"tool": "map", "args": {}}.' }, 405, { allow: 'POST' });
     try {
@@ -229,6 +234,11 @@ async function dev(request: Request, url: URL, env: Env): Promise<Response> {
     }
   }
   try {
+    if (route === 'key') {
+      const key = newKey();
+      const made = await library(env).makeKey(env.GITHUB_USER_ID ?? 'owner', body.name ?? 'By hand', body.readOnly === true, await fingerprint(key), []);
+      return json({ key: made, secret: key });
+    }
     if (route === 'tool') {
       if (!body.tool) return json({ error: 'Say which tool, such as {"tool": "map"}.' }, 400);
       const args = body.notebook === undefined ? (body.args ?? {}) : { ...(body.args as object), notebook: body.notebook };

@@ -25,6 +25,8 @@ export interface McpServerOptions {
   tools?: Record<string, HostTool>;
   /** The address of Quillipi's icon, for apps that show the server with one (a PNG of 192 by 192). */
   icon?: string;
+  /** Only the tools that read, for a caller that may only read, such as a read only access key. */
+  readOnly?: boolean;
 }
 
 export interface HostTool {
@@ -90,6 +92,7 @@ export function createMcpServer(host: ToolHost, version: string, options: McpSer
     ...Object.entries(options.tools ?? {}),
   ];
   for (const [name, definition] of tools) {
+    if (options.readOnly && !definition.readOnly) continue;
     const config = { title: definition.title, description: definition.description, inputSchema: definition.schema, annotations: hints(definition.title, definition.readOnly) };
     server.registerTool(name, config, async (args: unknown) => {
       try {

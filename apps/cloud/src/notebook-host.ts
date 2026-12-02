@@ -21,10 +21,15 @@ export interface NotebookStatus {
   mirror?: string;
 }
 
-/** What the library adds to a tool call (library.ts, route): the owner's instructions for every notebook, and for map the notebooks there are. */
+/**
+ * What the door adds to a tool call: from the library (library.ts, route) the owner's instructions
+ * for every notebook, and for map the notebooks there are; and whether the caller may only read, as
+ * an access key may (keys.ts), so the room refuses any tool that writes itself.
+ */
 export interface RoomContext {
   shared?: string;
   directory?: Directory;
+  readOnly?: boolean;
 }
 
 /** What New notebook gives a room to start with. */
@@ -107,13 +112,13 @@ export class NotebookHost {
    * Runs an agent's tool call. Everything it changed is saved before the reply goes back, and any
    * new commit is then pushed to GitHub. With a mirror, the first call imports the notebook.
    */
-  async runTool(agent: AgentRef, tool: string, args: unknown, { shared, directory }: RoomContext = {}): Promise<string> {
+  async runTool(agent: AgentRef, tool: string, args: unknown, { shared, directory, readOnly }: RoomContext = {}): Promise<string> {
     await this.mirror?.ready();
     const engine = await this.open();
     const notebooks = directory && { ids: directory.notebooks.map((notebook) => notebook.id), fallback: directory.default, here: this.name };
     try {
       // map shows how the mirror stands when it needs a person, and names the notebooks.
-      return await runTool(engine, agent, tool, args, { sharedInstructions: shared, notice: tool === 'map' ? this.mirror?.notice() : undefined, notebooks });
+      return await runTool(engine, agent, tool, args, { sharedInstructions: shared, notice: tool === 'map' ? this.mirror?.notice() : undefined, notebooks, ...(readOnly ? { readOnly } : {}) });
     } finally {
       await this.settle();
     }

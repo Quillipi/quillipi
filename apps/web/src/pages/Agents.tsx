@@ -1,17 +1,20 @@
 /**
  * Agents: how to connect Claude, the AI instructions for every notebook (step 3.4c), the connected
- * AIs, and which notebook tools use when a chat names none. Each AI app's sign-in is a connection
- * (0.6.0) with the name its work is credited by: a row each, with when it was last used, and a ···
- * menu to rename it or disconnect it, like the notebook tree's rows. Each AI's mode comes later.
+ * AIs, the access keys, and which notebook tools use when a chat names none. Each AI app's sign-in
+ * is a connection (0.6.0) with the name its work is credited by: a row each, with when it was last
+ * used, and a ··· menu to rename it or disconnect it, like the notebook tree's rows. An access key
+ * (0.6.3) is a connection too, for a script or an agent that can't sign in: its own card, with
+ * rows like those, a ··· menu to rename or delete one, and New key. Each AI's mode comes later.
  * Laid out like Home: the top bar says how many AIs are connected, and each part is a card.
  */
-import type { AgentConnection } from '@inklog/core';
-import { Ellipsis, PencilLine, ShieldCheck, Unplug } from 'lucide-react';
+import { type AccessKey, type AgentConnection, MAX_ACCESS_KEYS } from '@inklog/core';
+import { Ellipsis, KeyRound, PencilLine, Plus, ShieldCheck, Trash2, Unplug } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { Problem } from '../App';
 import { api } from '../api';
 import { ConnectClaude } from '../components/ConnectClaude';
 import { Instructions } from '../dialogs/Instructions';
+import { NewKey } from '../dialogs/NewKey';
 import { Band, TopBar } from '../frame/TopBar';
 import { cn } from '../lib/cn';
 import { loadHome, useShelf } from '../store';
@@ -23,15 +26,22 @@ import { Context } from './Home';
 
 export function Agents() {
   const [connections, setConnections] = useState<AgentConnection[]>();
+  const [keys, setKeys] = useState<AccessKey[]>();
   const [error, setError] = useState<Error>();
   const [failure, setFailure] = useState<string>();
-  const [renaming, setRenaming] = useState<AgentConnection>();
+  const [renaming, setRenaming] = useState<Renamed>();
   const [disconnecting, setDisconnecting] = useState<AgentConnection>();
+  const [making, setMaking] = useState(false);
+  const [deleting, setDeleting] = useState<AccessKey>();
   const [instructing, setInstructing] = useState(false);
   const [shared, setShared] = useState<{ text: string; tokens: number }>();
   const cards = useShelf((state) => state.cards);
   const fallback = useShelf((state) => state.default);
-  const load = () => void api.agents().then(({ connections: found }) => setConnections(found), setError);
+  const load = () =>
+    void api.agents().then((found) => {
+      setConnections(found.connections);
+      setKeys(found.keys);
+    }, setError);
 
   useEffect(load, []);
   // The default notebook comes with Home's data.
@@ -57,6 +67,12 @@ export function Agents() {
             connections && (
               <>
                 <strong>{signedIn}</strong> {signedIn === 1 ? 'AI' : 'AIs'} connected
+                {keys?.length ? (
+                  <>
+                    {' · '}
+                    <strong>{keys.length}</strong> {keys.length === 1 ? 'key' : 'keys'}
+                  </>
+                ) : null}
               </>
             )
           }
@@ -102,7 +118,12 @@ export function Agents() {
             ) : connections.length ? (
               <ul aria-label="Connected AIs" className="-mx-2 flex flex-col">
                 {connections.map((connection) => (
-                  <AiRow key={connection.id} connection={connection} onRename={() => setRenaming(connection)} onDisconnect={() => setDisconnecting(connection)} />
+                  <AiRow
+                    key={connection.id}
+                    connection={connection}
+                    onRename={() => setRenaming({ id: connection.id, name: connection.app, ...(connection.original ? { original: connection.original } : {}) })}
+                    onDisconnect={() => setDisconnecting(connection)}
+                  />
                 ))}
               </ul>
             ) : (
@@ -112,6 +133,33 @@ export function Agents() {
               <p className="mt-2 text-[13px] text-removed" role="alert">
                 {failure}
               </p>
+            )}
+          </Card>
+
+          <Card
+            title="Access keys"
+            text="For scripts and agents that can’t sign in, such as n8n or an agent on OpenAI’s or Claude’s API. Each key works as an AI with the name you give it."
+            action={
+              <Button onClick={() => setMaking(true)} disabled={keys !== undefined && keys.length >= MAX_ACCESS_KEYS}>
+                <Plus className="size-4" aria-hidden="true" /> New key
+              </Button>
+            }
+          >
+            {!keys ? (
+              <p className="text-muted-foreground">Loading…</p>
+            ) : keys.length ? (
+              <>
+                <ul aria-label="Access keys" className="-mx-2 flex flex-col">
+                  {keys.map((key) => (
+                    <KeyRow key={key.id} accessKey={key} onRename={() => setRenaming({ id: key.id, name: key.name })} onDelete={() => setDeleting(key)} />
+                  ))}
+                </ul>
+                <p className="mt-2 border-t border-border pt-3 text-[12.5px] text-muted-foreground">
+                  {keys.length} of {MAX_ACCESS_KEYS} keys · Delete stops a key at once
+                </p>
+              </>
+            ) : (
+              <p className="text-[13.5px] text-muted-foreground">No keys yet. A key is shown once, when you make it; only its fingerprint is kept.</p>
             )}
           </Card>
 
@@ -137,7 +185,9 @@ export function Agents() {
         </div>
       </div>
       {instructing && <Instructions scope="shared" onClose={() => setInstructing(false)} />}
-      {renaming && <RenameDialog connection={renaming} onClose={() => setRenaming(undefined)} onDone={load} />}
+      {renaming && <RenameDialog renamed={renaming} onClose={() => setRenaming(undefined)} onDone={load} />}
+      {making && <NewKey onClose={() => setMaking(false)} onMade={load} />}
+      {deleting && <DeleteKeyDialog accessKey={deleting} onClose={() => setDeleting(undefined)} onDone={load} />}
       {disconnecting && (
         <DisconnectDialog
           connection={disconnecting}
@@ -225,16 +275,23 @@ function sentence(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** Renaming a connected AI: new changes and commits carry the new name; commits made before keep theirs. */
-function RenameDialog({ connection, onClose, onDone }: { connection: AgentConnection; onClose(): void; onDone(): void }) {
-  const [name, setName] = useState(connection.app);
+/** A connected AI or an access key, as Rename needs it: both are connections. `original` is an app's own name, when it was renamed. */
+interface Renamed {
+  id: string;
+  name: string;
+  original?: string;
+}
+
+/** Renaming a connected AI or a key: new changes and commits carry the new name; commits made before keep theirs. */
+function RenameDialog({ renamed, onClose, onDone }: { renamed: Renamed; onClose(): void; onDone(): void }) {
+  const [name, setName] = useState(renamed.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
     setBusy(true);
     try {
-      await api.renameAgent(connection.id, name.trim());
+      await api.renameAgent(renamed.id, name.trim());
       onDone();
       onClose();
     } catch (failure) {
@@ -243,9 +300,9 @@ function RenameDialog({ connection, onClose, onDone }: { connection: AgentConnec
     }
   };
   return (
-    <Dialog title={`Rename ${connection.app}`} description="Its changes and commits carry this name from now on. Commits made before keep the name they were made with." onClose={onClose}>
+    <Dialog title={`Rename ${renamed.name}`} description="Its changes and commits carry this name from now on. Commits made before keep the name they were made with." onClose={onClose}>
       <form onSubmit={(event) => void save(event)}>
-        <Field label="Name" hint={connection.original ? `It is ${connection.original}` : undefined}>
+        <Field label="Name" hint={renamed.original ? `It is ${renamed.original}` : undefined}>
           <input autoFocus required maxLength={60} value={name} placeholder="Such as Claude Code · laptop" onChange={(event) => setName(event.target.value)} className={inputStyles} />
         </Field>
         {error && (
@@ -255,11 +312,83 @@ function RenameDialog({ connection, onClose, onDone }: { connection: AgentConnec
         )}
         <DialogActions>
           <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" disabled={busy || !name.trim() || name.trim() === connection.app}>
+          <Button type="submit" variant="primary" disabled={busy || !name.trim() || name.trim() === renamed.name}>
             Rename
           </Button>
         </DialogActions>
       </form>
+    </Dialog>
+  );
+}
+
+/**
+ * One access key: its name in an AI's orange, since its work shows as an AI's; what it may do and
+ * when it was made; when it was last used; and its ··· menu.
+ */
+function KeyRow({ accessKey, onRename, onDelete }: { accessKey: AccessKey; onRename(): void; onDelete(): void }) {
+  const { name, readOnly, made, used } = accessKey;
+  const access = readOnly ? 'Read only' : 'Read and write';
+  const lastUse = used === undefined ? 'Never used' : <>Used <Ago at={used} /></>;
+  return (
+    <li className="flex min-h-[60px] items-center gap-3 rounded-xl px-2 py-2 transition-colors hover:bg-surface">
+      <span className="grid size-9 shrink-0 place-items-center rounded-[11px] bg-agent-soft text-agent-mark dark:text-[#ff9f5a]">
+        <KeyRound className="size-4" aria-hidden="true" />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate font-medium text-agent">{name}</span>
+        <span className="truncate text-[12.5px] text-muted-foreground max-sm:hidden">
+          {access} · made <Ago at={made} />
+        </span>
+        {/* On a phone there is no room beside it, so the last use comes first on this line. */}
+        <span className="truncate text-[12.5px] text-muted-foreground sm:hidden">
+          {lastUse} · {access}
+        </span>
+      </span>
+      <span className="shrink-0 text-[12.5px] whitespace-nowrap text-muted-foreground max-sm:hidden">{lastUse}</span>
+      <MenuButton
+        label={`More for ${name}`}
+        align="end"
+        items={[
+          { label: 'Rename…', hint: 'The name its changes and commits carry', icon: <PencilLine />, onSelect: onRename },
+          { label: 'Delete…', hint: 'It stops at once', icon: <Trash2 />, danger: true, onSelect: onDelete },
+        ]}
+        className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent touch:size-10"
+      >
+        <Ellipsis className="size-4" aria-hidden="true" />
+      </MenuButton>
+    </li>
+  );
+}
+
+/** Deleting a key: whatever uses it is refused from its next request; what it hasn't committed stays, with its name. */
+function DeleteKeyDialog({ accessKey, onClose, onDone }: { accessKey: AccessKey; onClose(): void; onDone(): void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const remove = async () => {
+    setBusy(true);
+    try {
+      await api.deleteKey(accessKey.id);
+      onDone();
+      onClose();
+    } catch (failure) {
+      setError((failure as Error).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title={`Delete ${accessKey.name}?`} description="Whatever uses this key is refused from its next request. This can’t be undone; you can make a new key." onClose={onClose}>
+      <p className="text-[14px] leading-relaxed">Its uncommitted changes stay in your notebooks, marked with its name, for you to commit or undo.</p>
+      {error && (
+        <p className="mt-3 text-[13px] text-removed" role="alert">
+          {error}
+        </p>
+      )}
+      <DialogActions>
+        <Button onClick={onClose}>Keep</Button>
+        <Button variant="danger" disabled={busy} onClick={() => void remove()}>
+          Delete
+        </Button>
+      </DialogActions>
     </Dialog>
   );
 }

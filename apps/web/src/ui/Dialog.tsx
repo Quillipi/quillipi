@@ -1,20 +1,37 @@
 /**
  * A modal dialog, on Radix: focus stays inside it, the page behind it can't be used, Escape or a
  * press outside closes it, and focus goes back to where it was. On a phone it is a sheet that
- * rises from the bottom edge.
+ * rises from the bottom edge. One that shows something it can't show again, such as a new access
+ * key, isn't `dismissable`: only its own buttons close it, so a stray press can't lose what it shows.
  */
 import { X } from 'lucide-react';
 import { Dialog as Radix } from 'radix-ui';
 import type { ReactNode } from 'react';
 import { cn } from '../lib/cn';
 
-export function Dialog({ title, description, onClose, children, className }: { title: string; description?: ReactNode; onClose(): void; children: ReactNode; className?: string }) {
+export function Dialog({
+  title,
+  description,
+  onClose,
+  children,
+  className,
+  dismissable = true,
+}: {
+  title: string;
+  description?: ReactNode;
+  onClose(): void;
+  children: ReactNode;
+  className?: string;
+  dismissable?: boolean;
+}) {
+  const stay = (event: Event) => event.preventDefault();
   return (
     <Radix.Root open onOpenChange={(open) => !open && onClose()}>
       <Radix.Portal>
         <Radix.Overlay className="fixed inset-0 z-50 animate-fade bg-[#14111b]/45 backdrop-blur-[2px]" />
         <Radix.Content
           aria-describedby={undefined}
+          {...(dismissable ? {} : { onEscapeKeyDown: stay, onPointerDownOutside: stay, onInteractOutside: stay })}
           className={cn(
             'fixed z-50 flex max-h-[calc(100dvh-32px)] w-[min(460px,calc(100vw-32px))] flex-col overflow-hidden rounded-[22px] bg-background shadow-pop outline-none',
             'top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 animate-pop',

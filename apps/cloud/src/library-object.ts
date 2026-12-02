@@ -10,11 +10,22 @@
  * It also keeps Quillipi's settings (settings.ts). It sees the same variables and secrets as the
  * Worker, so whenever it opens it keeps a copy of the non-secret ones.
  */
-import type { AgentActor, AgentConnection, NotebookCard, NotebookSummary } from '@inklog/core';
+import type { AccessKey, AgentActor, AgentConnection, NotebookCard, NotebookSummary } from '@inklog/core';
 import { DurableObject } from 'cloudflare:workers';
 import { durableSql } from './durable-store.js';
 import type { Env } from './env.js';
-import { type AddedNotebook, type Caller, type Connection, type Directory, Library, type LibraryChange, type NewNotebook, type Route, type Via } from './library.js';
+import {
+  type AddedNotebook,
+  type Caller,
+  type Connection,
+  type Directory,
+  type KeyCaller,
+  Library,
+  type LibraryChange,
+  type NewNotebook,
+  type Route,
+  type Via,
+} from './library.js';
 import type { SettingView, Settings } from './settings.js';
 import type { SetupRecord } from './setup.js';
 import type { Admission } from './sign-in-limits.js';
@@ -49,6 +60,23 @@ export class LibraryObject extends DurableObject<Env> {
 
   renameConnection(person: string, id: string, name: string, people: readonly (string | undefined)[]): Connection {
     return this.open().renameConnection(person, id, name, people);
+  }
+
+  /** Access keys (library.ts, keys.ts): the Agents page's list, making and deleting one, and the door's check of each request's key by its fingerprint. */
+  keys(person: string): AccessKey[] {
+    return this.open().keys(person);
+  }
+
+  makeKey(person: string, name: string, readOnly: boolean, secret: string, people: readonly (string | undefined)[]): AccessKey {
+    return this.open().makeKey(person, name, readOnly, secret, people);
+  }
+
+  deleteKey(person: string, id: string): void {
+    this.open().deleteKey(person, id);
+  }
+
+  keyCaller(secret: string): KeyCaller | undefined {
+    return this.open().keyCaller(secret);
   }
 
   create(details: NewNotebook): Promise<NotebookCard> {

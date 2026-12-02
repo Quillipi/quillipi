@@ -680,7 +680,39 @@ rules; they differ in small ways, each handled once in the door, for every app (
   a connection names its next work. An app that registers anew at each sign-in (a new client ID each
   time) takes over its earlier connection of the same name once that one can't sign in any more, so
   its name and its uncommitted work carry on; a published identity's client ID never changes. A
-  connection unused for 100 days is forgotten, after its sign-ins have ended (90 days).
+  connection unused for 100 days is forgotten, after its sign-ins have ended (90 days), but never
+  an access key that can still be used.
+- **Access keys** (since 0.6.3, `keys.ts`), for scripts and agents that can't open a browser to
+  sign in (n8n, an agent on OpenAI's or Anthropic's API, a GitHub Action). The signed-in owner makes
+  one on the Agents page (`POST /api/keys`): the Worker makes `qpk_` and 32 random bytes in
+  base64url (47 characters), sends it to the browser once, with `no-store`, and gives the library
+  only its SHA-256 in hex. A key is a connection (`via` is `key`, the client ID `key:` and the
+  connection's ID, which no app's can be), with two columns of its own in `connections`: `secret`,
+  the fingerprint, unique, until the key is deleted, and `mode`, `read` or `edit` (M6 will give
+  modes to every connection). So a key's work carries the name the owner gave it, its chats get
+  visits, it commits only its own changes, and it is renamed like any AI; its name follows
+  Rename's rules (never a person's, never another live connection's), and at most 20 keys exist
+  at once (`MAX_ACCESS_KEYS`). An app sends it as `Authorization: Bearer qpk_…` to `/mcp`.
+  workers-oauth-provider checks the tokens it issued (`user:grant:secret`, read from Workers KV)
+  and hands any other to `resolveExternalToken`, without reading KV when the token has no two
+  colons, as a key has none. `resolveKey` refuses a token not shaped like a key without asking
+  anything (the provider's own `Invalid access token`), asks the library for one that is
+  (`keyCaller`, by its fingerprint, which marks it used at most once a minute and, the first time,
+  notes that an AI connected), and refuses an unknown one with an `ExternalTokenError`: `401`,
+  `invalid_token`, 'This access key isn’t known here: it was deleted, or it is mistyped. …'. A
+  known key gives the door props `{ agent, key: { person, client, readOnly } }`, from which the
+  door builds the caller as it does from `ctx.auth` for an app. Deleting a key (`POST
+  /api/keys/delete`) clears its fingerprint, so its next request is refused, with nothing cached;
+  the connection stays, so its uncommitted work keeps its name, but its name is free for a new key,
+  which is a new connection, so a leaked key's leftovers are never committed by its replacement. A
+  call the door let in just before the delete is refused when it reaches the library (`actorFor`).
+  The Agents page lists keys apart from the apps (`GET /api/agents` gives `{ connections, keys }`),
+  and an app that registers anew never takes over a key's connection.
+- **Read only** (a key with `mode` `read`): the door registers only the six tools that read
+  (`createMcpServer`'s `readOnly`) and no `create_notebook`, adds 'This access key may only read'
+  to the instructions in place of how to make a notebook, refuses any other tool itself
+  (`callTool`), and tells the room (`RoomContext.readOnly`), whose engine refuses a tool that
+  writes too (`ToolContext.readOnly`) and says `read only` in map's `you:` line.
 - **What apps send**: the door answers only in plain JSON, so a request whose `Accept` doesn't
   also offer `text/event-stream`, which the MCP SDK refuses with 406, is let in. The server
   introduces itself with its title, its website and each copy's own icon (`/icons/icon-192.png`).
@@ -700,7 +732,8 @@ rules; they differ in small ways, each handled once in the door, for every app (
   Every failed sign-in is logged in plain words, so Cloudflare's logs show why.
 - Trying it locally: `npx wrangler dev --var PUBLIC_URL:http://localhost:8787`, since only
   `PUBLIC_URL` is served; `GITHUB_WEB` and `GITHUB_API` point sign-in and the mirror at a
-  stand-in GitHub.
+  stand-in GitHub. With `--var DEV_ROUTES:on`, `POST /dev/key {"name": "curl", "readOnly": true}`
+  makes an access key for the owner (`GITHUB_USER_ID`), to try `/mcp` with curl.
 
 ## The app in the cloud
 
@@ -733,7 +766,9 @@ on any device.
   person's or another AI's; Disconnect (`POST /api/agents/disconnect`) revokes every grant of the
   connection's client with `revokeGrant`, and its uncommitted work stays, credited to it. Each
   grant keeps the app's name in its readable metadata from step 3.4a; older ones are named from
-  the app's record.
+  the app's record. The same answer lists the access keys (since 0.6.3), the card Access keys
+  draws; New key (`POST /api/keys`) answers with the key this once, and Delete is `POST
+  /api/keys/delete`. Rename renames a key too, since a key is a connection.
 - **A notebook's calls go to its room**, only when the library has a card for it, so an unknown
   name creates nothing. The room (`notebook-object.ts`, `editor-door.ts`) answers them with the
   same `EditorApi` as the laptop, saves before replying, and pushes a new commit to GitHub. Its
@@ -989,7 +1024,10 @@ The library and every room record the shape of storage that wrote them: `LIBRARY
 (`library.ts`, under `storage` in its `settings` table) and `ROOM_STORAGE` (`durable-store.ts`,
 under `storage` in the room's `meta` table). A database without one is version 1, the shape kept
 before versions were recorded. Since 0.6.0 both are 2: the library has the table of connections,
-and a room's engine keeps makers in its local state (`makers`, which was `touches`).
+and a room's engine keeps makers in its local state (`makers`, which was `touches`). A change an
+older release would simply not read doesn't raise them: 0.6.3 added the access keys' two columns
+to `connections` (`addColumns`, on every open, as new tables are made), which 0.6.2 never reads,
+so 0.6.2 still opens a library 0.6.3 saved, where keys don't work.
 `claimStorage` checks it before anything else is written: a database saved by a newer Quillipi is
 refused (`StorageTooNew`) and left exactly as it was, so going back to an older release can never
 damage a notebook; that room or library stays closed, saying why in `/status`, until Quillipi is
@@ -1151,6 +1189,18 @@ are remembered per notebook in local storage.
   approval, and an AI's work in progress unticked for 2 minutes (the ticks, the arrangement, the
   app's shown changes). `packages/core/test/credit.test.ts` reads and writes the trailers, old
   commits included, and `editor-api.test.ts` commits only what the app showed ticked.
+- Access keys (0.6.3): `apps/cloud/test/keys.test.ts` has the library's keys (connections kept
+  by their fingerprint and listed apart from the apps, Rename's rules, never taken over by an app,
+  the 20-key limit, a delete that stops a key at once and frees its name, use marked once a minute
+  and the first noted, never forgotten while usable, and a library from 0.6.2 gaining the columns
+  at storage version 2) and, end to end through the door with real rooms, a key's work and commits
+  under its name with no Workers KV read or write, a read only key's tools, instructions and `you:`
+  line and its refusals by the door and the room, a deleted key refused at once with its work kept,
+  missing, malformed and unknown keys (the library asked only about one shaped like a key), a tool
+  called with curl in one request, and the Agents page's calls (only the signed-in owner, from
+  Quillipi's own pages; the key sent once and only its fingerprint to the library; renaming; the
+  limit). `packages/engine/test/read-only.test.ts` has the tools a reader gets and the engine's
+  refusals, and `apps/web/test/keys.test.ts` the examples New key shows.
 - `packages/engine/test/instructions.test.ts` and `undo.test.ts`: AI instructions (when agents get
   them, across a restart, shared ones first, that no tool can change them, committing them) and
   undo this commit (later edits kept, sections made and deleted, moves, the order, instructions),

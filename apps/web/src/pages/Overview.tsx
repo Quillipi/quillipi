@@ -512,24 +512,32 @@ function HowToStart({ notebook }: { notebook: string }) {
 
 /** A line to copy, such as what to say to Claude. */
 export function CopyLine({ text, className }: { text: string; className?: string }) {
-  const [copied, setCopied] = useState(false);
   return (
     <div className={cn('flex items-center gap-2 rounded-xl border border-border bg-background py-1.5 pr-1.5 pl-3.5', className)}>
       <code className="min-w-0 flex-1 truncate font-mono text-[13px]">{text}</code>
-      <Button
-        size="sm"
-        variant="ghost"
-        onClick={() =>
-          void navigator.clipboard.writeText(text).then(() => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-          })
-        }
-      >
-        {copied ? <Check className="size-3.5 text-added" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
-        {copied ? 'Copied' : 'Copy'}
-      </Button>
+      <CopyButton text={text} />
     </div>
+  );
+}
+
+/** Copy, which says Copied for a moment once the text is on the clipboard. */
+export function CopyButton({ text, className }: { text: string; className?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      className={className}
+      onClick={() =>
+        void navigator.clipboard.writeText(text).then(() => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        })
+      }
+    >
+      {copied ? <Check className="size-3.5 text-added" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
+      {copied ? 'Copied' : 'Copy'}
+    </Button>
   );
 }
 

@@ -347,6 +347,32 @@ export interface AgentConnection {
 }
 
 /**
+ * An access key (0.6.3), for the Agents page: a connection for a script or an agent that can't sign
+ * in, such as n8n or an agent on an AI's API, which sends the key in a header. The key itself is
+ * shown once, when it is made, and never kept; only its fingerprint is.
+ */
+export interface AccessKey {
+  /** Its connection's permanent ID. */
+  id: string;
+  /** The name its work is credited by, which the owner gave it and can change. */
+  name: string;
+  /** Whether it may only read: then it sees only the tools that read. */
+  readOnly: boolean;
+  /** When it was made, and when it was last used, in milliseconds since 1970. */
+  made: number;
+  used?: number;
+}
+
+/** Access keys one person may have at once; deleting one makes room. */
+export const MAX_ACCESS_KEYS = 20;
+
+/** The Agents page's data: the AI apps' connections, and the access keys. */
+export interface AgentsData {
+  connections: AgentConnection[];
+  keys: AccessKey[];
+}
+
+/**
  * What the library tells Home's live connection: every card when it connects, then each change,
  * and `ai` the first time an AI app connects.
  */

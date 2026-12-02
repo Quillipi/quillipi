@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Library, SIGNED_OUT_SHOWN_MS } from '../src/library.js';
-import { Browser, CLAUDE_AI, type Cloud, ORIGIN, TestApp, cloud, connect, text } from './apps.js';
+import { type Browser, CLAUDE_AI, ORIGIN, TestApp, block, cloud, connect, owner, post, text } from './apps.js';
 import { nodeSql } from './node-sql.js';
 
 afterEach(() => {
@@ -132,26 +132,6 @@ describe('connections in the library', () => {
     expect(shelf.route('plan')).not.toHaveProperty('actor');
   });
 });
-
-/** A block's ID and @hash from read's lines, by the words it starts with. */
-function block(lines: string, start: string): { id: string; base: string } {
-  const found = lines.split('\n').find((line) => line.replace(/^\^\S+ \S+ @\S+ /, '').startsWith(start));
-  const [, id, base] = /^\^(\S+) \S+ @(\S+) /.exec(found ?? '') ?? [];
-  if (!id || !base) throw new Error(`No block starting "${start}" in:\n${lines}`);
-  return { id, base };
-}
-
-/** The owner's browser, signed in to the app. */
-async function owner(c: Cloud): Promise<Browser> {
-  c.github.callbacks.push(`${ORIGIN}/signin/callback`);
-  const browser = new Browser(c);
-  const toGitHub = await browser.open(new URL('/signin', ORIGIN), { method: 'POST', body: new URLSearchParams({ next: '/agents' }) });
-  await browser.open(c.github.authorize(new URL(toGitHub.headers.get('location')!)));
-  return browser;
-}
-
-const post = (browser: Browser, path: string, body: unknown) =>
-  browser.open(new URL(path, ORIGIN), { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
 async function agentsOf(browser: Browser): Promise<{ id: string; app: string; signedIn: boolean }[]> {
   return ((await (await browser.open(new URL('/api/agents', ORIGIN))).json()) as { connections: { id: string; app: string; signedIn: boolean }[] }).connections;

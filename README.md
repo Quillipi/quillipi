@@ -68,11 +68,56 @@ GitHub repo by itself.
 
 The same address opens the app in a browser, on the laptop or the phone: Home with every notebook,
 New notebook, each notebook's overview, the editor and the History panel, and Agents, where you
-see the AI apps connected, each by its name, and can rename or disconnect one. Install it as an app so it opens in one
+see the AI apps connected, each by its name, and can rename or disconnect one, and make access
+keys (below). Install it as an app so it opens in one
 tap, even without a connection: on Android and computers (Chrome, Edge), the menu under your
 picture has **Install Quillipi**; on an iPhone or iPad, tap Share, then **Add to Home Screen**.
 After an update it is the new version the next time you open it or leave a notebook; Update,
 beside the bell, does it at once. What you typed is saved first.
+
+## Access keys, for scripts and agents
+
+Some AIs can't open a browser to sign in: an agent built on OpenAI's or Anthropic's API, n8n, a
+GitHub Action. Give them an access key instead. In your Quillipi, open **Agents**, then **New key**:
+name it, since its changes and commits carry that name, and choose **Read and write** or **Read
+only**. The key is shown once, with these examples filled in; Quillipi keeps only its fingerprint.
+**Delete**, in the key's ··· menu, stops it at once.
+
+Send the key in a header to your Quillipi's address followed by `/mcp`:
+
+- **curl**, which asks for the map of your default notebook:
+
+  ```sh
+  curl https://<your address>/mcp -H "Authorization: Bearer qpk_…" -H "Content-Type: application/json" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"map","arguments":{}}}'
+  ```
+
+- **OpenAI's Responses API**: put this in `tools`:
+
+  ```json
+  {
+    "type": "mcp",
+    "server_label": "quillipi",
+    "server_url": "https://<your address>/mcp",
+    "headers": { "Authorization": "Bearer qpk_…" },
+    "require_approval": "never"
+  }
+  ```
+
+- **Anthropic's Messages API**, with the header `anthropic-beta: mcp-client-2025-11-20`: put these
+  in the body:
+
+  ```json
+  "mcp_servers": [{ "type": "url", "url": "https://<your address>/mcp", "name": "quillipi", "authorization_token": "qpk_…" }],
+  "tools": [{ "type": "mcp_toolset", "mcp_server_name": "quillipi" }]
+  ```
+
+- **n8n**: give your AI Agent an **MCP Client Tool**, with your Quillipi's `/mcp` address as its
+  endpoint, **HTTP Streamable** as its transport, and **Bearer Auth** with the key as its token.
+
+Any other app that lets you add a header to an MCP server can use a key the same way. A key that
+may only read gets only the tools that read. Keep a key as you would a password: in your tool's
+credentials or an environment variable, never in a notebook or a chat.
 
 ## Using Quillipi
 

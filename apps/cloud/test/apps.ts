@@ -2,8 +2,9 @@
  * Stand-ins for signing in to the door the way AI apps do: the MCP SDK's own OAuth client finds
  * sign-in from a 401, registers or uses a published identity, and sends "the person" to the consent
  * page; a pretend browser keeps cookies, clicks Continue and passes through the stand-in GitHub; then
- * the client exchanges its code and calls tools, which reach a stand-in for the notebooks.
- * sign-in.test.ts and any-ai.test.ts use them.
+ * the client exchanges its code and calls tools, which reach a stand-in for the notebooks. And the
+ * owner's browser, signed in to the app. sign-in.test.ts, any-ai.test.ts, connections.test.ts and
+ * keys.test.ts use them.
  */
 import { UnauthorizedError, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -196,3 +197,24 @@ export async function signedIn(c: Cloud, app: TestApp, client: ClientInfo = { na
 }
 
 export const text = (result: Awaited<ReturnType<Client['callTool']>>) => (result.content as { text: string }[])[0]!.text;
+
+/** A block's ID and @hash from read's lines, by the words it starts with. */
+export function block(lines: string, start: string): { id: string; base: string } {
+  const found = lines.split('\n').find((line) => line.replace(/^\^\S+ \S+ @\S+ /, '').startsWith(start));
+  const [, id, base] = /^\^(\S+) \S+ @(\S+) /.exec(found ?? '') ?? [];
+  if (!id || !base) throw new Error(`No block starting "${start}" in:\n${lines}`);
+  return { id, base };
+}
+
+/** The owner's browser, signed in to the app. */
+export async function owner(c: Cloud): Promise<Browser> {
+  c.github.callbacks.push(`${ORIGIN}/signin/callback`);
+  const browser = new Browser(c);
+  const toGitHub = await browser.open(new URL('/signin', ORIGIN), { method: 'POST', body: new URLSearchParams({ next: '/agents' }) });
+  await browser.open(c.github.authorize(new URL(toGitHub.headers.get('location')!)));
+  return browser;
+}
+
+/** A change the app makes, from Quillipi's own page. */
+export const post = (browser: Browser, path: string, body: unknown) =>
+  browser.open(new URL(path, ORIGIN), { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify(body) });

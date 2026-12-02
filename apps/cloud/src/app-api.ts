@@ -7,8 +7,9 @@
  *   /api/notebooks (New notebook), archiving, the default notebook, and /api/library/ws, Home's
  *   live connection to the library.
  * - Agents: the AI apps connected to the door, each a connection with its name (library.ts),
- *   renaming and disconnecting one, and the owner's AI instructions for every notebook (GET and POST
- *   /api/instructions), which no agent tool can change.
+ *   renaming and disconnecting one; the access keys (keys.ts), making one, which is the only time
+ *   the key itself is ever sent, and deleting one; and the owner's AI instructions for every
+ *   notebook (GET and POST /api/instructions), which no agent tool can change.
  * - Quillipi's settings, as the owner may see them (GET /api/settings): where each comes from, and
  *   no secret's value.
  * - A notebook's own calls, files and live editor connection, /api/n/<id>/…, which go to its room
@@ -17,9 +18,10 @@
  * Calls that change something, and live connections, must come from Quillipi's own address: the
  * cookie alone would let another site's form or script act for the owner.
  */
-import { type AgentConnection, type HomeData, type Me, type Updates, estimateTokens } from '@inklog/core';
+import { type AccessKey, type AgentConnection, type AgentsData, type HomeData, type Me, type Updates, estimateTokens } from '@inklog/core';
 import { library } from './door.js';
 import type { Env, Served } from './env.js';
+import { fingerprint, newKey } from './keys.js';
 import { type Session, readSession } from './session.js';
 import { grantsOf } from './sign-in.js';
 
@@ -106,8 +108,23 @@ async function route(request: Request, url: URL, env: Env, { user, login }: Sess
       await library(env).setInstructions(text);
       return json({ ok: true });
     }
-    case 'GET /api/agents':
-      return json({ connections: await connections(env, user) });
+    case 'GET /api/agents': {
+      const [apps, keys] = await Promise.all([connections(env, user), library(env).keys(user)]);
+      return json({ connections: apps, keys } satisfies AgentsData);
+    }
+    // A new access key: made here, kept by the library only as its fingerprint, and sent this once.
+    case 'POST /api/keys': {
+      const { name, readOnly } = await body<{ name?: unknown; readOnly?: unknown }>(request);
+      if (typeof name !== 'string') throw new Error('Send the key’s name as text.');
+      const key = newKey();
+      const made: AccessKey = await library(env).makeKey(user, name, readOnly === true, await fingerprint(key), [me.name, me.login]);
+      return json({ key: made, secret: key });
+    }
+    case 'POST /api/keys/delete': {
+      const { id } = await body<{ id?: unknown }>(request);
+      await library(env).deleteKey(user, String(id ?? ''));
+      return json({ ok: true });
+    }
     case 'POST /api/agents/disconnect': {
       const { id } = await body<{ id?: unknown }>(request);
       await disconnect(env, user, String(id ?? ''));

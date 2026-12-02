@@ -7,12 +7,15 @@ interface Entry {
 
 export class FakeKV {
   private entries = new Map<string, Entry>();
+  /** How many times a value was read, which Workers KV's free plan counts too. */
+  gets = 0;
   /** How many times the keys were listed, which Workers KV's free plan counts. */
   lists = 0;
   /** How many times a value was written, which the free plan allows 1,000 times a day. */
   puts = 0;
 
   async get(key: string, options?: 'text' | 'json' | { type?: 'text' | 'json' }): Promise<unknown> {
+    this.gets++;
     const entry = this.live(key);
     if (!entry) return null;
     const type = typeof options === 'string' ? options : options?.type;

@@ -33,6 +33,10 @@ updates it at once.
   to the browser that started it, so a link or a form from another site can't let an app in.
 - Tokens are stored only as hashes. The GitHub App's keys stay in the owner's own Cloudflare
   account, are never shown on a page, and are used only to talk to GitHub.
+- Access keys, for scripts and agents that can't sign in, are made only by the signed-in owner,
+  from Quillipi's own page. Each is 32 random bytes, shown once and kept only as its SHA-256; a
+  key that may only read gets only the tools that read, and a deleted key is refused from its very
+  next request.
 - Strangers can start only a limited number of sign-ins, per visitor and per day, so they can't
   use up the Cloudflare account's daily storage writes; the signed-in owner is never limited.
 - What a notebook holds is shown as content, never run as page code: its text and drawings are

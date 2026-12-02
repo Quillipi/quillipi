@@ -4,6 +4,33 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.6.3 (2026-12-02)
+
+**Access keys**: a script or an agent that can't sign in, such as n8n, an agent built on OpenAI's
+or Anthropic's API, or a GitHub Action, can now use your notebooks with a key.
+
+- **New key, on the Agents page.** Give it a name and choose **Read and write** or **Read only**.
+  The key, `qpk_` and 43 characters, is shown once, with examples for curl, n8n, OpenAI's
+  Responses API and Claude's Messages API that have it and your address filled in. Quillipi keeps
+  only its fingerprint (its SHA-256), never the key.
+- **Send it as a header**, `Authorization: Bearer qpk_…`, to `<your Quillipi>/mcp`, the address
+  every app uses. Any app that lets you add a header to an MCP server can use a key.
+- **A key works as a connected AI** under the name you gave it: History, the margin and its
+  commits name it (`InkLog-Agent: n8n`), its chats get visits of their own, and it commits only its
+  own changes. Rename it from its ··· menu, as any AI. Its name is its own: no app or person can
+  have it.
+- **Read only** keys get only the six tools that read. Any other is refused, by the door and again
+  inside the notebook, and map's `you:` line says `read only`.
+- **Delete stops a key at once.** Unlike Disconnect, there is no minute's wait, because keys never
+  touch Workers KV. What it hasn't committed stays, marked with its name, for you to commit or
+  undo, and its name is free for a new key.
+- A key that isn't known, deleted or mistyped, is answered `401` with a sentence that says so. At
+  most 20 keys; they don't expire, and each sees every notebook.
+- Nothing to set up: no new Cloudflare resource, and apps already connected see no change.
+- **Storage stays at version 2.** The library's table of connections gains two columns, a key's
+  fingerprint and whether it may write, which 0.6.2 never reads, so 0.6.2 can still open
+  everything 0.6.3 saved; keys just don't work there.
+
 ## 0.6.2 (2026-12-01)
 
 **Safe commits**: a commit holds its changes as they were when it was asked for, and names every

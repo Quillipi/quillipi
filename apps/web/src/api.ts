@@ -1,6 +1,7 @@
 /** Talking to the Quillipi that serves this page, on the laptop or in the cloud. */
 import type {
-  AgentConnection,
+  AccessKey,
+  AgentsData,
   Block,
   CommitDetails,
   CommitSummary,
@@ -83,9 +84,13 @@ export const api = {
   addNotebook: (github: string) => post<NotebookCard>('/api/notebooks', { github }),
   archive: (id: string, archived: boolean) => post<NotebookCard>(`/api/notebooks/${encodeURIComponent(id)}/archive`, { archived }),
   setDefault: (id: string) => post('/api/default', { id }),
-  agents: () => request<{ connections: AgentConnection[] }>('/api/agents'),
+  agents: () => request<AgentsData>('/api/agents'),
   disconnectAgent: (id: string) => post('/api/agents/disconnect', { id }),
+  /** Renames an AI app's connection or an access key: both are connections. */
   renameAgent: (id: string, name: string) => post('/api/agents/rename', { id, name }),
+  /** A new access key: the answer's `secret` is the key itself, sent this once and never again. */
+  makeKey: (name: string, readOnly: boolean) => post<{ key: AccessKey; secret: string }>('/api/keys', { name, readOnly }),
+  deleteKey: (id: string) => post('/api/keys/delete', { id }),
   /** The AI instructions for every notebook, which the cloud's library keeps. */
   sharedInstructions: () => request<{ text: string; tokens: number }>('/api/instructions'),
   setSharedInstructions: (text: string) => post('/api/instructions', { text }),

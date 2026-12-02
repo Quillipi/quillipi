@@ -250,7 +250,7 @@ export const TOOLS = {
       const previous = engine.noteAgentVisit(agent);
       if (read?.length) engine.markRead(agent, read.map((path) => sectionRef(engine, path)));
       // A chat's first map here has no last visit, so it gets what happened recently instead.
-      const caller = [youLine(agent, context.offer), engine.sinceRead(agent), engine.wentIn(agent), ...(fresh ? engine.recently(agent) : [])].filter(Boolean);
+      const caller = [youLine(agent, context.offer, context.readOnly), engine.sinceRead(agent), engine.wentIn(agent), ...(fresh ? engine.recently(agent) : [])].filter(Boolean);
       const map = mapText(engine, previous ? await changeSummary(engine, previous) : [], context.notebooks, caller);
       return read?.length ? `${map}\n\n${readSections(engine, read)}` : map;
     },
@@ -394,6 +394,8 @@ export interface ToolContext {
   notice?: string;
   /** The host's notebooks, which map names, so an AI learns of one made after it connected. */
   notebooks?: Notebooks;
+  /** The caller may only read, as an access key may (the cloud's keys.ts): a tool that writes is refused, and map's you: line says so. */
+  readOnly?: boolean;
   /** Set by runTool, not hosts: the visit map hands a chat that called without one. */
   offer?: string;
 }
@@ -405,6 +407,7 @@ export interface ToolContext {
 export async function runTool(engine: Engine, agent: AgentRef, name: string, args: unknown, context: ToolContext = {}): Promise<string> {
   const definition = TOOLS[name as ToolName];
   if (!definition) throw new UserError(`No tool "${name}".`);
+  if (context.readOnly && !definition.readOnly) throw new UserError(`You may only read here, so you can’t use ${name}.`);
   const { visit, ...own } = isRecord(args) ? args : { visit: undefined };
   // Which chat calls: the visit it passed, or its app's shared visit, v0.
   const { actor, problem } = engine.visitCall(agent, visit);
@@ -458,10 +461,11 @@ function madeBy(commit: CommitSummary): string {
   return who ? ` (${who})` : '';
 }
 
-/** map's line about who calls: the AI's name and its visit, with how to pass one map just handed out. */
-function youLine(agent: AgentActor, offer: string | undefined): string {
-  if (offer) return `you: ${agent.agent} · visit ${offer} (pass visit: "${offer}" with every call, so this chat's changes, commits and notes stay its own)`;
-  return agent.visit ? `you: ${agent.agent} · visit ${agent.visit}` : '';
+/** map's line about who calls: the AI's name and its visit, with how to pass one map just handed out, and "read only" when it may only read. */
+function youLine(agent: AgentActor, offer: string | undefined, readOnly = false): string {
+  const only = readOnly ? ' · read only' : '';
+  if (offer) return `you: ${agent.agent} · visit ${offer}${only} (pass visit: "${offer}" with every call, so this chat's changes, commits and notes stay its own)`;
+  return agent.visit ? `you: ${agent.agent} · visit ${agent.visit}${only}` : '';
 }
 
 /** The full text of several sections, one after another. Sections that don't exist are named. */

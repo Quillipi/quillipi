@@ -6,7 +6,8 @@ import { Tabs } from 'radix-ui';
 import type { ReactNode } from 'react';
 import { CopyLine } from '../pages/Overview';
 
-const TAB =
+/** A tab in a track like Home's; New key's examples use it too. */
+export const TAB =
   'flex h-8 shrink-0 items-center rounded-[9px] px-3 text-[13px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-tile touch:h-10';
 
 export function ConnectClaude() {
