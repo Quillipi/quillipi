@@ -35,6 +35,7 @@ export function Home() {
   const cards = useShelf((state) => state.cards);
   const loaded = useShelf((state) => state.homeLoaded);
   const aiConnected = useShelf((state) => state.aiConnected);
+  const firstAi = useShelf((state) => state.firstAi);
   const updates = useShelf((state) => state.updates);
   const [error, setError] = useState<Error>();
 
@@ -64,7 +65,7 @@ export function Home() {
             <p className="text-muted-foreground">Opening…</p>
           ) : (
             <>
-              {progress.show && <GetStarted progress={progress} updates={updates} alone={!live.length} />}
+              {progress.show && <GetStarted progress={progress} updates={updates} firstAi={firstAi} alone={!live.length} />}
               {live.length > 0 && (
                 <>
                   <RecentlyEdited cards={live} />
@@ -300,7 +301,7 @@ function NotebookCardFolder({ card, deep }: { card: NotebookCard; deep: boolean 
             deep ? 'text-white/70 hover:bg-white/12 hover:text-white' : 'text-muted-foreground hover:bg-black/[0.06] hover:text-foreground',
           )}
           items={[
-            { label: 'Archive', hint: 'Hidden from Home and from Claude’s list', onSelect: () => void api.archive(card.id, true).then((next) => useShelf.getState().putCard(next)) },
+            { label: 'Archive', hint: 'Hidden from Home and from AIs’ list', onSelect: () => void api.archive(card.id, true).then((next) => useShelf.getState().putCard(next)) },
           ]}
         >
           <Ellipsis className="size-4" aria-hidden="true" />

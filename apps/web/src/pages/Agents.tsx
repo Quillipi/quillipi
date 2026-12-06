@@ -1,5 +1,5 @@
 /**
- * Agents: how to connect Claude, the AI instructions for every notebook (step 3.4c), the connected
+ * Agents: how to connect any AI app (0.6.4), the AI instructions for every notebook (step 3.4c), the connected
  * AIs, the access keys, and which notebook tools use when a chat names none. Each AI app's sign-in
  * is a connection (0.6.0) with the name its work is credited by: a row each, with when it was last
  * used, and a ··· menu to rename it or disconnect it, like the notebook tree's rows. An access key
@@ -12,7 +12,8 @@ import { Ellipsis, KeyRound, PencilLine, Plus, ShieldCheck, Trash2, Unplug } fro
 import { type ReactNode, useEffect, useState } from 'react';
 import { Problem } from '../App';
 import { api } from '../api';
-import { ConnectClaude } from '../components/ConnectClaude';
+import { ConnectAi } from '../components/ConnectAi';
+import { connectedApps } from '../connect';
 import { Instructions } from '../dialogs/Instructions';
 import { NewKey } from '../dialogs/NewKey';
 import { Band, TopBar } from '../frame/TopBar';
@@ -77,7 +78,7 @@ export function Agents() {
             )
           }
         >
-          <p className="truncate text-[12.5px] text-muted-foreground max-md:hidden">Claude reads and writes your notebooks through Quillipi</p>
+          <p className="truncate text-[12.5px] text-muted-foreground max-md:hidden">Your AIs read and write your notebooks through Quillipi</p>
         </Context>
       </TopBar>
       <Band>
@@ -87,8 +88,8 @@ export function Agents() {
       </Band>
       <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[860px] flex-col gap-5 px-6 py-7 max-md:px-4 max-md:py-5">
-          <Card title="Connect Claude" text="Claude then reads and writes your notebooks from any chat, on the phone and in Claude Code, with your laptop off.">
-            <ConnectClaude />
+          <Card title="Connect your AI" text="Pick the app you use. It then reads and writes your notebooks from any chat or terminal, on your phone too, with your laptop off, and every change it makes carries its name.">
+            <ConnectAi connected={connectedApps(connections, keys)} onNewKey={() => setMaking(true)} />
           </Card>
 
           <Card
@@ -164,9 +165,9 @@ export function Agents() {
           </Card>
 
           {notebooks.length > 0 && (
-            <Card title="The notebook Claude uses when a chat names none" text="A chat can always name a notebook. This one is used when it doesn’t; new chats are told which it is.">
+            <Card title="The notebook AIs use when a chat names none" text="A chat can always name a notebook. This one is used when it doesn’t; new chats are told which it is.">
               <select
-                aria-label="The notebook Claude uses when a chat names none"
+                aria-label="The notebook AIs use when a chat names none"
                 value={chosen}
                 onChange={(event) => {
                   const id = event.target.value;

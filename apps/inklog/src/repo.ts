@@ -43,9 +43,27 @@ export class RepoFiles implements NotebookStore {
     }
   }
 
-  /** Writes through a temporary file and a rename, so a crash never leaves half a file. */
+  /**
+   * Writes through a temporary file and a rename, so a crash never leaves half a file. Writes to one
+   * file go one after another, in the order asked, and the last one asked for is what stays: they
+   * share its temporary file, so two at once had the first rename take it and the second fail with
+   * ENOENT (seen on Windows, 2026-12-06, when a commit and a flush both saved .inklog/state.json).
+   */
   async write(rel: string, content: string | Uint8Array): Promise<void> {
     const file = this.full(rel);
+    const done = (this.writing.get(file) ?? Promise.resolve()).catch(() => {}).then(() => this.writeNow(file, content));
+    this.writing.set(file, done);
+    try {
+      await done;
+    } finally {
+      if (this.writing.get(file) === done) this.writing.delete(file);
+    }
+  }
+
+  /** Each file's last write, waiting or under way. */
+  private readonly writing = new Map<string, Promise<void>>();
+
+  private async writeNow(file: string, content: string | Uint8Array): Promise<void> {
     await fsp.mkdir(path.dirname(file), { recursive: true });
     const temporary = `${file}.${process.pid}.tmp`;
     await fsp.writeFile(temporary, content);

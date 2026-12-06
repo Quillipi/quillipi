@@ -56,6 +56,7 @@ describe('connections in the library', () => {
     const first = shelf.signedIn(chatgpt, 'web', [chatgpt.client]);
     expect(shelf.signedIn(chatgpt, 'web', [chatgpt.client])).toMatchObject({ id: first.id, label: 'ChatGPT', via: 'web' });
     expect(shelf.aiConnected()).toBe(true);
+    expect(shelf.firstAi()).toBe('ChatGPT');
   });
 
   it('lets an app that registers anew take over its earlier connection of the same name, once that one can no longer sign in', () => {

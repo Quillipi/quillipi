@@ -9,7 +9,7 @@ import type { AccessKey } from '@inklog/core';
 import { Tabs } from 'radix-ui';
 import { useState } from 'react';
 import { api } from '../api';
-import { TAB } from '../components/ConnectClaude';
+import { TAB } from '../components/ConnectAi';
 import { keyExamples } from '../keys';
 import { CopyButton, CopyLine } from '../pages/Overview';
 import { Button } from '../ui/Button';

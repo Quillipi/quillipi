@@ -918,9 +918,10 @@ these pages, and the app's, send `Referrer-Policy: same-origin`: with `no-referr
 two Apps. Start again throws a setup away.
 
 **After the setup**, Home shows the Get started card (`apps/web/src/pages/GetStarted.tsx`): in a
-copy, Turn on updates; then Connect Claude (`components/ConnectClaude.tsx`, also on the Agents
-page: tabs for claude.ai and the phone, Claude Code and Claude Desktop, with the address to copy),
-then the first notebook. Each ticks itself, and the card goes once all are done (`getStarted` in
+copy, Turn on updates; then Connect your AI (`components/ConnectAi.tsx`, also on the Agents
+page: the address once, then the apps as chips in three groups, Chat apps, On your computer and
+Scripts and agents, and the chosen app's numbered steps; the apps and their steps are data in
+`connect.ts`, marked tried or not tried yet, 0.6.4), then the first notebook. Each ticks itself, and the card goes once all are done (`getStarted` in
 `news.ts`):
 
 - **Turn on updates** shows only where the build named the copy's repository (`REPOSITORY`, below).
@@ -933,12 +934,13 @@ then the first notebook. Each ticks itself, and the card goes once all are done 
   `GET /api/updates` every 10 seconds for 15 minutes (not `GET /api/home`, which counts as a visit).
   If GitHub doesn't find the page (a renamed repository), the step says how to add the file by
   hand, with its name and text to copy.
-- **Connect Claude** (any AI app ticks it): `GET /api/home` says `aiConnected`, which an app's
-  sign-in notes in the library the first time (`noteAiConnected`, also sent live to Home as
-  `{ type: 'ai' }`, under the settings key `claude` it had before 0.5.0, so the library's storage
-  is unchanged); a Quillipi whose Claude connected before the note existed is found once by its
-  grants (`listUserGrants`), then noted, so Workers KV's daily list requests are spent only until
-  an app connects.
+- **Connect your AI** (any AI app, or an access key's first use, ticks it): `GET /api/home` says
+  `aiConnected`, which an app's sign-in notes in the library the first time (`noteAiConnected`,
+  under the settings key `claude` it had before 0.5.0, so the library's storage is unchanged), and
+  since 0.6.4 `firstAi`, the name of the AI that connected first (settings key `first_ai`), so the
+  step ticks naming it. The note goes live to Home as `{ type: 'ai', name }`. A Quillipi whose
+  Claude connected before the note existed is found once by its grants (`listUserGrants`), then
+  noted with no name, so Workers KV's daily list requests are spent only until an app connects.
 - **The first notebook**: any card that isn't archived.
 
 ## Releases, copies and updates

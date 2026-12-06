@@ -318,6 +318,8 @@ export interface HomeData {
   default?: string;
   /** Whether an AI app has connected to this Quillipi at least once, for Home's Get started card. */
   aiConnected: boolean;
+  /** The AI that connected first, by the name it was credited with then; missing when that was before 0.6.4. */
+  firstAi?: string;
   /** A copy's weekly update check, for Get started's Turn on updates; missing where there is no copy's repository to add it to. */
   updates?: Updates;
 }
@@ -376,4 +378,4 @@ export interface AgentsData {
  * What the library tells Home's live connection: every card when it connects, then each change,
  * and `ai` the first time an AI app connects.
  */
-export type LibraryMessage = { type: 'cards'; cards: NotebookCard[] } | { type: 'card'; card: NotebookCard } | { type: 'removed'; id: string } | { type: 'ai' };
+export type LibraryMessage = { type: 'cards'; cards: NotebookCard[] } | { type: 'card'; card: NotebookCard } | { type: 'removed'; id: string } | { type: 'ai'; name?: string };

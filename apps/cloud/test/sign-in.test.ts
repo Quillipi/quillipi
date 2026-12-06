@@ -230,6 +230,8 @@ describe('connecting Claude with GitHub sign-in', () => {
     expect(c.notebooks.library.aiConnected()).toBe(false);
     await connect(c);
     expect(c.notebooks.library.aiConnected()).toBe(true);
+    // Get started names it (0.6.4).
+    expect(c.notebooks.library.firstAi()).toBe('Claude via claude.ai');
 
     // A Quillipi whose Claude connected before first connections were noted: its grants are there, but the note isn't.
     const before = await cloud();
@@ -242,6 +244,8 @@ describe('connecting Claude with GitHub sign-in', () => {
     const listed = () => c.kv.lists;
     expect(await home()).toBe(true);
     expect(before.notebooks.library.aiConnected()).toBe(true);
+    // Found by its grants, its name isn't known, so Home is given none.
+    expect(await (await browser.open(new URL('/api/home', ORIGIN))).json()).not.toHaveProperty('firstAi');
     // Found once; after that the note answers, with no list of grants from Workers KV.
     const lists = listed();
     expect(await home()).toBe(true);

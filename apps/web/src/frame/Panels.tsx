@@ -134,7 +134,7 @@ function HomeStatus({ cards }: { cards: NotebookCard[] }) {
   return last ? (
     <StatusCard art="/3d/sparkles_3d.png" title={last.agent} text={`Worked in ${last.card.title} ${formatAgo(last.at, Date.now())}.`} action={{ label: 'Agents', href: '/agents' }} />
   ) : (
-    <StatusCard art="/3d/sparkles_3d.png" title="Connect an AI" text="Let Claude read and write your notebooks. Every change it makes is marked and committed with its name." action={{ label: 'Set up', href: '/agents' }} />
+    <StatusCard art="/3d/sparkles_3d.png" title="Connect an AI" text="Let your AI read and write your notebooks. Every change it makes is marked and committed with its name." action={{ label: 'Set up', href: '/agents' }} />
   );
 }
 

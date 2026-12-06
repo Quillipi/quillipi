@@ -4,6 +4,36 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.6.4 (2026-12-07)
+
+**Connect your AI**: the steps for every AI app, in one place, where Connect Claude was.
+
+- **Pick your app, see its steps.** On the Agents page and in Home's Get started, your Quillipi's
+  address is shown once, then the apps in three groups: **Chat apps** (Claude, ChatGPT, another
+  chat app), **On your computer** (Claude Code, Codex, Cursor, VS Code, another tool) and
+  **Scripts and agents** (an access key). The one you pick shows two or three numbered steps with
+  the address and commands filled in, ready to copy; Cursor has a one-click **Add to Cursor**; an
+  access key's first step opens **New key**.
+- **Tried, or not yet.** Claude, Claude Code, ChatGPT, Codex and access keys are marked **Tried
+  with Quillipi**, with the steps as they were tried. Cursor, VS Code and the other apps say **Not
+  tried yet**: their steps follow their makers' docs. Whether it works or not, write to
+  hello@quillipi.app.
+- **What was learned trying them** is in the notes: ChatGPT's plugin, added once in the desktop
+  app, works in Chat and Work, on chatgpt.com and on the phone, and OpenAI's plan rules; Codex in a
+  terminal and in an editor shares the desktop app's server; Claude Code and Codex should be asked
+  for their own **quillipi** server by name, so their work carries their own name.
+- **After a Quillipi update that changes its tools,** remove the connector in claude.ai, add it
+  again and start a new chat: claude.ai keeps the tools it read first, even in new chats.
+- On the Agents page, the apps already connected have a tick.
+- Get started's step is **Connect your AI**, and it ticks naming the AI that connected first, such
+  as "ChatGPT is connected"; an access key ticks it when it is first used. Words that named only
+  Claude (the Agents page's header, the default notebook's card, the rail's card) now say any AI.
+- The library keeps the first AI's name in its settings table (`first_ai`), which 0.6.3 never
+  reads, so storage stays at version 2 and 0.6.3 can still open everything 0.6.4 saved.
+- **The laptop program**: two saves of one file at the same moment, such as a commit and a flush
+  both saving `.inklog/state.json`, could fail one of them with `ENOENT`, since they shared one
+  temporary file. Saves to one file now go one after another, and the last one stays.
+
 ## 0.6.3 (2026-12-02)
 
 **Access keys**: a script or an agent that can't sign in, such as n8n, an agent built on OpenAI's

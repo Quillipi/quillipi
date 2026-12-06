@@ -67,9 +67,17 @@ async function route(request: Request, url: URL, env: Env, { user, login }: Sess
     case 'GET /api/home': {
       const shelf = library(env);
       // Opening Home is a visit; its answer says when the one before was, for "since your last visit".
-      const [cards, lastVisit, directory, aiConnected] = await Promise.all([shelf.cards(), shelf.visit(login), shelf.directory(), connected(env, user)]);
+      const [cards, lastVisit, directory, aiConnected, firstAi] = await Promise.all([shelf.cards(), shelf.visit(login), shelf.directory(), connected(env, user), shelf.firstAi()]);
       const turnOn = updates(env);
-      return json({ me, cards, ...(lastVisit ? { lastVisit } : {}), ...(directory.default ? { default: directory.default } : {}), aiConnected, ...(turnOn ? { updates: turnOn } : {}) } satisfies HomeData);
+      return json({
+        me,
+        cards,
+        ...(lastVisit ? { lastVisit } : {}),
+        ...(directory.default ? { default: directory.default } : {}),
+        aiConnected,
+        ...(firstAi ? { firstAi } : {}),
+        ...(turnOn ? { updates: turnOn } : {}),
+      } satisfies HomeData);
     }
     // Not a visit, so asking it again and again leaves "since your last visit" alone.
     case 'GET /api/updates': {

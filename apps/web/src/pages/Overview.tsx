@@ -83,7 +83,7 @@ export function Overview({ folder }: { folder: string }) {
           {
             label: card.archived ? 'Unarchive' : 'Archive',
             icon: <Archive />,
-            hint: card.archived ? undefined : 'Hidden from Home and from Claude’s list',
+            hint: card.archived ? undefined : 'Hidden from Home and from AIs’ list',
             onSelect: () => void api.archive(notebook, !card.archived).then((next) => useShelf.getState().putCard(next)),
           },
         ]
@@ -491,12 +491,12 @@ function Row({ to, icon, title, sub, last, none, info }: { to: string; icon: Rea
   );
 }
 
-/** A new, empty notebook teaches the main loop: write here, or ask Claude from any chat. */
+/** A new, empty notebook teaches the main loop: write here, or ask your AI from any chat. */
 function HowToStart({ notebook }: { notebook: string }) {
   return (
     <section aria-label="How to start" className="rounded-2xl border border-dashed border-input bg-surface p-5">
       <h2 className="text-[16px] font-semibold tracking-[-0.01em]">How to start</h2>
-      <p className="mt-1 text-[14px] text-muted-foreground">Write here, or ask Claude in any chat with Quillipi connected.</p>
+      <p className="mt-1 text-[14px] text-muted-foreground">Write here, or ask your AI in any chat with Quillipi connected.</p>
       <div className="mt-4 flex flex-wrap gap-2">
         <Button variant="primary" onClick={() => useApp.getState().setNaming({ kind: 'section', folder: '' })}>
           <Plus className="size-4" aria-hidden="true" /> New section
@@ -510,11 +510,12 @@ function HowToStart({ notebook }: { notebook: string }) {
   );
 }
 
-/** A line to copy, such as what to say to Claude. */
-export function CopyLine({ text, className }: { text: string; className?: string }) {
+/** A line to copy, such as what to say to your AI. */
+/** `wrap` shows all of a long line, such as a command, over several lines instead of cutting it. */
+export function CopyLine({ text, className, wrap = false }: { text: string; className?: string; wrap?: boolean }) {
   return (
     <div className={cn('flex items-center gap-2 rounded-xl border border-border bg-background py-1.5 pr-1.5 pl-3.5', className)}>
-      <code className="min-w-0 flex-1 truncate font-mono text-[13px]">{text}</code>
+      <code className={cn('min-w-0 flex-1 font-mono text-[13px]', wrap ? 'py-0.5 whitespace-pre-wrap [overflow-wrap:anywhere]' : 'truncate')}>{text}</code>
       <CopyButton text={text} />
     </div>
   );

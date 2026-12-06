@@ -99,7 +99,7 @@ export function NewNotebook({ onClose }: { onClose(): void }) {
             <Field label={`Repo in ${github}`}>
               <input autoFocus required value={repo} placeholder="Such as gym-rollup" onChange={(event) => setRepo(event.target.value)} className={inputStyles} />
             </Field>
-            <p className="text-[13px] leading-relaxed text-muted-foreground">Its history is copied in from GitHub, with the same commit IDs, the first time you or Claude open it. The GitHub App must be able to reach the repo.</p>
+            <p className="text-[13px] leading-relaxed text-muted-foreground">Its history is copied in from GitHub, with the same commit IDs, the first time you or an AI open it. The GitHub App must be able to reach the repo.</p>
           </div>
         )}
         {error && (

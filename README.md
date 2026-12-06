@@ -61,6 +61,8 @@ only the GitHub account that owns your Quillipi is let in.
   ```
 
   Then run `/mcp` in Claude Code, choose quillipi and **Authenticate**.
+- **Any other AI app** (ChatGPT, Codex, Cursor, VS Code and more) uses the same address: the
+  Agents page's **Connect your AI** gives each app's steps, with your address filled in.
 
 Then ask Claude to make a notebook ("make a Quillipi notebook for my gym idea") and it is ready at
 once, with a permanent ID made from its title, such as `gym-idea`. Quillipi makes its private

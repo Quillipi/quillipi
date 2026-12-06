@@ -105,6 +105,7 @@ describe('access keys in the library', () => {
     expect(shelf.aiConnected()).toBe(false);
     shelf.keyCaller(SECRET);
     expect(shelf.aiConnected()).toBe(true);
+    expect(shelf.firstAi()).toBe('n8n');
     const first = clock.now;
     clock.now += 30_000;
     shelf.keyCaller(SECRET);

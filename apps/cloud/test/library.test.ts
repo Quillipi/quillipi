@@ -201,6 +201,17 @@ describe('the first AI app’s connection', () => {
     expect(changes).toEqual([{ type: 'ai' }]);
     // It is no setting: nothing outside the library sees it as one.
     expect(shelf.settings()).toEqual({});
+    expect(shelf.firstAi()).toBeUndefined();
+  });
+
+  it('keeps the name of the AI that connected first, and tells every open Home that name (0.6.4)', () => {
+    const changes: LibraryChange[] = [];
+    const shelf = library({ changes });
+    shelf.noteAiConnected('ChatGPT');
+    shelf.noteAiConnected('Codex');
+    expect(shelf.firstAi()).toBe('ChatGPT');
+    expect(changes).toEqual([{ type: 'ai', name: 'ChatGPT' }]);
+    expect(shelf.settings()).toEqual({});
   });
 
   it('is still known from the note Claude’s connection left before 0.5.0, under the same key', () => {

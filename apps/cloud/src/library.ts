@@ -67,6 +67,8 @@ export const SETUPS_KEPT = 20;
  * only app before 0.5.0, and keeps its name so the library's storage stays as it is.
  */
 const AI_CONNECTED_KEY = 'claude';
+/** The key in the settings table that keeps the name of the AI that connected first (0.6.4), for Get started. */
+const FIRST_AI_KEY = 'first_ai';
 /**
  * The shape of the library's storage that this code reads and writes: its tables and what they
  * hold. 1 is the shape it kept from step 3.3, including before it was recorded; 2 (0.6.0) adds the
@@ -438,11 +440,21 @@ export class Library {
     return this.signIns.admit(visitor);
   }
 
-  /** Notes that an AI app has connected; the first time, every open Home is told. */
-  noteAiConnected(): void {
+  /** The AI that connected first, by the name it was credited with then; unknown when that was before 0.6.4. */
+  firstAi(): string | undefined {
+    const row = this.sql.exec('SELECT value FROM settings WHERE key = ?', FIRST_AI_KEY).toArray()[0];
+    return row ? String(row.value) : undefined;
+  }
+
+  /**
+   * Notes that an AI app has connected, with its name when it is known; the first time, every open
+   * Home is told, so Get started ticks naming it.
+   */
+  noteAiConnected(name?: string): void {
     if (this.aiConnected()) return;
     this.sql.exec('INSERT INTO settings (key, value) VALUES (?, ?)', AI_CONNECTED_KEY, String(this.now()));
-    this.options.onChange?.({ type: 'ai' });
+    if (name) this.sql.exec('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING', FIRST_AI_KEY, name);
+    this.options.onChange?.({ type: 'ai', ...(name ? { name } : {}) });
   }
 
   private putSetting(name: SettingName, value: string): void {
@@ -524,7 +536,7 @@ export class Library {
     }
     connection ??= this.connect(caller);
     this.sql.exec('UPDATE connections SET app = ?, via = ? WHERE id = ?', caller.app, via, connection.id);
-    this.noteAiConnected();
+    this.noteAiConnected(connection.label);
     return { ...connection, client: caller.client, app: caller.app, via };
   }
 
@@ -624,7 +636,7 @@ export class Library {
     const row = this.sql.exec("SELECT * FROM connections WHERE secret = ? AND via = 'key'", secret).toArray()[0];
     if (!row) return undefined;
     const key = connectionOf(row);
-    if (key.used === undefined) this.noteAiConnected();
+    if (key.used === undefined) this.noteAiConnected(key.label);
     this.markUsed(key);
     return { person: key.person, client: key.client, app: key.label, readOnly: key.readOnly === true };
   }

@@ -138,8 +138,12 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().aiConnected();
   }
 
-  noteAiConnected(): void {
-    this.open().noteAiConnected();
+  firstAi(): string | undefined {
+    return this.open().firstAi();
+  }
+
+  noteAiConnected(name?: string): void {
+    this.open().noteAiConnected(name);
   }
 
   /** The first-time setups in progress (setup.ts). Only the Worker reaches these; it checks the browser's cookie first. */

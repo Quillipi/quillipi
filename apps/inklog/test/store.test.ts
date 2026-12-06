@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { MemoryStore, type NotebookStore, gitTimezone, treeId } from '@inklog/engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RepoFiles } from '../src/repo.js';
@@ -12,6 +14,27 @@ async function gitFolder(): Promise<RepoFiles> {
 }
 
 testNotebookStore('a folder with Git', gitFolder);
+
+describe('writing a file', () => {
+  it('takes many writes to one file at once, one after another, and keeps the last one asked for', async () => {
+    const repo = new RepoFiles(tempFolder());
+    const writes = Array.from({ length: 20 }, (_, n) => repo.write('.inklog/state.json', `{"n":${n}}`));
+    const settled = await Promise.allSettled(writes);
+    expect(settled.filter((one) => one.status === 'rejected')).toEqual([]);
+    expect(await repo.read('.inklog/state.json')).toBe('{"n":19}');
+  });
+
+  it('writes a file again after a write to it failed', async () => {
+    const dir = tempFolder();
+    const repo = new RepoFiles(dir);
+    // A folder where the file should be makes the write fail.
+    await repo.write('spot/inside.txt', 'x');
+    await expect(repo.write('spot', 'y')).rejects.toThrow();
+    fs.rmSync(path.join(dir, 'spot'), { recursive: true });
+    await repo.write('spot', 'z');
+    expect(await repo.read('spot')).toBe('z');
+  });
+});
 
 /** The same three commits, with names that test how Git sorts a folder's entries. */
 async function makeHistory(store: NotebookStore): Promise<string[]> {
