@@ -105,7 +105,14 @@ describe.each(openers)('the engine %s', (_where, open) => {
         { op: 'replace', id: heading(engine, 'roadmap').id, base: '000000', text: 'Stale', path: 'roadmap' },
       ],
     });
-    expect(reply).toContain('Nothing changed in any section');
+    const roadmap = heading(engine, 'roadmap');
+    expect(reply).toBe(
+      [
+        `✗ op 2 in roadmap · ^${roadmap.id} isn't at @000000 in any version Quillipi keeps: redo your edit on the text now`,
+        `  now: ^${roadmap.id} h1 @${roadmap.base} Roadmap`,
+        'Nothing was applied. The other op was fine: send the call again with op 2 redone.',
+      ].join('\n'),
+    );
     expect(texts(engine, 'overview')).not.toContain('Fine.');
     expect(texts(engine, 'roadmap')).toEqual(['Roadmap']);
   });

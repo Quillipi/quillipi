@@ -236,6 +236,44 @@ export function applyCanvasOps(elements: readonly CanvasElement[], aspect: numbe
   return { elements: next, aspect: BOARD_WIDTH / height, lines, ok };
 }
 
+/**
+ * An AI's ops on a drawing, sent against an earlier version of it (`base`), checked against the
+ * drawing now (since 0.7.0). New shapes and arrows always fit. A shape to rename or remove still
+ * can be when someone else only moved it since; one they removed counts as removed, and one they
+ * renamed to the same name counts as done. When someone else renamed or removed a shape the ops
+ * name, or changed what an arrow joins, the answer is that element's ID: a clash.
+ */
+export function rebaseCanvasOps(base: readonly CanvasElement[], now: readonly CanvasElement[], ops: CanvasOps): { ops: CanvasOps } | { clash: string } {
+  const before = new Map(base.map((element) => [element.id, element]));
+  const after = new Map(now.map((element) => [element.id, element]));
+  const remove: string[] = [];
+  for (const id of ops.remove ?? []) {
+    const was = before.get(id);
+    const is = after.get(id);
+    if (was && !is) continue;
+    if (was && is && meaning(was) !== meaning(is)) return { clash: id };
+    remove.push(id);
+  }
+  const relabel: NonNullable<CanvasOps['relabel']> = [];
+  for (const change of ops.relabel ?? []) {
+    const was = before.get(change.id);
+    const is = after.get(change.id);
+    if (was && !is) return { clash: change.id };
+    if (was && is && meaning(was) !== meaning(is)) {
+      if (is.label === change.label && meaning({ ...was, label: change.label }) === meaning(is)) continue;
+      return { clash: change.id };
+    }
+    relabel.push(change);
+  }
+  return { ops: { ...ops, remove, relabel } };
+}
+
+/** What an element says, apart from where it sits: its kind and label, what an arrow joins, an image's file. */
+function meaning(element: CanvasElement): string {
+  if (element.kind === 'arrow') return JSON.stringify([element.kind, element.from, element.to, element.label]);
+  return JSON.stringify([element.kind, element.label, element.kind === 'image' ? element.src : '']);
+}
+
 function findShape(elements: readonly CanvasElement[], reference: string): FramedElement | undefined {
   const framed = elements.filter(isFramed);
   return framed.find((element) => element.id === reference) ?? framed.find((element) => element.label.toLowerCase() === reference.toLowerCase());

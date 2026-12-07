@@ -68,6 +68,20 @@ describe('a new notebook from a chat', () => {
     expect(JSON.parse(await store.read('inklog.json') as string)).toMatchObject({ name: 'Test idea', about: 'A place to try one-click notebooks', colour: card.colour });
   });
 
+  it('is made once when an AI asks for it again within 5 minutes, as an app retrying after a timeout', async () => {
+    const { cloud, tool, clock } = setup();
+    const first = await tool('create_notebook', { title: 'Gym rollup', about: 'Standardise gyms' });
+    clock.now += 60_000;
+    const again = await tool('create_notebook', { title: 'Gym rollup', about: 'Standardise gyms' });
+    expect(again.split('\n')[0]).toBe(first.split('\n')[0]);
+    expect(cloud.library.cards().map((card) => card.id)).toEqual(['gym-rollup']);
+    // Another line, or after 5 minutes, it is a notebook of its own.
+    await tool('create_notebook', { title: 'Gym rollup', about: 'Another idea' });
+    clock.now += 5 * 60_000;
+    await tool('create_notebook', { title: 'Gym rollup', about: 'Standardise gyms' });
+    expect(cloud.library.cards().map((card) => card.id).sort()).toEqual(['gym-rollup', 'gym-rollup-2', 'gym-rollup-3']);
+  });
+
   it('waits a moment while GitHub is still making the repo, without counting that as a failure', async () => {
     const { github, cloud, tool, clock } = setup();
     github.makingFor = 3;

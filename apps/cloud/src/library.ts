@@ -55,6 +55,8 @@ export const MAX_TITLE = MAX_NOTEBOOK_TITLE;
 const KEPT_INSTRUCTIONS = 50;
 /** How many rooms that already hold something New notebook tries before giving up. */
 const ROOMS_TRIED = 5;
+/** An AI asking again this soon for a notebook it just made, as an app retrying after a timeout, gets that one (since 0.7.0). */
+const REPEAT_MS = 5 * 60_000;
 /** A setup in progress lasts this long after its last step: GitHub's code for a new App works for an hour too. */
 export const SETUP_MS = 60 * 60_000;
 /**
@@ -263,7 +265,9 @@ export class Library {
   /**
    * Makes a notebook: picks its permanent ID from the title, writes its card, and starts its room
    * with an About section and a first commit. The ID is taken before the room is asked, so two
-   * New notebooks at the same moment never get the same one. `byAgent` says an AI asked, from a chat.
+   * New notebooks at the same moment never get the same one. `byAgent` says an AI asked, from a chat;
+   * an AI asking again within 5 minutes for the notebook it just made, with the same title and line, gets
+   * that one rather than a second.
    */
   async create({ title, about, colour, by, byAgent = false }: NewNotebook): Promise<NotebookCard> {
     const name = notebookTitle(title);
@@ -271,6 +275,13 @@ export class Library {
     if (name.length > MAX_TITLE) throw new UserError(`A title can be at most ${MAX_TITLE} characters.`);
     if (colour !== undefined && !isNotebookColour(colour)) throw new UserError(`"${colour}" is not a colour; give one as #rrggbb.`);
     const line = about === undefined ? '' : aboutLine(about);
+    if (byAgent) {
+      const now = this.now();
+      const again = this.cards().find(
+        (card) => card.byAgent && card.createdBy === by && card.from === 'new' && !card.archived && card.title === name && (card.about ?? '') === line && now - card.createdAt < REPEAT_MS,
+      );
+      if (again) return again;
+    }
     const day = new Date(this.now()).toISOString().slice(0, 10);
     const madeToday = Number(this.sql.exec('SELECT count FROM made WHERE day = ?', day).toArray()[0]?.count ?? 0);
     if (madeToday >= NEW_NOTEBOOKS_PER_DAY) {

@@ -148,7 +148,10 @@ credentials or an environment variable, never in a notebook or a chat.
   paragraph you changed too waits for you. A commit credits every AI whose changes it holds, in
   `InkLog-Co-Agent` lines that GitHub shows too. Two chats of one app are told apart too: each
   chat gets its own visit from `map` and commits only its own work, and an AI is told when others
-  changed a section it read, or committed its changes.
+  changed a section it read, or committed its changes. When two AIs edit one paragraph at once,
+  edits to different words are merged; edits to the same words are refused with who changed
+  them, what they changed and the text now, so the second AI redoes only that edit. A call an app
+  sends twice, such as after a timeout, is applied once.
 - **AI instructions:** press AI instructions on a notebook's overview and write how AIs should
   work there, such as "Write completely and correctly. Say what you didn't check." Every agent
   gets them at the top of `map`, the first call of every chat, and again after 30 minutes. No

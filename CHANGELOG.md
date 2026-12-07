@@ -4,6 +4,45 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.7.0 (2026-12-07)
+
+**Clashes**: when two AIs edit one paragraph at once, both edits are kept, unless they changed
+the same words.
+
+- **Edits from an older version are merged.** Before, an AI's edit was refused whole when someone
+  had changed the paragraph since it read it, even if they touched other words, and it had to read
+  and send everything again. Now Quillipi keeps the paragraph's recent versions and merges the two
+  edits against the one the AI read: word by word in text, line by line in code, cell by cell in
+  tables, a task's tick apart from its words, and on drawings each AI's new shapes and arrows. The
+  reply says so, with the text now: `✓ edited ^p1, merged with the change by ChatGPT (just now)`.
+- **Only the same words clash**, and the reply says who changed them, when, what they took out
+  and put in, and the text now: `✗ ^p1: ChatGPT changed the same words 3m ago: "fast" → "quick"`.
+  When a call fails, only its failed ops are listed, by number, with `Nothing was applied. The
+  other 3 ops were fine: send the call again with op 2 redone.` Before, a failed call still showed
+  the ops that would have worked as done.
+- **The same change counts as done** (`✓ ^p1 already says that`), and so does deleting a
+  paragraph someone already deleted. A `find`/`with` still applies when its words are in the text
+  now exactly once.
+- **Deleted paragraphs.** An insert after one goes after the nearest paragraph before it that is
+  still there, and says who deleted it. An edit of one says who deleted it and where to insert the
+  text again, and a patch for a deleted section says who deleted it.
+- **A call sent twice is applied once.** When an app retries a patch or organize after a timeout
+  within 5 minutes, the second gets the first's reply instead of adding everything again; a
+  create_notebook sent twice makes one notebook.
+- **One section, not two.** An AI making a section whose title another section in that folder has
+  is told to write in that one, with who made it, instead of making "pricing-2".
+- An insert says when another AI's new paragraph now comes right after it. A clash with a paragraph
+  someone split shows both parts.
+- **The change log**, in `.inklog/log/`, one small file per section, keeps a week of who changed
+  which paragraph and when, and each earlier version for a day, or for as long as it isn't
+  committed. It replaces the record 'since you read' used, and takes it in when a notebook opens.
+- **Moves are credited right.** An AI's move could show as yours, when the order against the last
+  commit put the change on another paragraph than the one it moved, so the AI's commit left it.
+- `quillipi calls` counts the edits merged with others' changes and refused for a clash, per
+  session and in total, so how often AIs meet can be measured.
+- Nothing to set up, and the storage versions don't change: 0.6.4 never reads the change log, so
+  it can still open everything 0.7.0 saved.
+
 ## 0.6.4 (2026-12-07)
 
 **Connect your AI**: the steps for every AI app, in one place, where Connect Claude was.

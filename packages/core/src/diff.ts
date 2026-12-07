@@ -1,4 +1,6 @@
 import { type Block, byId, sameContent } from './blocks.js';
+import { diffCanvas } from './canvas.js';
+import { stableStringify } from './stable.js';
 
 export type Change = 'added' | 'modified' | 'moved';
 
@@ -90,8 +92,8 @@ export interface DiffPart {
 
 /** Word-level diff of two texts, for showing what changed inside a paragraph. */
 export function wordDiff(before: string, after: string): DiffPart[] {
-  const a = tokenize(before);
-  const b = tokenize(after);
+  const a = wordTokens(before);
+  const b = wordTokens(after);
   let start = 0;
   while (start < a.length && start < b.length && a[start] === b[start]) start++;
   let endA = a.length;
@@ -110,38 +112,90 @@ export function wordDiff(before: string, after: string): DiffPart[] {
     push(parts, 'removed', midA.join(''));
     push(parts, 'added', midB.join(''));
   } else {
-    pushCommonSubsequence(midA, midB, parts);
+    walkCommon(midA, midB, (x, y) => x === y, (kind, i, j) => push(parts, kind, kind === 'added' ? midB[j] : midA[i]));
   }
   push(parts, 'same', a.slice(endA).join(''));
   return parts;
 }
 
-function tokenize(text: string): string[] {
+/** A text as words, runs of spaces and single punctuation marks: what word diffs and word merges compare. */
+export function wordTokens(text: string): string[] {
   return text.match(/\s+|[\p{L}\p{N}_'’]+|[^\s\p{L}\p{N}_'’]/gu) ?? [];
 }
 
-function pushCommonSubsequence(a: string[], b: string[], parts: DiffPart[]): void {
+/** A stretch where two lists differ: `a[aStart, aEnd)` became `b[bStart, bEnd)`. */
+export interface Hunk {
+  aStart: number;
+  aEnd: number;
+  bStart: number;
+  bEnd: number;
+}
+
+/** Past this many item pairs, comparing two lists item by item takes too long; their differing middle is then one hunk. */
+const MAX_COMPARED = 1_000_000;
+
+/**
+ * Where `b` differs from `a`, in order, along their longest common subsequence: the stretches a
+ * three-way merge lines up. The common start and end are skipped first, since most edits are small.
+ */
+export function hunks<T>(a: readonly T[], b: readonly T[], same: (x: T, y: T) => boolean): Hunk[] {
+  let start = 0;
+  while (start < a.length && start < b.length && same(a[start], b[start])) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && same(a[endA - 1], b[endB - 1])) {
+    endA--;
+    endB--;
+  }
+  if (start === endA && start === endB) return [];
+  const midA = a.slice(start, endA);
+  const midB = b.slice(start, endB);
+  if (midA.length * midB.length > MAX_COMPARED) return [{ aStart: start, aEnd: endA, bStart: start, bEnd: endB }];
+
+  const found: Hunk[] = [];
+  let open: Hunk | undefined;
+  walkCommon(midA, midB, same, (kind, i, j) => {
+    if (kind === 'same') {
+      if (open) found.push(open);
+      open = undefined;
+      return;
+    }
+    open ??= { aStart: start + i, aEnd: start + i, bStart: start + j, bEnd: start + j };
+    if (kind === 'removed') open.aEnd = start + i + 1;
+    else open.bEnd = start + j + 1;
+  });
+  if (open) found.push(open);
+  return found;
+}
+
+/**
+ * Walks two lists along their longest common subsequence, in order: `same` for an item in both (at
+ * `a[i]` and `b[j]`), `removed` for `a[i]`, which only `a` has, and `added` for `b[j]`.
+ */
+function walkCommon<T>(a: readonly T[], b: readonly T[], same: (x: T, y: T) => boolean, step: (kind: DiffPart['kind'], i: number, j: number) => void): void {
   const table = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
-      table[i][j] = a[i] === b[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
+      table[i][j] = same(a[i], b[j]) ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
     }
   }
   let i = 0;
   let j = 0;
   while (i < a.length && j < b.length) {
-    if (a[i] === b[j]) {
-      push(parts, 'same', a[i]);
+    if (same(a[i], b[j])) {
+      step('same', i, j);
       i++;
       j++;
     } else if (table[i + 1][j] >= table[i][j + 1]) {
-      push(parts, 'removed', a[i++]);
+      step('removed', i, j);
+      i++;
     } else {
-      push(parts, 'added', b[j++]);
+      step('added', i, j);
+      j++;
     }
   }
-  while (i < a.length) push(parts, 'removed', a[i++]);
-  while (j < b.length) push(parts, 'added', b[j++]);
+  for (; i < a.length; i++) step('removed', i, j);
+  for (; j < b.length; j++) step('added', i, j);
 }
 
 function push(parts: DiffPart[], kind: DiffPart['kind'], text: string): void {
@@ -149,4 +203,82 @@ function push(parts: DiffPart[], kind: DiffPart['kind'], text: string): void {
   const last = parts.at(-1);
   if (last?.kind === kind) last.text += text;
   else parts.push({ kind, text });
+}
+
+/**
+ * What changed in a block between two versions, in a few words for an AI's reply, such as
+ * `"fast" → "quick"`, `ticked it` or `changed cells B2, C3`: at most three changes, then how many
+ * more. Text is quoted as stored, so its Markdown shows.
+ */
+export function describeChange(before: Block, after: Block): string {
+  const was = before.attrs ?? {};
+  const now = after.attrs ?? {};
+  const parts: string[] = [];
+  if (before.type !== after.type) parts.push(`changed its type to ${after.type}`);
+  if (before.text !== after.text) parts.push(...(after.type === 'code' ? lineChanges(before.text, after.text) : wordChanges(before.text, after.text)));
+  if (after.type === 'task' && Boolean(was.done) !== Boolean(now.done)) parts.push(now.done ? 'ticked it' : 'unticked it');
+  if (stableStringify(was.rows ?? []) !== stableStringify(now.rows ?? [])) parts.push(cellChanges(was.rows ?? [], now.rows ?? []));
+  if (stableStringify(was.elements ?? []) !== stableStringify(now.elements ?? [])) parts.push(...diffCanvas(was.elements ?? [], now.elements ?? []));
+  if (was.language !== now.language) parts.push(now.language ? `set its language to ${now.language}` : 'took its language out');
+  if (!parts.length && !sameContent(before, after)) parts.push('changed its look or place on the page');
+  const shown = parts.slice(0, 3).join('; ');
+  return parts.length > 3 ? `${shown}; and ${parts.length - 3} more` : shown;
+}
+
+/** A paragraph's changes word by word: `"fast" → "quick"`, `took out "very"`, `added "today"`. */
+function wordChanges(before: string, after: string): string[] {
+  const a = wordTokens(before);
+  const b = wordTokens(after);
+  // Changes with only a space between them read as one: "small teams" → "solo founders".
+  const spaced = (tokens: readonly string[]) => tokens.every((token) => !token.trim());
+  const joined: Hunk[] = [];
+  for (const hunk of hunks(a, b, (x, y) => x === y)) {
+    const last = joined.at(-1);
+    if (last && spaced(a.slice(last.aEnd, hunk.aStart)) && spaced(b.slice(last.bEnd, hunk.bStart))) joined[joined.length - 1] = { ...last, aEnd: hunk.aEnd, bEnd: hunk.bEnd };
+    else joined.push(hunk);
+  }
+  return joined.flatMap(({ aStart, aEnd, bStart, bEnd }) => {
+    const out = quoted(a.slice(aStart, aEnd).join(''));
+    const put = quoted(b.slice(bStart, bEnd).join(''));
+    if (out && put) return [`${out} → ${put}`];
+    if (out) return [`took out ${out}`];
+    return put ? [`added ${put}`] : [];
+  });
+}
+
+/** A code block's changes line by line, numbered as the code is now: `changed lines 3–4`. */
+function lineChanges(before: string, after: string): string[] {
+  return hunks(before.split('\n'), after.split('\n'), (x, y) => x === y).map(({ aStart, aEnd, bStart, bEnd }) => {
+    if (aStart === aEnd) return `added ${lineRange(bStart, bEnd)}`;
+    if (bStart === bEnd) return `took out ${aEnd - aStart === 1 ? 'a line' : `${aEnd - aStart} lines`} ${bStart ? `after line ${bStart}` : 'at the start'}`;
+    return `changed ${lineRange(bStart, bEnd)}`;
+  });
+}
+
+function lineRange(start: number, end: number): string {
+  return end - start === 1 ? `line ${start + 1}` : `lines ${start + 1}–${end}`;
+}
+
+/** A table's changes: the cells, when its rows and columns stayed, such as `changed cells B2, C3`. */
+function cellChanges(before: readonly string[][], after: readonly string[][]): string {
+  if (before.length !== after.length) {
+    const count = Math.abs(after.length - before.length);
+    return `${after.length > before.length ? 'added' : 'took out'} ${count === 1 ? 'a row' : `${count} rows`}`;
+  }
+  if (before.some((row, r) => row.length !== after[r].length)) return 'changed its columns';
+  const cells = after.flatMap((row, r) => row.flatMap((cell, c) => (cell === before[r][c] ? [] : [`${columnName(c)}${r + 1}`])));
+  const shown = cells.slice(0, 4).join(', ');
+  return `changed ${cells.length === 1 ? 'cell' : 'cells'} ${cells.length > 4 ? `${shown} and ${cells.length - 4} more` : shown}`;
+}
+
+/** A table column as a spreadsheet names it: A, B, … Z, then AA. */
+function columnName(index: number): string {
+  return (index >= 26 ? columnName(Math.floor(index / 26) - 1) : '') + String.fromCharCode(65 + (index % 26));
+}
+
+/** Words for a reply, quoted and cut to 40 characters; '' for spaces alone. */
+function quoted(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  return `"${trimmed.length > 40 ? `${trimmed.slice(0, 39)}…` : trimmed}"`;
 }

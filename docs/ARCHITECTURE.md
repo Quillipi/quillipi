@@ -22,12 +22,15 @@ packages/core     Pure TypeScript, no I/O.
                     form of it, which agents' text is stored in
   instructions.ts   the owner's AI instructions: where they live in AGENTS.md, how agents get them
   markdown.ts       the section file format, and IDs for blocks that arrive without one
-  diff.ts           block diffs (added, edited, moved, removed) and word diffs
-  merge.ts          three-way merge, block by block
+  diff.ts           block diffs (added, edited, moved, removed), word diffs, and what changed in a
+                    block in a few words, for agents' replies
+  merge.ts          three-way merges: a section block by block, and one block word by word (lines
+                    in code, cells in tables)
   after-save.ts     what the editor does with the answer to a save (pure, so it is tested alone)
   partial.ts        the staged version of a section for partial commits
   canvas.ts         drawings: model, agent edits, SVG rendering
-  patch.ts          agent edits, addressed by block ID and version hash
+  patch.ts          agent edits, addressed by block ID and version hash, merged with what changed
+                    since the agent read a block
   ai.ts             the text agents read: map, read, search, related blocks
   protocol.ts       what the program and the editor send each other
 
@@ -40,6 +43,8 @@ packages/engine   The engine, the agent tools and the stores. Runs anywhere Java
   notebook.ts       starting a notebook in any store
   agent.ts          the agent tools, as functions that return text
   calls.ts          the call log: every agent tool call, in .inklog/calls/ (inklog calls)
+  change-log.ts     the change log: every change to a block for a week, and its earlier versions,
+                    in .inklog/log/
   mcp.ts            the tools over the Model Context Protocol
   emitter.ts        a small event emitter that runs anywhere, used by the engine
   digest.ts         SHA hashes with the Web Crypto API
@@ -197,7 +202,8 @@ Goal: earn **organic installs** first. ^k3f9b2m4
   can still undo that in the editor. Images a commit holds stay.
 - `.inklog/` holds local state that is never committed: who made each uncommitted block and who
   changed the arrangement (their makers, below), what the person left out of the next commit,
-  agent changes held for review, and which process owns the folder.
+  agent changes held for review, which process owns the folder, the call log (`calls/`), and the
+  change log (`log/`, one file per section, since 0.7.0).
 
 The reader is tolerant: Markdown from other tools (hard-wrapped paragraphs, nested lists, deep
 headings, front matter, GitHub alerts) loads, and front matter survives a save. Blocks that
@@ -255,9 +261,10 @@ files   --watcher: an edit made by another program------->  engine
   same block, the person's version wins. The editor applies changes from elsewhere the same way
   (`editor/sync.ts`), keeping the cursor and keeping them out of the person's undo history.
 - **Agent patches** name each block's version hash. If the block changed since the agent read
-  it, nothing is applied and the reply shows the current text so the agent can retry. One patch
-  can edit several sections, all or nothing. Agents can't edit a block a person typed in during
-  the last four seconds.
+  it, the edit is merged with that change against the version the agent read (since 0.7.0, below);
+  only when both changed the same words is nothing applied, and the reply says who changed what,
+  with the text now. One patch can edit several sections, all or nothing. Agents can't edit a
+  block a person typed in during the last four seconds.
 - **Edits by other programs** (another editor, `git pull`, a script) reach the engine through
   the file watcher and are merged the same way.
 
@@ -280,6 +287,78 @@ while the editor stays connected (WebSocket hibernation), and starts again on th
 - Whoever hosts the engine must store a save before confirming it, so a confirmed save survives
   the restart. The laptop writes 300 ms after a change and flushes on exit; the cloud's room
   flushes before it replies, as it already does after every tool call.
+
+### Agents' edits from an older version (since 0.7.0)
+
+Step M4 of Design: many AIs and people at once (the InkLog notebook). Two AIs often read the same
+section and edit it a moment apart. Before 0.7.0 the second was refused whole as soon as a block
+it named had changed, even when the two touched different words, and it had to read and send
+everything again. Now its edit is merged, as Git merges two branches of a file, but at once and
+for one block.
+
+```
+an op whose @hash is old
+   ├─ the block already holds its result ......... ✓ "already says that": nothing to change
+   ├─ the version it read is kept ................ three-way merge (core/merge.ts, mergeBlock):
+   │                                                  different words ✓ merged, shown with its text now
+   │                                                  the same words  ✗ who, when, what, the text now
+   ├─ a find/with whose words are there once ..... ✓ applied to the text now
+   └─ otherwise .................................. ✗ refused, with the text now
+```
+
+- **The change log** (`packages/engine/src/change-log.ts`) keeps every change to a block for a
+  week: its number on the change count, who made it (a maker key), when, and the block's @hash
+  before and after, with the block before a deleted one. It keeps the version each change
+  replaced, for a day, and a block's uncommitted changes and the versions they replaced however
+  old. Past 50,000 changes or 2 million characters of versions in a notebook, the oldest go. One
+  file per section in `.inklog/log/` (the arrangement's is `_arrangement.json`, a name no section
+  can have), written only when that section changes, and looked over every 10 minutes. `update`
+  is the one place blocks change, so every change is in it: an agent's, the editor's, an outside
+  edit's, an undo's. It replaced `LocalState.stamps` (0.6.1), which kept only each block's last
+  change and is taken into the log when a notebook from before opens.
+- **Merging one block** (`mergeBlock`): what only one side changed takes that side's version;
+  what both changed the same way is kept once; what both changed differently is a clash. Text goes
+  word by word (`wordTokens`, as word diffs compare), code line by line, a table row by row and,
+  where both changed the same rows without adding or removing any, cell by cell; a task's tick
+  apart from its text; every other attribute whole, such as an image's place. Changes that touch,
+  such as two insertions at one place, clash, since nobody can tell which should come first.
+- **The agent's version** comes from the change log, or the last commit, or, for two ops of one
+  call on one block, as the call found it (`PatchPast`, which the engine gives `applyPatch`). A
+  `find`/`with` needs no version: its words still there exactly once are enough.
+- **Drawings** are rebased, not merged: a `canvas` op's new shapes and arrows go on the drawing as
+  it is now (`rebaseCanvasOps`), and renaming or removing a shape still works when someone else
+  only moved it; when they renamed or removed it, or changed what an arrow joins, it clashes.
+- **Deleted blocks.** Deleting a block someone already deleted counts as done. An insert or move
+  after a deleted block goes after the nearest block before it that is still there, and the reply
+  says who deleted it. An edit of a deleted block says who deleted it and where to insert the text
+  again. A patch naming a deleted section says who deleted it.
+- **Replies.** A merged edit is shown with its text now, so the agent can carry on without reading
+  again: `✓ edited ^p1, merged with the change by ChatGPT (just now)`. A refused one names who
+  changed it, when, what they changed and the text now: `✗ ^p1: ChatGPT changed the same words 3m
+  ago: "fast" → "quick"`, with the other part when someone split the block. When a call fails,
+  only its failed ops are listed, by number (`✗ op 2 · …`), then `Nothing was applied. The other 3
+  ops were fine: send the call again with op 2 redone.` Before, the ops that would have applied
+  were listed as done. An insert says when another AI's new block now comes right after it.
+- **Moves are credited** on the blocks the last commit's order shows as moved, which can be others
+  than the block the agent moved (a longest increasing subsequence picks them, `unmovedIds`); a
+  block that is in order again, after another move or a deletion around it, has no change left.
+  Before 0.7.0 such a move could be credited to nobody, so the person, and an AI's commit left it.
+- **A call sent twice**, the same writing tool with the same arguments from the same chat within 5
+  minutes, as an app retrying after a timeout, is answered with the first call's reply and a note,
+  instead of being applied again (`LocalState.replies`, by a SHA-256 of the call, at most 20). A
+  commit has its own answer, 'Already committed as #157.', since the same message may commit new
+  work; and in the cloud an AI asking again for the notebook it made within 5 minutes, with the
+  same title and line, gets that notebook (`Library.create`).
+- **Same-name sections.** An AI asking for a section whose title another section in that folder
+  has (in any case) is told to write in it: `A section called "Pricing" is already in the top:
+  pricing, made by Claude via claude.ai just now. Write in it with path: "pricing", or give the new
+  one another title.` The person may name sections as they like.
+- **Measured.** The call log records how many of a patch's ops were merged and refused for a clash
+  (`CallRecord.merged`, `clashed`), and `quillipi calls` sums them per session and in total.
+- No storage version changes (library 2, room 2): an older Quillipi never reads `.inklog/log/` or
+  `replies`, so going back is possible, and a merge is always made against the exact version the
+  agent read, found by its @hash, so a log that misses what an older Quillipi did can only refuse
+  more, never merge wrongly.
 
 ### The editor's addresses
 
@@ -446,10 +525,10 @@ History is real Git through isomorphic-git, so people don't need Git installed.
   (`IDLE_VISIT_MS`); the reply offers them ('1 change(s) are from your earlier chat v9pq, idle 2h;
   pass adopt: ["v9pq"]…'). A person's words are never adopted. In the app, two chats of one app are
   one name (`made()` keeps each name once, where the later is).
-- **Since you read.** Each block's last change is stamped (`LocalState.stamps`: the change count,
-  the maker key, when, and whether it was edited, added or deleted; `changeCount` numbers every
-  change). Reading a whole section with `read`, or with map's `read`, marks it with the change
-  count. Every later reply, from any tool, ends with one line naming the blocks others changed in
+- **Since you read.** Each block's last change is in the change log (since 0.7.0; before, in
+  `LocalState.stamps`): its number on the change count, the maker key, when, and whether it was
+  edited, added or deleted (`changeCount` numbers every change). Reading a whole section with
+  `read`, or with map's `read`, marks it with the change count. Every later reply, from any tool, ends with one line naming the blocks others changed in
   sections the chat read, since it read them and since it was last told: `since you read: overview
   ^p1 ^p4 changed, ^p9 new by ChatGPT · pricing deleted` (in map, after `you:`). Each change is
   told once; reading the section again starts afresh. Others are named as people read them, or as
@@ -457,9 +536,8 @@ History is real Git through isomorphic-git, so people don't need Git installed.
 - **Limits.** A visit is forgotten 30 days after its last call, and one map handed out but never
   passed back after 2 hours, unless it has uncommitted work; past 500 per notebook, those unused
   longest go first, and their `seen` and `instructed` go with them. A visit keeps its latest 50 read
-  marks. Stamps are kept for 7 days, the newest 5,000 at most (looked over every 10 minutes); names
-  are kept for stamped makers too, so a chat is told who even after a commit. All of it is local
-  state, never committed. The storage version doesn't change: 0.6.0 reads 0.6.1's state, keeping
+  marks. The change log keeps a week of changes (above); names are kept for its makers too, so a
+  chat is told who even after a commit. All of it is local state, never committed. The storage version doesn't change: 0.6.0 reads 0.6.1's state, keeping
   what it doesn't know, though its AIs can't commit blocks a visit made (the person can).
 - A write without a visit, from an app that has passed visits before (`passesVisits`), ends with a
   reminder; an app that never passes one never sees it. The call log records each call's visit
@@ -503,7 +581,7 @@ History is real Git through isomorphic-git, so people don't need Git installed.
   that AI and every other AI with a change there; the AIs are told where their changes went.
 - **The person's commit** credits the AIs whose changes it holds. A change whose last maker is an
   AI that changed it less than 2 minutes ago (`WORKING_MS`, core's `protocol.ts`, by the block's
-  stamp; the arrangement is stamped too, under the section "") may still be that AI's work in
+  last change in the change log; the arrangement's is there too, as the section "") may still be that AI's work in
   progress, so it starts unticked: `PendingChange.working` says how many more milliseconds that
   lasts, and `included` is false until then unless the person ticked it (`LocalState.ticked`,
   forgotten when that AI changes it again). The app sends the changes it showed ticked with
@@ -561,7 +639,8 @@ and each tool's description are the agent's manual (`packages/engine/src/agent.t
   (`claude-code` is Claude via Claude Code, `codex-mcp-client` Codex), and any other by its title,
   else its name. On a laptop that name is also its connection (`agentActor`), so two apps are told
   apart by name there; in the cloud the door names each app's sign-in (below).
-- Every call is logged in `.inklog/calls/`; `inklog calls` sums the log up.
+- Every call is logged in `.inklog/calls/`; `inklog calls` sums the log up, with the edits merged
+  and refused for a clash (since 0.7.0).
 - Everything an agent reads is generated from the files by code, so it can't drift.
 - After a patch, the reply lists blocks in other sections that mention the same key terms, so
   related sections stay consistent.
@@ -1055,9 +1134,10 @@ more AIs, is where it is going. What is in place for that, and what comes next:
   visits, instructions and 'since you read' notes.
 - **In place since 0.6.2**: commits that hold their changes as they were when asked for and credit
   every AI whose changes they hold, in trailers (M3).
-- **Next**, in Design: many AIs and people at once (the InkLog notebook): merges instead of
-  refusals when two AIs edit one block (M4), a person and an AI on one block
-  (M5), and modes and limits per connection (M6). Then members with roles (owner, editor, viewer)
+- **In place since 0.7.0**: merges instead of refusals when two AIs edit one block, from the
+  change log's earlier versions, and calls sent twice applied once (M4).
+- **Next**, in Design: many AIs and people at once (the InkLog notebook): a person and an AI on one
+  block (M5), and modes and limits per connection (M6). Then members with roles (owner, editor, viewer)
   per notebook; a key per person in makers, where today `person` is the one owner and commits are
   made as `OWNER_NAME`; sign-in that lets in members, not one account; and Yjs on the save path for
   two people typing in one block (Decisions). Workers KV's free plan allows 1,000 writes a day,
@@ -1203,6 +1283,17 @@ are remembered per notebook in local storage.
   Quillipi's own pages; the key sent once and only its fingerprint to the library; renaming; the
   limit). `packages/engine/test/read-only.test.ts` has the tools a reader gets and the engine's
   refusals, and `apps/web/test/keys.test.ts` the examples New key shows.
+- Clashes (0.7.0): `packages/engine/test/clashes.test.ts` has two AIs doing every pair of ops
+  (replace of different words and of the same words, find/with, insert, delete, move) on one
+  paragraph from the same read, both orders, and on a paragraph and the next, each checked for no
+  lost work, the reply's verdict (merged, done, applied or refused with who and what) and the right
+  makers; drawings, same-name sections, a deleted section, a version kept across a restart, a
+  day, and longer while uncommitted, a split paragraph, inserts after deleted blocks, a call sent
+  twice, notebooks from 0.6, the call log's counts and a merged block's credit.
+  `packages/core/test/merge-block.test.ts` merges words, lines, cells, ticks and types, with
+  randomized checks that edits of different words always keep both and that both orders agree;
+  `patch-merge.test.ts` has `applyPatch` with a stand-in past; `change-log.test.ts` the log's
+  files, versions and limits; `new-notebooks.test.ts` a create_notebook sent twice.
 - `packages/engine/test/instructions.test.ts` and `undo.test.ts`: AI instructions (when agents get
   them, across a restart, shared ones first, that no tool can change them, committing them) and
   undo this commit (later edits kept, sections made and deleted, moves, the order, instructions),

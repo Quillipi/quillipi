@@ -53,8 +53,9 @@ describe('applyPatch', () => {
     );
     expect(result.ok).toBe(false);
     expect(result.blocks).toEqual(blocks);
-    expect(result.lines.join('\n')).toContain('changed since you read it');
-    expect(result.lines.join('\n')).toContain('now: ^bbbbbbbb p');
+    // The delete was fine; the replace names a version the block never had, so it shows the text now.
+    expect(result.ops.map((op) => op.ok)).toEqual([true, false]);
+    expect(result.ops[1].lines).toEqual([`✗ ^bbbbbbbb isn't at @000000 in any version Quillipi keeps: redo your edit on the text now`, `  now: ^bbbbbbbb p @${blockHash(blocks[1])} ${blocks[1].text}`]);
   });
 
   it('refuses multi-line text and impossible type changes', () => {

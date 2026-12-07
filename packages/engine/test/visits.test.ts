@@ -331,15 +331,15 @@ describe('what is kept for visits', () => {
     expect(visits).not.toContain(`ai:c2bbbbbb#${first}`);
   });
 
-  it('keeps who changed which block for a week', async () => {
+  it('keeps who changed which block for a week, in the change log', async () => {
     vi.useFakeTimers({ now: new Date('2026-12-01T10:00:00Z') });
     const { store, engine } = await planned();
     vi.advanceTimersByTime(8 * 24 * 60 * 60_000);
     await edit(engine, CLAUDE, undefined, 'Price', 'Price: 1,299 a month.');
     await engine.flush();
-    const { stamps } = JSON.parse((await store.read('.inklog/state.json'))!);
+    const { blocks } = JSON.parse((await store.read('.inklog/log/overview.json'))!);
     // ChatGPT's two lines from a week ago are gone; Claude's edit is kept.
-    expect(Object.values(stamps.overview).map((stamp) => (stamp as { by: string }).by)).toEqual(['ai:c1aaaaaa']);
+    expect(Object.values(blocks).flatMap((entries) => (entries as { by: string }[]).map((entry) => entry.by))).toEqual(['ai:c1aaaaaa']);
   });
 });
 

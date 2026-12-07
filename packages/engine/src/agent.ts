@@ -26,9 +26,11 @@ import {
   renderMap,
   renderRead,
   searchBlocks,
+  stableStringify,
 } from '@inklog/core';
 import { z } from 'zod';
-import { describeCall, logCall } from './calls.js';
+import { type CallCounts, describeCall, logCall } from './calls.js';
+import { digestHex } from './digest.js';
 import { type Engine, type OrganizeOp, type SectionEdit, UserError } from './engine.js';
 
 /** The notebooks a host keeps, where it keeps several (the cloud): their IDs, the one tools use when a call names none, and the one a reply is about. */
@@ -52,7 +54,7 @@ Every call is a round trip, so use few, larger calls.
 
 1. map is cheap: it shows every section, its headings and key terms, and what changed since your last visit. Pass \`read\` with the sections you already know you need, to get their text in the same call. Its \`you:\` line gives this chat's visit, such as v7k2: pass \`visit\` with every call, so your changes, commits and notes stay apart from other chats.
 2. Find blocks with search and get full text with read, which takes several sections at once. Each line of read is \`^id type @hash text\`, and every block (paragraph, heading, list item, table, canvas) keeps its ID, such as ^k3f9b2m4.
-3. Put all the edits for one task in one patch; an op can name its own section with \`path\`. If a block changed since you read it, nothing is applied and you get its current text to try again with. A \`since you read:\` line names blocks others changed after you read them: read those again before you edit them.
+3. Put all the edits for one task in one patch; an op can name its own section with \`path\`. If a block changed since you read it, your edit is merged with that change when they touch different words; when both changed the same words, nothing is applied and the reply says who changed what, with the text now. A \`since you read:\` line names blocks others changed after you read them: read those again before you edit them.
 4. After a patch, look at the related blocks it lists in other sections and update them too if the same fact changed.
 5. Pass \`commit\` to patch to commit in the same call, or call commit. Only this chat's own changes are committed; large deletions wait for the person to approve.
 
@@ -313,7 +315,7 @@ export const TOOLS = {
       commit: z.string().min(1).optional().describe('Commit your changes with this message once the edits apply'),
     },
     readOnly: false,
-    async run(engine, agent, { path, ops, commit }) {
+    async run(engine, agent, { path, ops, commit }, context) {
       const sections: SectionEdit[] = [];
       for (const { path: own, op } of patchOps(ops)) {
         const named = own ?? path;
@@ -324,6 +326,10 @@ export const TOOLS = {
         else sections.push({ path: section, ops: [op] });
       }
       const result = engine.agentPatchSections(sections, agent);
+      if (context.counts) {
+        context.counts.merged = result.merged;
+        context.counts.clashed = result.clashed;
+      }
       if (!commit) return result.text;
       if (!result.ok) return `${result.text}\nNothing was committed.`;
       return `${result.text}\n\n${await engine.agentCommit(commit, agent)}`;
@@ -398,6 +404,8 @@ export interface ToolContext {
   readOnly?: boolean;
   /** Set by runTool, not hosts: the visit map hands a chat that called without one. */
   offer?: string;
+  /** Set by runTool, not hosts: what a patch merged and refused, for the call log. */
+  counts?: CallCounts;
 }
 
 /**
@@ -413,12 +421,23 @@ export async function runTool(engine: Engine, agent: AgentRef, name: string, arg
   const { actor, problem } = engine.visitCall(agent, visit);
   // map hands a chat that came without a visit one of its own, which starts once the call is done.
   const offer = name === 'map' && actor.visit === undefined ? engine.newVisitId(actor) : undefined;
+  // A writing call that comes again, as from an app retrying after a timeout, is answered once (since
+  // 0.7.0). A commit has its own answer, since the same message may commit new work.
+  const call = !definition.readOnly && name !== 'commit' ? await digestHex('SHA-256', new TextEncoder().encode(`${name}\n${stableStringify(own)}`)) : undefined;
+  const counts: CallCounts = {};
   const started = Date.now();
   let reply = '';
   let ok = false;
   engine.noteAgentCall(actor);
   try {
-    reply = await definition.call(engine, actor, isRecord(args) ? own : args, offer ? { ...context, offer } : context);
+    const repeat = call ? engine.repeatedCall(actor, call) : undefined;
+    if (repeat) {
+      reply = `${repeat.reply}\n\nnote: this same call came again within 5 minutes. It was applied once, ${formatAgo(repeat.at, Date.now())}, and this is its reply.`;
+      ok = true;
+      return reply;
+    }
+    reply = await definition.call(engine, actor, isRecord(args) ? own : args, { ...context, counts, ...(offer ? { offer } : {}) });
+    const applied = !reply.startsWith('✗');
     // The owner's instructions go first, so nothing in the notebook can come before them.
     const instructions = engine.instructionsFor(actor, context.sharedInstructions, name === 'map');
     if (offer) engine.startVisit(actor, offer, mapReads(engine, own));
@@ -433,6 +452,7 @@ export async function runTool(engine: Engine, agent: AgentRef, name: string, arg
         : '',
     ].filter(Boolean);
     reply = `${instructions ? `${instructions}\n\n` : ''}${notice ? `${notice}\n` : ''}${reply}${notes.length ? `\n\n${notes.join('\n')}` : ''}`;
+    if (call && applied) engine.rememberCall(actor, call, reply);
     ok = true;
     return reply;
   } catch (error) {
@@ -441,7 +461,7 @@ export async function runTool(engine: Engine, agent: AgentRef, name: string, arg
   } finally {
     // Every agent's call passes through here, whichever door it came in by, so this is the one place to log it.
     // A map that handed out a visit is logged under it, so the chat's calls stay together.
-    await logCall(engine.repo, describeCall(offer ? { ...actor, visit: offer } : actor, name, args, reply, ok, started));
+    await logCall(engine.repo, describeCall(offer ? { ...actor, visit: offer } : actor, name, args, reply, ok, started, counts));
   }
 }
 

@@ -17,6 +17,7 @@ import {
   type CommitSection,
   type CommitSummary,
   type Credit,
+  type Doers,
   type HeldChange,
   MAX_NOTEBOOK_TITLE,
   aboutLine,
@@ -25,6 +26,7 @@ import {
   type Maker,
   type NotebookMeta,
   type PatchOp,
+  type PatchPast,
   type PendingChange,
   type RepoInfo,
   type SaveReply,
@@ -39,6 +41,7 @@ import {
   addFrontMatterId,
   agentActor,
   applyPatch,
+  blockHash,
   byId,
   canvasElements,
   cloneTree,
@@ -87,6 +90,7 @@ import {
   withFrontMatterId,
   writeInstructions,
 } from '@inklog/core';
+import { ChangeLog, type LogEntry } from './change-log.js';
 import { digestHex } from './digest.js';
 import { Emitter } from './emitter.js';
 import { type FileChanges, LAYOUT, type NotebookStore } from './store.js';
@@ -131,13 +135,13 @@ const MAX_VISITS = 500;
 const MAX_READ_MARKS = 50;
 /** A chat idle this long can have its uncommitted work adopted by another chat of the same app. */
 export const IDLE_VISIT_MS = 30 * 60_000;
-/** Who last changed each block is kept this long, for at most this many blocks, for 'since you read'. */
-const STAMP_KEPT_MS = 7 * DAY_MS;
-const MAX_STAMPS = 5000;
-/** How often old stamps are looked for. */
-const STAMP_TIDY_MS = 10 * 60_000;
-/** The same commit asked for again this soon by the same chat, as an app retrying after a timeout, is answered with the first. */
+/**
+ * The same call made again this soon by the same chat, as an app retrying after a timeout, is
+ * answered with the first one's reply instead of being applied twice; and so is the same commit.
+ */
 const REPEAT_MS = 5 * 60_000;
+/** The most replies a notebook keeps for calls that may come again: a retry comes within moments. */
+const MAX_REPLIES = 20;
 /** The most notes a chat keeps of commits by others that took its changes, until it is told. */
 const MAX_WENT = 10;
 
@@ -198,10 +202,23 @@ interface LocalState {
   lastAgent?: { agent: string; at: number };
   /** Each AI chat at work here, by its maker key: its visit, or its connection's shared visit v0 (since 0.6.1). */
   visits?: Record<string, VisitRecord>;
-  /** Who last changed each block, and when: section → block ID → stamp. For 'since you read'. */
-  stamps?: Record<string, Record<string, Stamp>>;
-  /** Counts the changes to blocks; stamps and read marks are numbers on it. */
+  /**
+   * Before 0.7.0, who last changed each block, and when: section → block ID → its last change. The
+   * change log keeps that now, and takes these in when the notebook opens.
+   */
+  stamps?: Record<string, Record<string, LogEntry>>;
+  /** Counts the changes to blocks and to the arrangement; the change log's entries and read marks are numbers on it. */
   changeCount?: number;
+  /** Replies to writing calls of the last 5 minutes, so the same call sent again is answered once (since 0.7.0). */
+  replies?: Reply[];
+}
+
+/** A writing call's reply, kept for a call that comes again: which chat made it, a fingerprint of the call, and when. */
+interface Reply {
+  by: string;
+  call: string;
+  at: number;
+  reply: string;
 }
 
 /** One AI chat: when it called first and last, and which sections it read when. */
@@ -257,14 +274,6 @@ interface Staged {
 interface Committer {
   key: string;
   agent?: string;
-}
-
-/** The last change to a block: its number on the change count, its maker key, when, and what it did. */
-interface Stamp {
-  n: number;
-  by: string;
-  at: number;
-  how: 'edited' | 'added' | 'deleted';
 }
 
 /** Every section of one commit: their blocks and their files, by section ID. */
@@ -336,8 +345,8 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   private repoTimer?: ReturnType<typeof setTimeout>;
   /** Each AI's latest call, by its connection's maker key, for who is working here now. */
   private agentsSeen = new Map<string, { name: string; at: number }>();
-  /** When old stamps were last looked for. */
-  private stampsTidied = 0;
+  /** Every change to blocks and to the arrangement in the last week, with earlier versions of blocks (since 0.7.0). */
+  private changeLog = new ChangeLog();
   private activity: Activity[] = [];
   /** Commits run one at a time. */
   private committing: Promise<unknown> = Promise.resolve();
@@ -348,7 +357,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    * the moment it was asked for. Kept in memory, since no commit waits across a restart: a block's
    * list starts from its makers, numbered 0, the first time it is needed.
    */
-  private changeLog = new Map<string, Change[]>();
+  private numbered = new Map<string, Change[]>();
   /** This run of the engine; the first part of every section version. */
   private readonly run = newId();
 
@@ -391,7 +400,19 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     await this.writeMeta();
     this.agents = await this.repo.read(LAYOUT.agents);
     if (this.agents !== undefined) this.written.set(LAYOUT.agents, this.agents);
+    await this.loadChangeLog();
     await this.tidyAssets();
+  }
+
+  /** Reads the change log, taking in the last change to each block that local state kept before 0.7.0. */
+  private async loadChangeLog(): Promise<void> {
+    this.changeLog = await ChangeLog.load(this.repo);
+    if (this.state.stamps) {
+      for (const [section, blocks] of Object.entries(this.state.stamps)) for (const [block, entry] of Object.entries(blocks)) this.changeLog.takeIn(section, block, entry);
+      delete this.state.stamps;
+      this.repoChanged();
+    }
+    this.changeLog.tidy(Date.now(), (section, block) => this.committedVersion(section, block), true);
   }
 
   /**
@@ -657,9 +678,9 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   private workingFor(section: string, key: string, makers: readonly string[], now: number): number | undefined {
     const last = makers.at(-1);
     if (!last || !isAi(last)) return undefined;
-    const stamp = this.state.stamps?.[section]?.[blockIdOf(key)];
-    if (!stamp || stamp.by !== last) return undefined;
-    const left = WORKING_MS - (now - stamp.at);
+    const change = this.changeLog.last(section, blockIdOf(key));
+    if (!change || change.by !== last) return undefined;
+    const left = WORKING_MS - (now - change.at);
     return left > 0 ? left : undefined;
   }
 
@@ -907,7 +928,10 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    */
   async organize(ops: readonly OrganizeOp[], actor: Actor): Promise<Organized> {
     if (!ops.length) throw new UserError('Say what to organize.');
-    const plan = new Arrangement(this.tree, this.files, (id) => this.sections.has(id) || this.headFiles.has(id));
+    // Two AIs asked for the same section at once make one, not "pricing" and "pricing-2" (since 0.7.0).
+    const me = actor.kind === 'agent' ? makerKey(actor) : undefined;
+    const twin = me === undefined ? undefined : (folder: string, title: string) => this.sectionTitled(folder, title, me);
+    const plan = new Arrangement(this.tree, this.files, (id) => this.sections.has(id) || this.headFiles.has(id), twin);
     const lines = ops.map((op, index) => {
       try {
         return plan.apply(op);
@@ -938,6 +962,20 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     await this.writeMeta();
     this.repoChanged();
     return { lines, created: plan.created.map(({ id }) => id) };
+  }
+
+  /**
+   * A section in a folder with a title, as an AI would ask for a new one: its ID, and who made it
+   * and when, as `me` reads it, while it is new since the last commit.
+   */
+  private sectionTitled(folder: string, title: string, me: string): { id: string; made?: string } | undefined {
+    const wanted = comparableTitle(title);
+    for (const [id, rel] of this.files) {
+      if (folderOf(rel) !== folder || comparableTitle(sectionTitle(this.sections.get(id)?.blocks ?? [])) !== wanted) continue;
+      const first = this.headFiles.has(id) ? undefined : this.changeLog.firstAdded(id);
+      return first ? { id, made: `made by ${this.whoFor(first.by, me)} ${formatAgo(first.at, Date.now())}` } : { id };
+    }
+    return undefined;
   }
 
   /** Deletes a section, as the person. Its removal is an uncommitted change like any other. */
@@ -1008,43 +1046,78 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   }
 
   /**
-   * Applies an agent's edits to one or more sections, all or nothing: if any op anywhere fails,
-   * no section changes. Several entries for the same section are joined in order.
+   * Applies an agent's edits to one or more sections, all or nothing: if any op anywhere can't be
+   * applied, no section changes, and the reply lists the ops that couldn't, by number, saying why,
+   * and that the others were fine. An op based on an older version of a block is merged with what
+   * changed since (since 0.7.0); `merged` and `clashed` count those that were, and those refused
+   * because someone else changed the same words.
    */
-  agentPatchSections(edits: readonly SectionEdit[], agent: AgentRef): { ok: boolean; text: string } {
+  agentPatchSections(edits: readonly SectionEdit[], agent: AgentRef): { ok: boolean; text: string; merged: number; clashed: number } {
     const actor = agentActor(agent);
-    this.seeAgent(actor);
-    const joined = new Map<string, PatchOp[]>();
-    for (const { path, ops } of edits) joined.set(path, [...(joined.get(path) ?? []), ...ops]);
+    const me = this.seeAgent(actor);
+    // Each section's ops in the order given, with their numbers in the call, so a reply can name them.
+    const joined = new Map<string, { ops: PatchOp[]; numbers: number[] }>();
+    let count = 0;
+    for (const { path, ops } of edits) {
+      const entry = joined.get(path) ?? { ops: [], numbers: [] };
+      for (const op of ops) {
+        entry.ops.push(op);
+        entry.numbers.push(++count);
+      }
+      joined.set(path, entry);
+    }
     const several = joined.size > 1;
+    const none = { merged: 0, clashed: 0 };
 
     const missing = [...joined.keys()].filter((path) => !this.sections.has(path));
     if (missing.length) {
-      return { ok: false, text: `✗ no section ${missing.map((path) => `"${path}"`).join(', ')}. Call map to see the sections.${several ? ' Nothing changed.' : ''}` };
+      const named = missing.map((path) => {
+        const gone = this.changeLog.deletedSection(path);
+        return gone ? `"${path}" (${this.whoFor(gone.by, me)} deleted it ${formatAgo(gone.at, Date.now())})` : `"${path}"`;
+      });
+      return { ok: false, text: `✗ no section ${named.join(', ')}. Call map to see the sections.${several ? ' Nothing changed.' : ''}`, ...none };
     }
     const now = Date.now();
-    const busy = [...joined.values()].flat().flatMap((op) => ('id' in op && now - (this.typing.get(op.id) ?? 0) < TYPING_GUARD_MS ? [`^${op.id}`] : []));
+    const busy = [...joined.values()].flatMap(({ ops }) => ops).flatMap((op) => ('id' in op && now - (this.typing.get(op.id) ?? 0) < TYPING_GUARD_MS ? [`^${op.id}`] : []));
     if (busy.length) {
-      return { ok: false, text: `✗ ${this.person.name} is typing in ${busy.join(', ')} right now. Nothing changed. Edit other blocks, or try again in a few seconds.` };
+      return { ok: false, text: `✗ ${this.person.name} is typing in ${busy.join(', ')} right now. Nothing changed. Edit other blocks, or try again in a few seconds.`, ...none };
     }
 
     // Try every section on a copy of the IDs in use, so new IDs stay unique across sections and a
     // failed call reserves none of them.
     const taken = new Set(this.taken);
-    const results = [...joined].map(([path, ops]) => ({ path, result: applyPatch(this.sections.get(path)!.blocks, ops, taken) }));
+    const results = [...joined].map(([path, { ops, numbers }]) => ({ path, numbers, result: applyPatch(this.sections.get(path)!.blocks, ops, taken, this.pastOf(path, me)) }));
     const ok = results.every(({ result }) => result.ok);
+    const all = results.flatMap(({ result }) => result.ops);
+    const merged = all.filter((op) => op.merged).length;
+    const clashed = all.filter((op) => op.clashed).length;
     for (const { path } of results) this.logActivity(actor.agent, `edited ${path}${ok ? '' : ' (failed)'}`);
+
+    if (!ok) {
+      // Only the ops that failed, each by its number when there are several, then what to do.
+      const lines: string[] = [];
+      const failed: number[] = [];
+      for (const { path, numbers, result } of results) {
+        result.ops.forEach((op, index) => {
+          if (op.ok) return;
+          failed.push(numbers[index]);
+          const label = count > 1 ? `op ${numbers[index]}${several ? ` in ${path}` : ''} · ` : '';
+          lines.push(op.lines[0]!.replace(/^✗ /, `✗ ${label}`), ...op.lines.slice(1));
+        });
+      }
+      if (count > 1) {
+        const fine = count - failed.length;
+        const which = failed.length === 1 ? `op ${failed[0]}` : `ops ${failed.slice(0, -1).join(', ')} and ${failed.at(-1)}`;
+        lines.push(fine ? `Nothing was applied. The other ${fine === 1 ? 'op was' : `${fine} ops were`} fine: send the call again with ${which} redone.` : 'Nothing was applied.');
+      }
+      return { ok, text: lines.join('\n'), merged, clashed };
+    }
 
     const lines: string[] = [];
     for (const { path, result } of results) {
       if (several) lines.push(`${path}:`);
       lines.push(...(several ? result.lines.map((line) => `  ${line}`) : result.lines));
     }
-    if (!ok) {
-      if (several) lines.push('Nothing changed in any section: all edits in one call apply together or not at all.');
-      return { ok, text: lines.join('\n') };
-    }
-
     for (const id of taken) this.taken.add(id);
     for (const { path, result } of results) this.update(path, result.blocks, actor);
 
@@ -1054,7 +1127,48 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       .map((other) => ({ id: other, blocks: this.sections.get(other)?.blocks ?? [] }));
     const related = relatedBlocks(changed, others);
     if (related.length) lines.push('', renderHits('These blocks in other sections mention the same things. Check whether they need the same change:', related));
-    return { ok, text: lines.join('\n') };
+    return { ok, text: lines.join('\n'), merged, clashed };
+  }
+
+  /**
+   * What a patch of one section may ask about its past, from the change log: earlier versions of its
+   * blocks (and the last commit's), who changed them since, and who deleted or added them, named as
+   * the AI that patches (`me`) reads them.
+   */
+  private pastOf(section: string, me: string): PatchPast {
+    const doers = (changes: readonly LogEntry[]): Doers | undefined =>
+      changes.length ? { names: [...new Set(changes.map((change) => this.whoFor(change.by, me)))], when: formatAgo(changes.at(-1)!.at, Date.now()) } : undefined;
+    const committed = (id: string) => this.blocksAtHead(section).find((block) => block.id === id);
+    return {
+      version: (id, hash) => {
+        const head = committed(id);
+        return this.changeLog.version(section, id, hash) ?? (head && blockHash(head) === hash ? head : undefined);
+      },
+      changedSince: (id, hash) => {
+        const since = this.changeLog.since(section, id, hash);
+        return since && doers(since);
+      },
+      deleted: (id) => {
+        const last = this.changeLog.last(section, id);
+        return last?.how === 'deleted' ? { ...doers([last])!, after: last.after ?? null } : undefined;
+      },
+      addedByOther: (id) => {
+        const added = committed(id) ? undefined : this.changeLog.added(section, id);
+        return added && added.by !== me ? doers([added]) : undefined;
+      },
+      addedWith: (id, hash) => {
+        const changes = new Set((this.changeLog.since(section, id, hash) ?? []).map((change) => change.n));
+        const blocks = this.sections.get(section)?.blocks ?? [];
+        const at = blocks.findIndex((candidate) => candidate.id === id);
+        const after: string[] = [];
+        for (const block of at < 0 ? [] : blocks.slice(at + 1)) {
+          const added = this.changeLog.added(section, block.id);
+          if (!added || !changes.has(added.n)) break;
+          after.push(block.id);
+        }
+        return after;
+      },
+    };
   }
 
   /**
@@ -1186,6 +1300,25 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       } else keys.push(key);
     }
     return keys;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Calls that come twice (since 0.7.0)
+
+  /** The reply to the same writing call made by the same chat in the last 5 minutes, when it was applied, and when. */
+  repeatedCall(agent: AgentRef, call: string): { reply: string; at: number } | undefined {
+    const by = makerKey(agentActor(agent));
+    const now = Date.now();
+    return this.state.replies?.find((kept) => kept.by === by && kept.call === call && now - kept.at < REPEAT_MS);
+  }
+
+  /** Keeps a writing call's reply for 5 minutes, so the same call made again, as by an app retrying after a timeout, is answered with it instead of being applied twice. */
+  rememberCall(agent: AgentRef, call: string, reply: string): void {
+    const by = makerKey(agentActor(agent));
+    const now = Date.now();
+    const kept = (this.state.replies ?? []).filter((entry) => now - entry.at < REPEAT_MS && !(entry.by === by && entry.call === call));
+    this.state.replies = [...kept, { by, call, at: now, reply }].slice(-MAX_REPLIES);
+    this.repoChanged();
   }
 
   /** Every tool call: who called, for the presence line in the editor and Home's status card. */
@@ -1363,12 +1496,12 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
         continue;
       }
       const from = Math.max(mark, record.told?.[section] ?? 0);
-      const byWho = new Map<string, Record<Stamp['how'], string[]>>();
-      for (const [block, stamp] of Object.entries(this.state.stamps?.[section] ?? {})) {
-        if (stamp.n <= from || stamp.by === me) continue;
-        const who = this.whoFor(stamp.by, me);
+      const byWho = new Map<string, Record<LogEntry['how'], string[]>>();
+      for (const [block, change] of this.changeLog.lastOfEach(section)) {
+        if (change.n <= from || change.by === me) continue;
+        const who = this.whoFor(change.by, me);
         const found = byWho.get(who) ?? { edited: [], added: [], deleted: [] };
-        found[stamp.how].push(`^${block}`);
+        found[change.how].push(`^${block}`);
         byWho.set(who, found);
       }
       if (!byWho.size) continue;
@@ -1905,12 +2038,12 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       }
     }
     if (!pending.has(LAYOUT_KEY)) this.forgetChanges(LAYOUT_KEY);
-    for (const slot of [...this.changeLog.keys()]) if (!this.storedMakers(slot)) this.changeLog.delete(slot);
+    for (const slot of [...this.numbered.keys()]) if (!this.storedMakers(slot)) this.numbered.delete(slot);
     // Names are kept only for AIs that still have uncommitted changes, or whose recent changes a chat may be told of.
     const named = new Set([
       ...Object.values(this.state.makers).flatMap((blocks) => Object.values(blocks).flat()),
       ...(this.state.layout ?? []),
-      ...Object.values(this.state.stamps ?? {}).flatMap((blocks) => Object.values(blocks).map((stamp) => stamp.by)),
+      ...this.changeLog.makers(),
     ]);
     const names = Object.entries(this.state.names ?? {}).filter(([key]) => named.has(key));
     if (names.length) this.state.names = Object.fromEntries(names);
@@ -1937,6 +2070,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const changed = [...diff.changes.keys(), ...diff.removed.flatMap((removal) => removal.blocks.map((block) => block.id))];
     if (!changed.length) return [];
 
+    const before = section.blocks;
     section.blocks = blocks;
     section.version = `${this.run}.${++section.changes}`;
     section.versions.set(section.version, blocks);
@@ -1947,15 +2081,23 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     // uncommitted change, so nobody made one: its makers go, and whoever changes it next starts afresh.
     const key = this.noteMaker(actor);
     const n = this.nextChange();
-    this.stamp(id, diff, key, n);
-    const sinceHead = diffBlocks(this.blocksAtHead(id), blocks);
-    const differs = new Set([...sinceHead.changes.keys(), ...sinceHead.removed.flatMap((removal) => removal.blocks.map((block) => block.id))]);
-    for (const blockId of changed) {
+    const now = Date.now();
+    this.changeLog.record(id, before, blocks, diff, key, n, now);
+    this.changeLog.tidy(now, (section, block) => this.committedVersion(section, block));
+    const head = this.blocksAtHead(id);
+    const differed = differentFrom(head, before);
+    const differs = differentFrom(head, blocks);
+    // A move counts against the last commit on whichever blocks are out of their order there, which
+    // can be others than the block that moved now: the actor made those moves too. A block that
+    // isn't out of order any more, after a move or a deletion around it, has no change left.
+    const credited = new Set([...changed, ...[...differs].filter((blockId) => !differed.has(blockId))]);
+    for (const blockId of credited) {
       if (differs.has(blockId)) this.noteChange(`${id} ${blockId}`, key, n);
       else this.forgetChanges(`${id} ${blockId}`);
     }
+    for (const blockId of differed) if (!differs.has(blockId) && !credited.has(blockId)) this.forgetChanges(`${id} ${blockId}`);
     // A tick the person gave an AI's work in progress was for the version they saw.
-    if (actor.kind === 'agent') this.untick(changed.flatMap((blockId) => [`${id} ${blockId}`, `${id} ${removalKey(blockId)}`]));
+    if (actor.kind === 'agent') this.untick([...credited].flatMap((blockId) => [`${id} ${blockId}`, `${id} ${removalKey(blockId)}`]));
 
     this.scheduleWrite(id);
     this.emit('section', { id, version: section.version, blocks, actor });
@@ -1963,39 +2105,22 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     return changed;
   }
 
-  /** Notes who changed which blocks of a section, for chats that read it before ('since you read') and the person's commit. */
-  private stamp(section: string, diff: ReturnType<typeof diffBlocks>, key: string, n: number): void {
-    const at = Date.now();
-    const stamps = ((this.state.stamps ??= {})[section] ??= {});
-    for (const [blockId, change] of diff.changes) {
-      if (change !== 'moved') stamps[blockId] = { n, by: key, at, how: change === 'added' ? 'added' : 'edited' };
-    }
-    for (const removal of diff.removed) for (const block of removal.blocks) stamps[block.id] = { n, by: key, at, how: 'deleted' };
-    if (at - this.stampsTidied > STAMP_TIDY_MS) this.tidyStamps(at);
+  /**
+   * For the change log, which keeps a block's uncommitted changes however old: undefined when the
+   * block has none, else its version at the last commit, or null when it is new since.
+   */
+  private committedVersion(section: string, block: string): string | null | undefined {
+    if (this.storedMakers(`${section} ${block}`) === undefined) return undefined;
+    const head = this.blocksAtHead(section).find((candidate) => candidate.id === block);
+    return head ? blockHash(head) : null;
   }
 
-  /** Keeps stamps for a week, and the newest 5,000 at most. */
-  private tidyStamps(now: number): void {
-    this.stampsTidied = now;
-    const all = Object.entries(this.state.stamps ?? {}).flatMap(([section, blocks]) => Object.entries(blocks).map(([block, stamp]) => ({ section, block, stamp })));
-    const old = all.filter(({ stamp }) => now - stamp.at > STAMP_KEPT_MS);
-    const over = all
-      .filter(({ stamp }) => now - stamp.at <= STAMP_KEPT_MS)
-      .sort((a, b) => a.stamp.n - b.stamp.n)
-      .slice(0, Math.max(0, all.length - old.length - MAX_STAMPS));
-    for (const { section, block } of [...old, ...over]) {
-      const blocks = this.state.stamps![section]!;
-      delete blocks[block];
-      if (!Object.keys(blocks).length) delete this.state.stamps![section];
-    }
-  }
-
-  /** Notes a change to the arrangement: its maker, and when, as a stamp under the section "" (no section is ever called that). */
+  /** Notes a change to the arrangement: its maker, and when, in the change log as the section "" (no section is ever called that). */
   private touchLayout(actor: Actor): void {
     const key = this.noteMaker(actor);
     const n = this.nextChange();
     this.noteChange(LAYOUT_KEY, key, n);
-    ((this.state.stamps ??= {})[LAYOUT_CHANGE.section] ??= {})[LAYOUT_CHANGE.key] = { n, by: key, at: Date.now(), how: 'edited' };
+    this.changeLog.recordArrangement(key, n, Date.now());
     if (actor.kind === 'agent') this.untick([LAYOUT_KEY]);
   }
 
@@ -2039,10 +2164,10 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /** A slot's changes since its last commit, oldest first; from its makers, numbered 0, the first time. */
   private changesOf(slot: string): Change[] {
-    let changes = this.changeLog.get(slot);
+    let changes = this.numbered.get(slot);
     if (!changes) {
       changes = (this.storedMakers(slot) ?? []).map((by) => ({ by, n: 0 }));
-      this.changeLog.set(slot, changes);
+      this.numbered.set(slot, changes);
     }
     return changes;
   }
@@ -2055,7 +2180,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /** The changes left to a slot once a commit took the ones before them. */
   private setChanges(slot: string, changes: Change[]): void {
-    this.changeLog.set(slot, changes);
+    this.numbered.set(slot, changes);
     this.storeMakers(
       slot,
       changes.reduce<string[]>((makers, change) => lastMaker(makers, change.by), []),
@@ -2064,7 +2189,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /** Nobody has an uncommitted change in a slot any more. */
   private forgetChanges(slot: string): void {
-    this.changeLog.delete(slot);
+    this.numbered.delete(slot);
     this.storeMakers(slot, undefined);
   }
 
@@ -2121,6 +2246,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     this.writeTimers.delete(id);
     const n = this.nextChange();
     for (const block of this.blocksAtHead(id)) this.noteChange(`${id} ${block.id}`, PERSON_KEY, n);
+    this.changeLog.recordDeletedSection(id, PERSON_KEY, Date.now());
     this.sections.delete(id);
     this.files.delete(id);
     this.onDisk.delete(id);
@@ -2200,9 +2326,15 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     if (this.repoTimer) return;
     this.repoTimer = setTimeout(() => {
       this.repoTimer = undefined;
-      void this.repo.write(STATE_FILE, `${JSON.stringify(this.state, null, 2)}\n`).catch((error) => console.error('Could not save state:', error));
+      void this.saveState().catch((error) => console.error('Could not save state:', error));
       this.emit('repo');
     }, 200);
+  }
+
+  /** Local state, and the change log's sections that changed since it was last saved. */
+  private async saveState(): Promise<void> {
+    await this.repo.write(STATE_FILE, `${JSON.stringify(this.state, null, 2)}\n`);
+    await this.changeLog.save(this.repo);
   }
 
   /** Writes everything still waiting. Call before the process exits. */
@@ -2213,7 +2345,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const waiting = this.repoTimer !== undefined;
     clearTimeout(this.repoTimer);
     this.repoTimer = undefined;
-    await this.repo.write(STATE_FILE, `${JSON.stringify(this.state, null, 2)}\n`);
+    await this.saveState();
     // Open editors still hear about it; in the cloud a room flushes after every call, before the timer would.
     if (waiting) this.emit('repo');
   }
@@ -2260,6 +2392,8 @@ class Arrangement {
     files: ReadonlyMap<string, string>,
     /** Section IDs in use outside this copy, such as ones only in the last commit. */
     private readonly inUse: (id: string) => boolean,
+    /** For an AI: a section with the same title in a folder, which it should write in instead of making another. */
+    private readonly twin?: (folder: string, title: string) => { id: string; made?: string } | undefined,
   ) {
     this.tree = cloneTree(tree);
     this.files = new Map(files);
@@ -2282,6 +2416,15 @@ class Arrangement {
     const folder = this.folder(into);
     const clean = oneLine(title);
     if (!clean) throw new UserError('A section needs a title.');
+    if (this.twin) {
+      const made = this.created.find((section) => folderOf(this.files.get(section.id)!) === folder && comparableTitle(section.title) === comparableTitle(clean));
+      const twin = made ? { id: made.id, made: 'made by this call' } : this.twin(folder, clean);
+      if (twin) {
+        throw new UserError(
+          `A section called "${clean}" is already in ${where(folder)}: ${twin.id}${twin.made ? `, ${twin.made}` : ''}. Write in it with path: "${twin.id}", or give the new one another title.`,
+        );
+      }
+    }
     const id = uniqueName(slugify(clean) || 'untitled', (name) => this.inUse(name) || this.files.has(name));
     this.files.set(id, this.fileFor(folder, id, id));
     this.insert(folder, id, after);
@@ -2485,6 +2628,11 @@ function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
+/** A title as two sections' titles are compared: on one line, and in any case. */
+function comparableTitle(title: string): string {
+  return oneLine(title).normalize('NFKC').toLowerCase();
+}
+
 function idAt(files: ReadonlyMap<string, string>, rel: string): string | undefined {
   for (const [id, file] of files) if (file === rel) return id;
   return undefined;
@@ -2660,6 +2808,12 @@ function blocksText(blocks: readonly (readonly [string, string])[]): string {
 function listed(ids: readonly string[], what: string): string {
   if (!ids.length) return '';
   return `${ids.slice(0, 8).join(' ')}${ids.length > 8 ? ` and ${ids.length - 8} more` : ''} ${what}`;
+}
+
+/** The blocks of a section that differ from the last commit: changed, added, moved or removed. */
+function differentFrom(head: readonly Block[], blocks: readonly Block[]): Set<string> {
+  const diff = diffBlocks(head, blocks);
+  return new Set([...diff.changes.keys(), ...diff.removed.flatMap((removal) => removal.blocks.map((block) => block.id))]);
 }
 
 /** Makers with `key` as the last: whoever changed it most recently. */

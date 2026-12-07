@@ -27,6 +27,16 @@ export interface CallRecord {
   returned: number;
   ms: number;
   ok: boolean;
+  /** Patch ops merged with changes others made since the AI read the block (since 0.7.0). */
+  merged?: number;
+  /** Patch ops refused because others changed the same words since the AI read them (since 0.7.0). */
+  clashed?: number;
+}
+
+/** What a call's patch merged and refused, which the tool tells runTool for the call log. */
+export interface CallCounts {
+  merged?: number;
+  clashed?: number;
 }
 
 export const CALLS_DIR = `${LAYOUT.local}/calls`;
@@ -36,7 +46,7 @@ export const SESSION_GAP_MS = 30 * 60_000;
 
 const DAY_MS = 24 * 60 * 60_000;
 
-export function describeCall(agent: AgentRef, tool: string, args: unknown, reply: string, ok: boolean, started: number, now = Date.now()): CallRecord {
+export function describeCall(agent: AgentRef, tool: string, args: unknown, reply: string, ok: boolean, started: number, counts: CallCounts = {}, now = Date.now()): CallRecord {
   const target = targetOf(args);
   const actor = agentActor(agent);
   return {
@@ -51,6 +61,8 @@ export function describeCall(agent: AgentRef, tool: string, args: unknown, reply
     ms: now - started,
     // Tools report a failure such as a stale patch as a reply starting with ✗, not as an error.
     ok: ok && !reply.startsWith('✗'),
+    ...(counts.merged ? { merged: counts.merged } : {}),
+    ...(counts.clashed ? { clashed: counts.clashed } : {}),
   };
 }
 
@@ -162,6 +174,8 @@ export function renderCalls(calls: readonly CallRecord[], { days, time = localTi
       `  ${byTool(session.calls)}`,
     );
     if (failed) lines.push(`  ${count(failed, 'call')} failed`);
+    const clashes = clashesOf(session.calls);
+    if (clashes) lines.push(`  ${clashes}`);
   }
 
   const largest = [...calls].sort((a, b) => b.returned - a.returned).slice(0, 5);
@@ -170,11 +184,23 @@ export function renderCalls(calls: readonly CallRecord[], { days, time = localTi
     lines.push(`  ${tokens(call.returned).padStart(5)}  ${call.tool}${call.target ? ` ${call.target}` : ''} · ${time(call.at)}`);
   }
 
+  const clashes = clashesOf(calls);
   lines.push(
     '',
-    `Total: ${count(calls.length, 'call')} in ${count(sessions.length, 'session')}, ${tokens(sum(calls, 'returned'))} tokens returned, ${tokens(sum(calls, 'sent'))} tokens sent.`,
+    `Total: ${count(calls.length, 'call')} in ${count(sessions.length, 'session')}, ${tokens(sum(calls, 'returned'))} tokens returned, ${tokens(sum(calls, 'sent'))} tokens sent.${clashes ? ` ${clashes.charAt(0).toUpperCase()}${clashes.slice(1)}.` : ''}`,
   );
   return lines.join('\n');
+}
+
+/**
+ * How often edits met others' changes, measured since 0.7.0: patch ops merged with a change made
+ * since the AI read the block, and refused because both changed the same words. '' when none did.
+ */
+function clashesOf(calls: readonly CallRecord[]): string {
+  const merged = calls.reduce((total, call) => total + (call.merged ?? 0), 0);
+  const clashed = calls.reduce((total, call) => total + (call.clashed ?? 0), 0);
+  const parts = [merged ? `${count(merged, 'edit')} merged with others' changes` : '', clashed ? `${count(clashed, 'edit')} refused for a clash` : ''];
+  return parts.filter(Boolean).join(', ');
 }
 
 export function sinceDays(days: number, now = Date.now()): number {

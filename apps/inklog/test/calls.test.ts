@@ -94,4 +94,14 @@ describe('the call log', () => {
     expect(text).toContain('Total: 4 calls in 1 session, 4.7k tokens returned, 40 tokens sent.');
     expect(renderCalls([], { days: 1 })).toBe('No AI agent called Quillipi in the last day.');
   });
+
+  it('counts the edits merged with others’ changes and refused for a clash, per session and in total', () => {
+    const t = Date.UTC(2026, 11, 7, 10);
+    const text = renderCalls(
+      [call(t, 'patch', 100, AGENT, { merged: 2 }), call(t + 1000, 'patch', 100, AGENT, { clashed: 1, ok: false }), call(t + 2000, 'patch', 100, 'ChatGPT', { merged: 1 })],
+      { days: 1, time: (at) => `T+${(at - t) / 1000}s`, clock: (at) => `+${(at - t) / 1000}s` },
+    );
+    expect(text).toContain(`T+0s to +1s · ${AGENT} · 2 calls · 200 tokens returned\n  patch ×2 200\n  1 call failed\n  2 edits merged with others' changes, 1 edit refused for a clash`);
+    expect(text).toContain('Total: 3 calls in 2 sessions, 300 tokens returned, 30 tokens sent. 3 edits merged with others\' changes, 1 edit refused for a clash.');
+  });
 });
