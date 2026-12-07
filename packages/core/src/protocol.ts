@@ -134,6 +134,8 @@ export interface RepoInfo {
   activity: Activity[];
   /** Agents that used the tools in the last 15 minutes. */
   agents: string[];
+  /** Versions kept for the person, newest last (since 0.7.1). */
+  conflicts?: Conflict[];
   remote?: RemoteStatus;
   /** How the notebook's backup to GitHub stands, where it has one (the cloud). */
   backup?: BackupState;
@@ -185,6 +187,57 @@ export interface SaveMessage {
   /** The version the editor's blocks are based on. */
   base: string;
   blocks: Block[];
+  /**
+   * Blocks whose edit started from an older version than `base` has (since 0.7.1): that version,
+   * as the editor last had it from Quillipi. The editor kept the person's words in them over a
+   * change from elsewhere it couldn't merge (after-save.ts), so Quillipi merges them against this
+   * version, and keeps the other change for the person instead of losing it.
+   */
+  from?: Block[];
+}
+
+/**
+ * The person is typing in these blocks now (since 0.7.1). The editor says so at most every
+ * TYPING_SIGNAL_MS while they type, and AIs leave those blocks alone until a few seconds after.
+ */
+export interface TypingMessage {
+  type: 'typing';
+  section: string;
+  blocks: string[];
+}
+
+/** How often, at most, the editor says which blocks the person is typing in. */
+export const TYPING_SIGNAL_MS = 2000;
+
+/**
+ * A version kept for the person (since 0.7.1). When their edit and someone else's met in one block
+ * and couldn't both stay, the person's words stay in the page, since they are looking at them, and
+ * the other version is kept here until they use it, merge it or dismiss it, or for 30 days.
+ */
+export interface Conflict {
+  id: string;
+  section: string;
+  /** The block it is about. */
+  block: string;
+  /** Where its mark goes when the block isn't in the page: after this block, or at the top for null. */
+  after?: string | null;
+  /**
+   * What happened. `replaced`: the person's edit replaced the other's change to the same words.
+   * `kept`: the person was editing a block the other deleted, so it stayed. `deleted`: the person
+   * deleted a block the other had changed.
+   */
+  how: 'replaced' | 'kept' | 'deleted';
+  /** Whose version is kept: an AI by name, or the person, from another window. */
+  by: Maker;
+  at: number;
+}
+
+/** A kept version in full, for its card. */
+export interface ConflictDetails extends Conflict {
+  /** The other version, kept; none when they deleted the block. */
+  theirs?: Block;
+  /** The version both edits started from, for Merge. */
+  base: Block;
 }
 
 /** The engine's answer to a save. after-save.ts says what the editor does with it. */
@@ -263,6 +316,8 @@ export interface NotebookSummary {
   uncommitted: number;
   agentUncommitted: number;
   held: number;
+  /** Versions kept for the person, when their edit and another's met in one block (since 0.7.1). */
+  kept?: number;
   /** The four sections edited most recently, newest first. */
   recent: RecentEdit[];
   /** Recent commits made by agents, newest first, for "since your last visit". */

@@ -468,6 +468,41 @@
   font-size: 11px;
 }
 
+/* A version kept for you: a clip left of the bar, under its ✦, the slip clipped to the page. Orange for an AI's. */
+.margin .kept-clip {
+  position: absolute;
+  z-index: 1;
+  right: 17px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.margin .kept-clip.by-agent {
+  color: var(--agent-mark);
+}
+
+.margin .kept-clip:hover,
+.margin .kept-clip[aria-expanded='true'] {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.margin .kept-clip:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+
+.kept-legend {
+  font: 12px var(--sans);
+}
+
 .change-card {
   position: absolute;
   left: 34px;

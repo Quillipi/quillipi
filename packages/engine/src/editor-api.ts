@@ -164,6 +164,18 @@ export class EditorApi<Connection = unknown> {
         engine.rejectHeld(Number(index));
         return { ok: true };
       }
+      case 'GET conflict': {
+        // A version kept for the person, in full, for its card (since 0.7.1).
+        const conflict = engine.conflict(query('id'));
+        if (!conflict) throw new UserError('That version is no longer kept.');
+        return conflict;
+      }
+      case 'POST conflict': {
+        // The person used it, merged it or dismissed it: it is no longer kept.
+        const { id } = await readJson<{ id?: unknown }>(call);
+        engine.dismissConflict(String(id ?? ''));
+        return { ok: true };
+      }
       case 'POST assets': {
         const extension = IMAGE_EXTENSIONS[call.contentType ?? ''];
         if (!extension) throw new UserError('Only PNG, JPEG, GIF, WebP and SVG images can be added.');
@@ -193,23 +205,28 @@ export class EditorApi<Connection = unknown> {
 
   /**
    * Answers a message from an editor's live connection, `from`. Returns the reply for that editor,
-   * or nothing for a message that isn't a save.
+   * or nothing for a message that isn't a save, such as the typing signal (since 0.7.1).
    */
   receive(text: string, from: Connection): ServerMessage | undefined {
-    let message: { type?: unknown; request?: unknown; section?: unknown; base?: unknown; blocks?: unknown } | null;
+    let message: { type?: unknown; request?: unknown; section?: unknown; base?: unknown; blocks?: unknown; from?: unknown } | null;
     try {
       message = JSON.parse(text);
     } catch {
+      return undefined;
+    }
+    if (message?.type === 'typing') {
+      if (Array.isArray(message.blocks)) this.engine.typingIn(String(message.section), message.blocks.filter((block): block is string => typeof block === 'string'));
       return undefined;
     }
     if (message?.type !== 'save') return undefined;
     const request = Number(message.request);
     try {
       if (!isBlockList(message.blocks)) throw new UserError('That save was not a list of blocks.');
+      if (message.from !== undefined && !isBlockList(message.from)) throw new UserError('That save’s starting versions were not a list of blocks.');
       const section = String(message.section);
       this.saving = from;
       // A base that isn't a version string can't be placed; the engine answers it as stale.
-      const reply = this.engine.save(section, typeof message.base === 'string' ? message.base : '', message.blocks);
+      const reply = this.engine.save(section, typeof message.base === 'string' ? message.base : '', message.blocks, message.from ?? []);
       return { type: 'saved', request, section, ...reply };
     } catch (error) {
       return { type: 'error', request, error: errorMessage(error) };

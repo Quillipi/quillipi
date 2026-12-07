@@ -1,7 +1,7 @@
 /** Images and drawings in the page. They float left or right so text wraps around them. */
 import { DEFAULT_ASPECT, renderCanvasSvg } from '@inklog/core';
 import { NodeViewWrapper, type NodeViewProps } from '@tiptap/react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fileUrl } from '../api';
 import { CanvasEditor, SCREEN_PALETTE } from './CanvasEditor';
 
@@ -19,6 +19,17 @@ export function FigureView({ node, editor, selected, updateAttributes, deleteNod
   const [editing, setEditing] = useState(false);
   const figure = useRef<HTMLElement>(null);
   const editable = editor.isEditable;
+  const id: string = node.attrs.id;
+
+  // While the drawing editor is open, the drawing is being worked on, so AIs leave it alone. Said
+  // every second; the section's sync passes it on to Quillipi every two (SectionView).
+  useEffect(() => {
+    if (!editing) return;
+    const busy = () => window.dispatchEvent(new CustomEvent('inklog:typing', { detail: { id } }));
+    busy();
+    const timer = setInterval(busy, 1000);
+    return () => clearInterval(timer);
+  }, [editing, id]);
 
   const startResize = (event: React.PointerEvent) => {
     event.preventDefault();

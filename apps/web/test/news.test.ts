@@ -111,6 +111,24 @@ describe("a notebook's bell", () => {
     ]);
     expect(news.actions).toEqual([{ label: 'Review changes', to: { page: 'section', id: 'gym', section: 'plan' } }]);
   });
+
+  it('rings for a version kept for you, naming whose it is and where, and leads to it', () => {
+    const kept = (section: string, by: { kind: 'agent' | 'person'; name: string }) => ({ id: `k${section}`, section, block: 'b1', after: null, how: 'replaced' as const, by, at: NOW - HOUR });
+    const one = notebookNews(info({ conflicts: [kept('pricing', { kind: 'agent', name: 'ChatGPT' })] }), 'gym', NOW);
+    expect(one.items).toEqual([{ key: 'kept', agent: true, ring: true, text: 'ChatGPT’s version is kept for you in Pricing' }]);
+    expect(one.actions).toEqual([{ label: 'Review changes', to: { page: 'section', id: 'gym', section: 'pricing' } }]);
+    expect(notebookNews(info({ conflicts: [kept('plan', { kind: 'person', name: 'Karan' })] }), 'gym', NOW).items).toEqual([{ key: 'kept', agent: false, ring: true, text: 'Your other version is kept for you in Plan' }]);
+    const two = notebookNews(info({ conflicts: [kept('plan', { kind: 'person', name: 'Karan' }), kept('pricing', { kind: 'agent', name: 'Codex' })] }), 'gym', NOW);
+    expect(two.items.map((item) => item.text)).toEqual(['2 versions kept for you in Plan and Pricing']);
+  });
+});
+
+describe("Home's bell and kept versions", () => {
+  it('rings for versions kept for you in any notebook', () => {
+    const news = homeNews([card('gym', { kept: 2 }), card('kimet', { kept: 1 }), card('old', { kept: 3 }, { archived: true })], NOW - HOUR, NOW);
+    expect(news.items).toEqual([{ key: 'kept', agent: false, ring: true, text: '3 versions kept for you in Gym and Kimet' }]);
+    expect(news.actions).toEqual([{ label: 'Open Gym', to: { page: 'notebook', id: 'gym', folder: '' } }]);
+  });
 });
 
 describe("Home's backup meter", () => {

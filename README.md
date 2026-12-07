@@ -142,7 +142,11 @@ credentials or an environment variable, never in a notebook or a chat.
   reads.
 - **Agent safety:** if an agent's commit would delete a long paragraph or cut one by more than
   40%, it waits for you at the top of the History panel, where you can approve or undo it.
-  Agents also leave alone any paragraph you typed in during the last few seconds. Each AI commits
+  Agents leave alone any paragraph you are typing in, and for a few seconds after. If an AI's edit
+  of your paragraph still gets in (you were offline, or it came a moment before you started),
+  your save merges it word by word; where you both changed the same words, yours stay and the
+  AI's version is kept for you, under a paperclip in the margin, to use, merge in or dismiss, and
+  the AI is told. Two of your windows meet the same way. Each AI commits
   only the changes it made last, as they were when it asked: another AI's unfinished work, and
   anything changed while a commit waits its turn, stays uncommitted under its maker's name, and a
   paragraph you changed too waits for you. A commit credits every AI whose changes it holds, in

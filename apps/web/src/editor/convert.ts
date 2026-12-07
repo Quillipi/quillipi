@@ -5,6 +5,7 @@
 import { type Block, type Mark, type Run, newId, parseInline, sameBlocks, serializeInline } from '@inklog/core';
 import type { Editor, JSONContent } from '@tiptap/core';
 import type { Node as PMNode } from '@tiptap/pm/model';
+import type { Transaction } from '@tiptap/pm/state';
 
 const MARKS: readonly Mark[] = ['bold', 'italic', 'strike', 'highlight', 'code'];
 /** Transactions carrying this meta come from elsewhere, so they are not saved back. */
@@ -120,32 +121,49 @@ function inlineMarkdown(node: PMNode): string {
 }
 
 /**
- * Makes the editor show `target`, replacing only the blocks that differ, so the cursor and
- * scroll position stay put. `fromElsewhere` changes stay out of the person's undo history.
+ * Makes the editor show `target`, replacing only the part that differs, down to the words inside a
+ * block (since 0.7.1), so the cursor stays put even when another's words merge into the paragraph
+ * the person is typing in. `fromElsewhere` changes stay out of the person's undo history.
  */
 export function showBlocks(editor: Editor, target: readonly Block[], { fromElsewhere }: { fromElsewhere: boolean }): void {
-  const current = docToBlocks(editor.state.doc);
-  if (sameBlocks(current, target)) return;
-  const same = (a: Block | undefined, b: Block | undefined) => !!a && !!b && sameBlocks([a], [b]);
-
-  let start = 0;
-  while (same(current[start], target[start])) start++;
-  let endCurrent = current.length;
-  let endTarget = target.length;
-  while (endCurrent > start && endTarget > start && same(current[endCurrent - 1], target[endTarget - 1])) {
-    endCurrent--;
-    endTarget--;
+  const doc = editor.state.doc;
+  if (sameBlocks(docToBlocks(doc), target)) return;
+  const next = editor.schema.nodeFromJSON(blocksToDoc(target));
+  const start = doc.content.findDiffStart(next.content);
+  if (start === null) return;
+  let { a: endDoc, b: endNext } = doc.content.findDiffEnd(next.content)!;
+  // Where the same text repeats, the common end can reach back past the common start.
+  const overlap = start - Math.min(endDoc, endNext);
+  if (overlap > 0) {
+    endDoc += overlap;
+    endNext += overlap;
   }
-
-  const positions: number[] = [];
-  editor.state.doc.forEach((_node, offset) => positions.push(offset));
-  const size = editor.state.doc.content.size;
-  const from = positions[start] ?? size;
-  const to = positions[endCurrent] ?? size;
-  const replacement = target.slice(start, endTarget).map((block) => editor.schema.nodeFromJSON(blockToNode(block)));
-  if (!target.length) replacement.push(editor.schema.nodeFromJSON(blockToNode({ id: newId(), type: 'p', text: '' })));
-
-  const transaction = editor.state.tr.replaceWith(from, to, replacement);
+  const transaction = editor.state.tr.replace(start, endDoc, next.slice(start, endNext));
   if (fromElsewhere) transaction.setMeta('addToHistory', false).setMeta(FROM_ELSEWHERE, true);
   editor.view.dispatch(transaction);
+}
+
+/**
+ * The blocks a transaction changed, by ID, as they were before it and are after it: the blocks the
+ * person is typing in, which Quillipi is told about so AIs leave them alone (since 0.7.1).
+ */
+export function touchedBlocks(transaction: Transaction): string[] {
+  const ids = new Set<string>();
+  const collect = (doc: PMNode, a: number, b: number) => {
+    const size = doc.content.size;
+    doc.nodesBetween(Math.max(0, Math.min(a, b, size)), Math.min(size, Math.max(a, b)), (node) => {
+      if (typeof node.attrs.id === 'string' && node.attrs.id) ids.add(node.attrs.id);
+      return false; // blocks are the top-level nodes
+    });
+  };
+  const { mapping } = transaction;
+  mapping.maps.forEach((map, index) => {
+    const after = mapping.slice(index + 1);
+    const before = mapping.slice(0, index).invert();
+    map.forEach((oldStart, oldEnd, newStart, newEnd) => {
+      collect(transaction.doc, after.map(newStart, -1), after.map(newEnd, 1));
+      collect(transaction.before, before.map(oldStart, -1), before.map(oldEnd, 1));
+    });
+  });
+  return [...ids];
 }

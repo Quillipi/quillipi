@@ -92,7 +92,7 @@ describe('engine', () => {
     const [title] = engine.section('overview')!.blocks;
     save(engine, [title, p('aaaaaaaa', 'Typing here')]);
     const reply = engine.agentPatch('overview', [{ op: 'replace', id: 'aaaaaaaa', base: blockHash(p('aaaaaaaa', 'Typing here')), text: 'x' }], AGENT);
-    expect(reply).toContain('is typing in ^aaaaaaaa');
+    expect(reply).toBe('✗ ^aaaaaaaa: Karan is typing in it now, so nothing changed. Try again in a few seconds, or edit other blocks.');
     expect(engine.section('overview')!.blocks[1].text).toBe('Typing here');
     await engine.flush();
   });

@@ -1,15 +1,18 @@
 /**
  * The change margin beside the page: a bar for each added, edited or moved block, and a
  * marker where blocks were removed. Clicking one opens a card that shows the change and can
- * revert it or leave it out of the next commit. It measures block positions and never
- * touches the document itself.
+ * revert it or leave it out of the next commit. A clip marks a version kept for the person
+ * (since 0.7.1), where their edit and another's couldn't both stay: its card shows the
+ * difference and can use it, merge it or dismiss it. The margin measures block positions; the
+ * document changes only through those buttons, as the person's own edits.
  */
-import { type Block, type PendingChange, diffBlocks, diffCanvas, plainText, removalKey, wordDiff } from '@inklog/core';
+import { type Block, type Conflict, type ConflictDetails, type PendingChange, diffBlocks, diffCanvas, mergeBlockKeeping, plainText, removalKey, wordDiff } from '@inklog/core';
 import type { Editor } from '@tiptap/core';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { clipLabel, keptWords, withBlock } from '../kept';
 import { aiNames, lastAi, listed, madeBy } from '../makers';
-import { docToBlocks } from './convert';
+import { docToBlocks, showBlocks } from './convert';
 
 type Kind = 'added' | 'modified' | 'moved' | 'removed';
 
@@ -47,21 +50,36 @@ interface MarginProps {
   base: Block[];
   section: string;
   pending: PendingChange[];
+  /** Versions kept for the person, in every section; the margin shows this section's. */
+  conflicts?: Conflict[];
   /** For a past commit: changes are shown, with no actions. */
   readOnly?: boolean;
   onRevert?: (keys: string[]) => void;
 }
 
-export function Margin({ editor, base, section, pending, readOnly = false, onRevert }: MarginProps) {
+/** A kept version's clip, where its block is, or where it was. */
+interface Clip {
+  conflict: Conflict;
+  top: number;
+}
+
+export function Margin({ editor, base, section, pending, conflicts = [], readOnly = false, onRevert }: MarginProps) {
   const [marks, setMarks] = useState<MarginMark[]>([]);
+  const [clips, setClips] = useState<Clip[]>([]);
   const [openKey, setOpenKey] = useState<string>();
   const column = useRef<HTMLDivElement>(null);
+  const kept = readOnly ? [] : conflicts.filter((conflict) => conflict.section === section);
+  const keptKey = kept.map((conflict) => `${conflict.id} ${conflict.block} ${conflict.after}`).join(',');
 
   useEffect(() => {
     let frame = 0;
     const measure = () => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => column.current && setMarks(measureMarks(editor, base, column.current)));
+      frame = requestAnimationFrame(() => {
+        if (!column.current) return;
+        setMarks(measureMarks(editor, base, column.current));
+        setClips(measureClips(editor, kept, column.current));
+      });
     };
     measure();
     editor.on('update', measure);
@@ -72,14 +90,29 @@ export function Margin({ editor, base, section, pending, readOnly = false, onRev
       editor.off('update', measure);
       resizes.disconnect();
     };
-  }, [editor, base]);
+    // `kept` is a new list each time; keptKey says when it really changed.
+  }, [editor, base, keptKey]);
 
   const changes = new Map(pending.filter((change) => change.section === section).map((change) => [change.key, change]));
   const keysOf = (mark: MarginMark) => (mark.kind === 'removed' ? mark.blocks.map((block) => removalKey(block.id)) : [mark.key]);
   const open = marks.find((mark) => mark.key === openKey);
+  const openClip = clips.find((clip) => `kept:${clip.conflict.id}` === openKey);
 
   return (
     <div className="margin" ref={column}>
+      {clips.map(({ conflict, top }) => (
+        <button
+          key={conflict.id}
+          type="button"
+          className={`kept-clip${conflict.by.kind === 'agent' ? ' by-agent' : ''}`}
+          style={{ top }}
+          aria-label={clipLabel(conflict)}
+          aria-expanded={openKey === `kept:${conflict.id}`}
+          onClick={() => setOpenKey(openKey === `kept:${conflict.id}` ? undefined : `kept:${conflict.id}`)}
+        >
+          <ClipIcon />
+        </button>
+      ))}
       {marks.map((mark) => {
         const change = changes.get(keysOf(mark)[0]);
         const ais = change ? aiNames(change.makers) : [];
@@ -96,6 +129,7 @@ export function Margin({ editor, base, section, pending, readOnly = false, onRev
           />
         );
       })}
+      {openClip && <KeptCard key={openClip.conflict.id} clip={openClip} editor={editor} onClose={() => setOpenKey(undefined)} />}
       {open && (
         <ChangeCard
           mark={open}
@@ -111,6 +145,166 @@ export function Margin({ editor, base, section, pending, readOnly = false, onRev
           onClose={() => setOpenKey(undefined)}
         />
       )}
+    </div>
+  );
+}
+
+/** A clip sits this far below its block's top, under the ✦ that marks an AI's change bar; clips stay this far apart. */
+const CLIP_DROP = 14;
+const CLIP_GAP = 20;
+
+/** Where each kept version's clip goes: by its block, else where its block was, after the block it followed, else at the top. */
+function measureClips(editor: Editor, conflicts: readonly Conflict[], column: HTMLElement): Clip[] {
+  const origin = column.getBoundingClientRect().top;
+  const offsets = new Map<string, number>();
+  editor.state.doc.forEach((node, offset) => offsets.set(node.attrs.id, offset));
+  const box = (id: string | null | undefined) => {
+    const offset = id ? offsets.get(id) : undefined;
+    const dom = offset === undefined ? null : editor.view.nodeDOM(offset);
+    if (!(dom instanceof HTMLElement)) return undefined;
+    return (dom.matches('[data-block-id]') ? dom : (dom.querySelector('[data-block-id]') ?? dom)).getBoundingClientRect();
+  };
+  const placed = conflicts
+    .map((conflict) => {
+      const own = box(conflict.block);
+      const before = own ? undefined : box(conflict.after);
+      return { conflict, top: own ? own.top - origin + CLIP_DROP : before ? before.bottom - origin : CLIP_DROP };
+    })
+    .sort((a, b) => a.top - b.top);
+  // Clips close together go one under the other, so each can be pressed.
+  for (let index = 1; index < placed.length; index++) placed[index]!.top = Math.max(placed[index]!.top, placed[index - 1]!.top + CLIP_GAP);
+  return placed;
+}
+
+/** A paperclip: the other version is kept on a slip clipped to the page. */
+function ClipIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 11.5 12.4 20.1a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3" />
+    </svg>
+  );
+}
+
+/**
+ * A kept version's card: the difference between the page and the kept version, then what can be
+ * done with it. Use, Merge, Put it back and Delete it change the page as the person's own edits, so
+ * Ctrl+Z undoes them; then the version is no longer kept.
+ */
+function KeptCard({ clip, editor, onClose }: { clip: Clip; editor: Editor; onClose(): void }) {
+  const { conflict } = clip;
+  const [details, setDetails] = useState<ConflictDetails>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    let current = true;
+    api.conflict(conflict.id).then(
+      (loaded) => current && setDetails(loaded),
+      (failure: Error) => current && setError(failure.message),
+    );
+    return () => {
+      current = false;
+    };
+  }, [conflict.id]);
+
+  const now = docToBlocks(editor.state.doc).find((block) => block.id === conflict.block);
+  const theirs = details?.theirs;
+  const words = details && keptWords(conflict, (theirs ?? now ?? details.base).type, Date.now());
+  /** Changes the page as the person's own edit, from the page as it is at the press, then lets the version go. */
+  const done = (change?: (page: Block[], block: Block | undefined) => Block[]) => async () => {
+    if (change) {
+      const page = docToBlocks(editor.state.doc);
+      showBlocks(editor, change(page, page.find((block) => block.id === conflict.block)), { fromElsewhere: false });
+    }
+    onClose();
+    try {
+      await api.dismissConflict(conflict.id);
+    } catch {
+      // Already gone, such as dismissed in another window.
+    }
+  };
+
+  return (
+    <div className="change-card kept-card" role="dialog" aria-label={words?.title ?? 'Kept version'} style={{ top: Math.max(0, clip.top - 8) }}>
+      <header>
+        <strong className={conflict.by.kind === 'agent' ? 'by-agent-label' : undefined}>
+          {conflict.by.kind === 'agent' ? '✦ ' : ''}
+          {words?.title ?? 'Kept for you'}
+        </strong>
+        <button type="button" className="icon" aria-label="Close" onClick={onClose}>
+          ×
+        </button>
+      </header>
+      {error && <p className="muted">{error}</p>}
+      {!details && !error && <p className="muted">Opening…</p>}
+      {details && words && (
+        <>
+          <p className="muted">{words.line}</p>
+          {conflict.how === 'replaced' && theirs && now && <KeptDifference page={now} theirs={theirs} legend={words.legend} />}
+          {conflict.how === 'deleted' && theirs && <KeptVersion block={theirs} base={details.base} />}
+          <footer>
+            {words.use && theirs && (
+              <button type="button" className="primary" onClick={done((page) => withBlock(page, conflict.block, theirs, conflict.after))}>
+                {words.use}
+              </button>
+            )}
+            {words.merge && theirs && now && (
+              <button type="button" onClick={done((page, block) => withBlock(page, conflict.block, block ? mergeBlockKeeping(details.base, theirs, block) : theirs, conflict.after))}>
+                Merge
+              </button>
+            )}
+            {words.restore && theirs && (
+              <button type="button" className="primary" onClick={done((page) => withBlock(page, conflict.block, theirs, conflict.after))}>
+                {words.restore}
+              </button>
+            )}
+            {words.remove && now && (
+              <button type="button" onClick={done((page) => withBlock(page, conflict.block, null, conflict.after))}>
+                {words.remove}
+              </button>
+            )}
+            <button type="button" onClick={done()}>
+              Dismiss
+            </button>
+          </footer>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** The kept version against the page: red what only the page has, green what only the kept version has. */
+function KeptDifference({ page, theirs, legend }: { page: Block; theirs: Block; legend?: string }) {
+  if (page.type === 'canvas' || theirs.type === 'canvas') {
+    const lines = diffCanvas(page.attrs?.elements ?? [], theirs.attrs?.elements ?? []);
+    return <ul className="change-list">{(lines.length ? lines : ['Placed or sized differently']).map((line) => <li key={line}>{line}</li>)}</ul>;
+  }
+  return (
+    <div className="change-text">
+      {page.type !== theirs.type && (
+        <p className="muted">
+          Kept as {TYPE_NAMES[theirs.type]}; {TYPE_NAMES[page.type]} in the page.
+        </p>
+      )}
+      <p>
+        {wordDiff(plainText(page), plainText(theirs)).map((part, index) =>
+          part.kind === 'same' ? <span key={index}>{part.text}</span> : part.kind === 'added' ? <ins key={index}>{part.text}</ins> : <del key={index}>{part.text}</del>,
+        )}
+      </p>
+      {legend && <p className="muted kept-legend">{legend}</p>}
+    </div>
+  );
+}
+
+/** A deleted block's kept version: its words, or for a drawing what the other changed in it. */
+function KeptVersion({ block, base }: { block: Block; base: Block }) {
+  if (block.type === 'canvas') {
+    const lines = diffCanvas(base.attrs?.elements ?? [], block.attrs?.elements ?? []);
+    return <ul className="change-list">{(lines.length ? lines : ['A drawing']).map((line) => <li key={line}>{line}</li>)}</ul>;
+  }
+  return (
+    <div className="change-text">
+      <p>
+        <ins>{plainText(block) || TYPE_NAMES[block.type]}</ins>
+      </p>
     </div>
   );
 }

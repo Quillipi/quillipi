@@ -16,6 +16,8 @@ import {
   type CommitDetails,
   type CommitSection,
   type CommitSummary,
+  type Conflict,
+  type ConflictDetails,
   type Credit,
   type Doers,
   type HeldChange,
@@ -54,6 +56,8 @@ import {
   isReservedName,
   joinPath,
   mergeBlocks,
+  mergeEdits,
+  type EditClash,
   metaFile,
   newId,
   outline,
@@ -99,8 +103,10 @@ import { type FileChanges, LAYOUT, type NotebookStore } from './store.js';
 const KEPT_VERSIONS = 50;
 /** Delay after the last change before a section is written to disk. */
 const WRITE_DELAY_MS = 300;
-/** How long after a person types in a block agents must leave it alone. */
+/** How long after a person types in a block, or saves it, agents must leave it alone. */
 const TYPING_GUARD_MS = 4000;
+/** The most blocks one typing signal can name: a person types in one or two at a time. */
+const MAX_TYPING_BLOCKS = 100;
 /**
  * The longest path Quillipi makes for a section file. With a notebook folder such as
  * `C:\Users\<you>\Documents\<notebook>\` in front, it stays inside Windows' 260-character limit.
@@ -144,6 +150,13 @@ const REPEAT_MS = 5 * 60_000;
 const MAX_REPLIES = 20;
 /** The most notes a chat keeps of commits by others that took its changes, until it is told. */
 const MAX_WENT = 10;
+/** The most notes a chat keeps of what the person did to its work, until it is told (since 0.7.1). */
+const MAX_HEARD = 20;
+/** The commits a chat made that it is told of when the person undoes one: its latest. */
+const MAX_COMMITS_KEPT = 20;
+/** Versions kept for the person: the most at once, the oldest going first, and how long each stays (since 0.7.1). */
+const MAX_CONFLICTS = 100;
+const CONFLICT_KEPT_MS = 30 * DAY_MS;
 
 /**
  * Who made a change, as local state keeps it (a maker key): the person, or an AI by its connection,
@@ -211,6 +224,35 @@ interface LocalState {
   changeCount?: number;
   /** Replies to writing calls of the last 5 minutes, so the same call sent again is answered once (since 0.7.0). */
   replies?: Reply[];
+  /** Versions kept for the person, oldest first (since 0.7.1). */
+  conflicts?: ConflictRecord[];
+}
+
+/**
+ * A version kept for the person (since 0.7.1): their edit and someone else's met in one block and
+ * couldn't both stay, so theirs stayed in the page and the other is kept here. Conflict, in core's
+ * protocol, says what each field means; here the maker is a key, and the versions have no IDs.
+ */
+interface ConflictRecord {
+  id: string;
+  section: string;
+  block: string;
+  after?: string | null;
+  how: Conflict['how'];
+  /** Whose version is kept, by maker key. */
+  by: string;
+  at: number;
+  theirs?: Omit<Block, 'id'>;
+  base: Omit<Block, 'id'>;
+}
+
+/** What the person did to an AI chat's work, which the chat is told once, in its next reply (since 0.7.1). */
+interface Heard {
+  what: Conflict['how'] | 'undone' | 'rejected' | 'reverted';
+  section?: string;
+  blocks?: string[];
+  /** For `reverted`: the commit the person is undoing. */
+  commit?: string;
 }
 
 /** A writing call's reply, kept for a call that comes again: which chat made it, a fingerprint of the call, and when. */
@@ -235,6 +277,10 @@ interface VisitRecord {
   committed?: { oid: string; message: string; at: number };
   /** Commits by others that took its changes, until it is told (since 0.6.2). */
   went?: Went[];
+  /** What the person did to its work, until it is told (since 0.7.1). */
+  heard?: Heard[];
+  /** Its latest commits, so it is told when the person undoes one (since 0.7.1). */
+  commits?: string[];
 }
 
 /** A commit by someone else that took a chat's changes: which, whose (a maker key), and the blocks, as [section, block]. */
@@ -340,6 +386,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   private taken = new Set<string>();
   /** Content Quillipi last wrote to each file, to tell its own writes from outside edits. */
   private written = new Map<string, string>();
+  /** When the person last typed in each block, or saved it, by block ID: AIs leave it alone for a while after. */
   private typing = new Map<string, number>();
   private writeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private repoTimer?: ReturnType<typeof setTimeout>;
@@ -402,6 +449,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     if (this.agents !== undefined) this.written.set(LAYOUT.agents, this.agents);
     await this.loadChangeLog();
     await this.tidyAssets();
+    if (this.state.conflicts && this.keptNow().length < this.state.conflicts.length) this.keepConflicts(this.keptNow());
   }
 
   /** Reads the change log, taking in the last change to each block that local state kept before 0.7.0. */
@@ -577,6 +625,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       held: this.state.held,
       activity: this.activity.slice(-50),
       agents: [...this.agentsSeen.values()].filter(({ at }) => at > cutoff).map(({ name }) => name),
+      conflicts: this.conflicts(),
     };
   }
 
@@ -839,23 +888,113 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /**
    * A save from the editor, based on `baseVersion` of the section. Anything that changed since
-   * (an agent's edit, an outside edit) is merged in block by block; the person's version wins
-   * when both changed the same block. Returns the merged blocks when they differ from the save.
+   * (an AI's edit, another window's, an outside edit) is merged in: block by block, and word by
+   * word in a block both changed (since 0.7.1). Where both changed the same words, or one deleted
+   * a block the other changed, the person's version stays, since they are looking at it, and the
+   * other is kept for them as a conflict, its maker told. `from` gives, for blocks the editor
+   * pinned (core/after-save.ts), the older version the person's edit started from. Returns the
+   * merged blocks when they differ from the save.
    *
    * A base this engine doesn't know (from before it started, or older than the kept versions)
    * can't be merged safely, so nothing changes and the reply is stale, with the current text; the
-   * editor then merges its words into that text and saves again (core/after-save.ts).
+   * editor then merges its words into that text and saves again.
    */
-  save(id: string, baseVersion: string, incoming: Block[]): SaveReply {
+  save(id: string, baseVersion: string, incoming: Block[], from: readonly Block[] = []): SaveReply {
     const section = this.sections.get(id);
     if (!section) throw new UserError(`No section "${id}".`);
     const base = section.versions.get(baseVersion);
     if (!base) return { version: section.version, blocks: section.blocks, stale: true };
     const saved = restoreIds(incoming, section.blocks, this.taken);
-    const { blocks } = mergeBlocks(base, section.blocks, saved);
+    const before = section.blocks;
+    const { blocks, clashes } = mergeEdits(base, before, saved, new Map(from.map((block) => [block.id, block])));
+    // Who made the other versions is read before this save is logged on top of them.
     const now = Date.now();
-    for (const blockId of this.update(id, blocks, { kind: 'person' })) this.typing.set(blockId, now);
+    const kept = clashes.map((clash) => this.conflictOf(id, clash, before, blocks, now));
+    for (const blockId of this.update(id, blocks, PERSON, { told: new Set(clashes.map((clash) => clash.id)) })) this.typing.set(blockId, now);
+    for (const record of kept) this.keepConflict(record);
     return { version: section.version, blocks: sameBlocks(blocks, saved) ? undefined : blocks };
+  }
+
+  /**
+   * The person is typing in these blocks of a section now: the editor says so every few seconds
+   * while they type, and AIs leave those blocks alone until TYPING_GUARD_MS after (since 0.7.1).
+   * Blocks the section doesn't have, such as new ones not saved yet, need no guard.
+   */
+  typingIn(id: string, blocks: readonly string[]): void {
+    const section = this.sections.get(id);
+    if (!section) return;
+    const now = Date.now();
+    for (const [block, at] of this.typing) if (now - at >= TYPING_GUARD_MS) this.typing.delete(block);
+    const here = new Set(section.blocks.map((block) => block.id));
+    for (const block of blocks.slice(0, MAX_TYPING_BLOCKS)) if (here.has(block)) this.typing.set(block, now);
+  }
+
+  /** Whether the person typed in a block, or saved it, too recently for an AI to change it. */
+  private typingNow(block: string, now: number): boolean {
+    return now - (this.typing.get(block) ?? 0) < TYPING_GUARD_MS;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Versions kept for the person (since 0.7.1)
+
+  /** Versions kept for the person, oldest first, without their text. */
+  conflicts(): Conflict[] {
+    return this.keptNow().map(({ theirs: _theirs, base: _base, by, ...record }) => ({ ...record, by: this.makerOf(by) }));
+  }
+
+  /** A kept version in full, for its card. */
+  conflict(id: string): ConflictDetails | undefined {
+    const record = this.keptNow().find((candidate) => candidate.id === id);
+    if (!record) return undefined;
+    const { theirs, base, by, ...rest } = record;
+    return { ...rest, by: this.makerOf(by), base: { id: record.block, ...base }, ...(theirs ? { theirs: { id: record.block, ...theirs } } : {}) };
+  }
+
+  /** The person is done with a kept version: they used it, merged it, or don't want it. */
+  dismissConflict(id: string): void {
+    const conflicts = this.state.conflicts ?? [];
+    if (!conflicts.some((record) => record.id === id)) throw new UserError('That version is no longer kept.');
+    this.keepConflicts(conflicts.filter((record) => record.id !== id));
+  }
+
+  /**
+   * What a clash in a person's save keeps: the other version and who made it, from the change log
+   * (`other` is the section before the save, `merged` after it), and the block before it, where its
+   * mark goes when the block isn't in the page.
+   */
+  private conflictOf(section: string, clash: EditClash, other: readonly Block[], merged: readonly Block[], now: number): ConflictRecord {
+    const by = this.changeLog.last(section, clash.id)?.by ?? this.storedMakers(`${section} ${clash.id}`)?.at(-1) ?? PERSON_KEY;
+    const at = merged.findIndex((block) => block.id === clash.id);
+    // Where it is, or for a block the person deleted, the nearest block before it that is still there.
+    const left = new Set(merged.map((block) => block.id));
+    const before = at >= 0 ? merged[at - 1] : other.slice(0, Math.max(0, other.findIndex((block) => block.id === clash.id))).findLast((block) => left.has(block.id));
+    return { id: newId(), section, block: clash.id, after: before?.id ?? null, how: clash.how, by, at: now, ...(clash.other ? { theirs: withoutId(clash.other) } : {}), base: withoutId(clash.base) };
+  }
+
+  /**
+   * Keeps a version for the person, and tells the AI's chat whose it is. A newer one from the same
+   * maker for the same block takes the older one's place: it is that maker's latest word there, and
+   * the chat was told of the older one.
+   */
+  private keepConflict(record: ConflictRecord): void {
+    const others = (this.state.conflicts ?? []).filter((kept) => !(kept.section === record.section && kept.block === record.block && kept.by === record.by));
+    this.keepConflicts([...others, record]);
+    if (record.by.startsWith('ai:')) this.tell(record.by, { what: record.how, section: record.section, blocks: [record.block] });
+  }
+
+  /** The kept versions not yet 30 days old. */
+  private keptNow(): ConflictRecord[] {
+    const now = Date.now();
+    return (this.state.conflicts ?? []).filter((record) => now - record.at <= CONFLICT_KEPT_MS);
+  }
+
+  /** Keeps these, without those older than 30 days, and at most 100, the oldest going first. */
+  private keepConflicts(records: ConflictRecord[]): void {
+    const now = Date.now();
+    const kept = records.filter((record) => now - record.at <= CONFLICT_KEPT_MS).slice(-MAX_CONFLICTS);
+    if (kept.length) this.state.conflicts = kept;
+    else delete this.state.conflicts;
+    this.repoChanged();
   }
 
   /**
@@ -1077,10 +1216,24 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       });
       return { ok: false, text: `✗ no section ${named.join(', ')}. Call map to see the sections.${several ? ' Nothing changed.' : ''}`, ...none };
     }
+    // A block the person is typing in is left alone, said op by op as other failures are (since 0.7.1).
     const now = Date.now();
-    const busy = [...joined.values()].flatMap(({ ops }) => ops).flatMap((op) => ('id' in op && now - (this.typing.get(op.id) ?? 0) < TYPING_GUARD_MS ? [`^${op.id}`] : []));
+    const busy: string[] = [];
+    const waiting: number[] = [];
+    for (const [path, { ops, numbers }] of joined) {
+      ops.forEach((op, index) => {
+        if (!('id' in op) || !this.typingNow(op.id, now)) return;
+        waiting.push(numbers[index]!);
+        const label = count > 1 ? `op ${numbers[index]}${several ? ` in ${path}` : ''} · ` : '';
+        busy.push(`✗ ${label}^${op.id}: ${this.person.name} is typing in it now${count > 1 ? '.' : ', so nothing changed. Try again in a few seconds, or edit other blocks.'}`);
+      });
+    }
     if (busy.length) {
-      return { ok: false, text: `✗ ${this.person.name} is typing in ${busy.join(', ')} right now. Nothing changed. Edit other blocks, or try again in a few seconds.`, ...none };
+      if (count > 1) {
+        const which = waiting.length === 1 ? `op ${waiting[0]}` : `ops ${waiting.slice(0, -1).join(', ')} and ${waiting.at(-1)}`;
+        busy.push(waiting.length === count ? 'Nothing was applied. Try again in a few seconds.' : `Nothing was applied. Send the call again in a few seconds, or now without ${which}.`);
+      }
+      return { ok: false, text: busy.join('\n'), ...none };
     }
 
     // Try every section on a copy of the IDs in use, so new IDs stay unique across sections and a
@@ -1230,7 +1383,10 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
         lines.unshift(`✓ committed #${commit.number}: ${message}`);
         if (commit.coAgents?.length) lines.splice(1, 0, `Also credited: ${commit.coAgents.join(', ')}, whose changes it holds.`);
         const record = this.state.visits?.[me];
-        if (record) record.committed = { oid: commit.oid, message: message.trim(), at: Date.now() };
+        if (record) {
+          record.committed = { oid: commit.oid, message: message.trim(), at: Date.now() };
+          record.commits = [...(record.commits ?? []), commit.oid].slice(-MAX_COMMITS_KEPT);
+        }
       }
     }
     if (!lines.length) lines.push(this.nothingToCommit(me, message, only));
@@ -1345,6 +1501,11 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       this.repoChanged();
     }
     return key;
+  }
+
+  /** A maker as the app shows it: the person, or an AI by name. */
+  private makerOf(key: string): Maker {
+    return { kind: key === PERSON_KEY ? 'person' : 'agent', name: this.nameOf(key) };
   }
 
   /** A maker's name as people read it. */
@@ -1480,9 +1641,10 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /**
    * What others changed in the sections this AI's chat read, since it read them and since it was
-   * last told, as one line for its reply; '' when nothing. Each change is told once.
+   * last told, as one line for its reply; '' when nothing. Each change is told once. `except`
+   * names blocks, as `section block`, that the same reply tells of another way (heardBy).
    */
-  sinceRead(agent: AgentRef): string {
+  sinceRead(agent: AgentRef, except: ReadonlySet<string> = new Set()): string {
     const me = makerKey(agentActor(agent));
     const record = this.state.visits?.[me];
     if (!record?.read) return '';
@@ -1498,7 +1660,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       const from = Math.max(mark, record.told?.[section] ?? 0);
       const byWho = new Map<string, Record<LogEntry['how'], string[]>>();
       for (const [block, change] of this.changeLog.lastOfEach(section)) {
-        if (change.n <= from || change.by === me) continue;
+        if (change.n <= from || change.by === me || except.has(`${section} ${block}`)) continue;
         const who = this.whoFor(change.by, me);
         const found = byWho.get(who) ?? { edited: [], added: [], deleted: [] };
         found[change.how].push(`^${block}`);
@@ -1531,6 +1693,56 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     delete record.went;
     this.repoChanged();
     return parts.length ? `your changes went in ${parts.join(' · ')}, crediting you` : '';
+  }
+
+  /**
+   * Notes for an AI chat, by its maker key, of something the person did to its work, told once in
+   * its next reply (since 0.7.1). Notes of the same kind in one section become one.
+   */
+  private tell(key: string, heard: Heard): void {
+    const record = this.state.visits?.[key];
+    if (!record) return;
+    const notes = record.heard ?? [];
+    const same = notes.find((note) => note.what === heard.what && note.section === heard.section && note.commit === heard.commit);
+    if (!same) notes.push(heard);
+    else if (heard.blocks) same.blocks = [...new Set([...(same.blocks ?? []), ...heard.blocks])];
+    record.heard = notes.slice(-MAX_HEARD);
+    this.repoChanged();
+  }
+
+  /**
+   * What the person did to this AI chat's work since it was last told, as one line for its reply,
+   * and the blocks it names, so 'since you read' doesn't name them again; '' when nothing.
+   */
+  heardBy(agent: AgentRef): { line: string; blocks: Set<string> } {
+    const record = this.state.visits?.[makerKey(agentActor(agent))];
+    const blocks = new Set<string>();
+    if (!record?.heard) return { line: '', blocks };
+    const person = this.person.name;
+    const sentences = record.heard.flatMap(({ what, section = '', blocks: ids = [], commit }) => {
+      for (const id of ids) blocks.add(`${section} ${id}`);
+      const where = `${section} ${ids.map((id) => `^${id}`).join(', ')}`;
+      const one = ids.length === 1;
+      switch (what) {
+        case 'replaced':
+          return [`${person}'s edit replaced yours in ${where}; your version is kept for ${person}.`];
+        case 'kept':
+          return [`${person} was editing ${where}, which you deleted, so ${one ? 'it stays' : 'they stay'}.`];
+        case 'deleted':
+          return [`${person} deleted ${where}, which you had changed; your version is kept for ${person}.`];
+        case 'undone':
+          return [`${person} undid your uncommitted changes to ${where}.`];
+        case 'rejected':
+          return [`${person} rejected your changes held for review in ${where}.`];
+        case 'reverted': {
+          const number = this.commits.find((candidate) => candidate.oid === commit)?.number;
+          return number ? [`${person} undid your commit #${number}; the undo isn't committed yet.`] : [];
+        }
+      }
+    });
+    delete record.heard;
+    this.repoChanged();
+    return { line: sentences.join(' '), blocks };
   }
 
   /**
@@ -1746,7 +1958,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const inHead = new Set(head.map((block) => block.id));
     // Reverting is a partial commit in the other direction: from the working blocks to HEAD.
     const reverse = new Set(held.keys.map((key) => (key.startsWith('removed:') ? blockIdOf(key) : inHead.has(key) ? key : removalKey(key))));
-    this.update(held.section, stagedBlocks(section.blocks, head, (key) => reverse.has(key)), { kind: 'person' });
+    this.update(held.section, stagedBlocks(section.blocks, head, (key) => reverse.has(key)), PERSON, { undone: 'rejected' });
   }
 
   /**
@@ -1807,6 +2019,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     }
     if (notUndone) lines.push(`Kept ${notUndone} block(s) that ${name} changed and that were changed again since.`);
     if (!lines.length) lines.push(`Nothing to undo: everything ${name} changed is already as it was before it.`);
+    else for (const [key, record] of Object.entries(this.state.visits ?? {})) if (record.commits?.includes(oid)) this.tell(key, { what: 'reverted', commit: oid });
     this.repoChanged();
     return lines;
   }
@@ -2039,11 +2252,12 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     }
     if (!pending.has(LAYOUT_KEY)) this.forgetChanges(LAYOUT_KEY);
     for (const slot of [...this.numbered.keys()]) if (!this.storedMakers(slot)) this.numbered.delete(slot);
-    // Names are kept only for AIs that still have uncommitted changes, or whose recent changes a chat may be told of.
+    // Names are kept only for AIs that still have uncommitted changes, whose recent changes a chat may be told of, or whose version is kept for the person.
     const named = new Set([
       ...Object.values(this.state.makers).flatMap((blocks) => Object.values(blocks).flat()),
       ...(this.state.layout ?? []),
       ...this.changeLog.makers(),
+      ...(this.state.conflicts ?? []).map((record) => record.by),
     ]);
     const names = Object.entries(this.state.names ?? {}).filter(([key]) => named.has(key));
     if (names.length) this.state.names = Object.fromEntries(names);
@@ -2063,12 +2277,17 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   // ---------------------------------------------------------------------------
   // State changes and disk writes
 
-  /** Replaces a section's blocks. Returns the IDs of the blocks that changed. */
-  private update(id: string, blocks: Block[], actor: Actor): string[] {
+  /**
+   * Replaces a section's blocks. Returns the IDs of the blocks that changed. When the person takes
+   * an AI's uncommitted change back out, that AI's chat is told (since 0.7.1): `undone` says how, and
+   * `told` names blocks it is told of another way.
+   */
+  private update(id: string, blocks: Block[], actor: Actor, { undone = 'undone', told }: { undone?: 'undone' | 'rejected'; told?: ReadonlySet<string> } = {}): string[] {
     const section = this.sections.get(id)!;
     const diff = diffBlocks(section.blocks, blocks);
     const changed = [...diff.changes.keys(), ...diff.removed.flatMap((removal) => removal.blocks.map((block) => block.id))];
     if (!changed.length) return [];
+    const earlier = actor.kind === 'person' ? new Map(changed.map((blockId) => [blockId, this.storedMakers(`${id} ${blockId}`) ?? []])) : undefined;
 
     const before = section.blocks;
     section.blocks = blocks;
@@ -2098,6 +2317,11 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     for (const blockId of differed) if (!differs.has(blockId) && !credited.has(blockId)) this.forgetChanges(`${id} ${blockId}`);
     // A tick the person gave an AI's work in progress was for the version they saw.
     if (actor.kind === 'agent') this.untick([...credited].flatMap((blockId) => [`${id} ${blockId}`, `${id} ${removalKey(blockId)}`]));
+    // The person put blocks back as the last commit has them: the AIs whose changes those were are told.
+    for (const [blockId, makers] of earlier ?? []) {
+      if (differs.has(blockId) || told?.has(blockId)) continue;
+      for (const key of new Set(makers)) if (key.startsWith('ai:')) this.tell(key, { what: undone, section: id, blocks: [blockId] });
+    }
 
     this.scheduleWrite(id);
     this.emit('section', { id, version: section.version, blocks, actor });
@@ -2719,6 +2943,11 @@ function readState(text: string | undefined): Partial<LocalState> {
   if (!state || typeof state !== 'object' || Array.isArray(state)) return {};
   const { touches, ...rest } = state as Partial<LocalState> & { touches?: LocalState['makers'] };
   return touches && !rest.makers ? { ...rest, makers: touches } : rest;
+}
+
+/** A block's version without its ID, as a kept version holds it beside its block's ID. */
+function withoutId({ id: _id, ...version }: Block): Omit<Block, 'id'> {
+  return version;
 }
 
 /** An actor's maker key: the person, or an AI by its connection, with its visit when it passed one (`ai:<connection>#v7k2`). */

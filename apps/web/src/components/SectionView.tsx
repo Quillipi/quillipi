@@ -4,7 +4,7 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { type Live, api, snapshot } from '../api';
 import type { Editor } from '@tiptap/core';
-import { FROM_ELSEWHERE, blocksToDoc, docToBlocks, showBlocks } from '../editor/convert';
+import { FROM_ELSEWHERE, blocksToDoc, docToBlocks, showBlocks, touchedBlocks } from '../editor/convert';
 import { Margin } from '../editor/Margin';
 import { editorExtensions } from '../editor/schema';
 import { SectionSync } from '../editor/sync';
@@ -49,6 +49,7 @@ function LiveSection({ id, initial, live }: { id: string; initial: SectionData; 
   const compareWith = useApp((state) => state.compareWith);
   const compare = useApp((state) => state.compare);
   const pending = useApp((state) => state.info?.pending);
+  const conflicts = useApp((state) => state.info?.conflicts);
   const headCommit = useApp((state) => state.info?.commits[0]?.oid);
   const [head, setHead] = useState(initial.head);
   const [compareBase, setCompareBase] = useState<Block[]>();
@@ -62,7 +63,11 @@ function LiveSection({ id, initial, live }: { id: string; initial: SectionData; 
     content: blocksToDoc(initial.blocks),
     shouldRerenderOnTransaction: false,
     onUpdate: ({ editor: current, transaction }) => {
-      if (!transaction.getMeta(FROM_ELSEWHERE)) sync.current?.edited();
+      if (!transaction.getMeta(FROM_ELSEWHERE)) {
+        sync.current?.edited();
+        // AIs leave the blocks the person is typing in alone.
+        sync.current?.typing(touchedBlocks(transaction));
+      }
       if (transaction.docChanged) publishOutline(id, current);
     },
   });
@@ -100,10 +105,14 @@ function LiveSection({ id, initial, live }: { id: string; initial: SectionData; 
       }
     });
     const saveNow = () => void current.save();
+    // A drawing open in the drawing editor is being worked on too (FigureView).
+    const drawing = (event: Event) => current.typing([(event as CustomEvent<{ id: string }>).detail.id]);
     window.addEventListener('pagehide', saveNow);
+    window.addEventListener('inklog:typing', drawing);
     return () => {
       stop();
       window.removeEventListener('pagehide', saveNow);
+      window.removeEventListener('inklog:typing', drawing);
       current.close();
       sync.current = undefined;
       useApp.getState().setSaveState('saved');
@@ -188,7 +197,7 @@ function LiveSection({ id, initial, live }: { id: string; initial: SectionData; 
         <div className="workspace" hidden={!showingDocument}>
           <div className="page">
             <Breadcrumb section={id} />
-            <Margin editor={editor} base={base} section={id} pending={pending ?? []} onRevert={revert} />
+            <Margin editor={editor} base={base} section={id} pending={pending ?? []} conflicts={conflicts ?? []} onRevert={revert} />
             <EditorContent editor={editor} className="document" />
             <SelectionMenu editor={editor} />
           </div>

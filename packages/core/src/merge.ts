@@ -58,6 +58,99 @@ export function mergeBlocks(base: readonly Block[], ours: readonly Block[], thei
   return { blocks: order.map((id) => merged.get(id)!), conflicts };
 }
 
+/**
+ * A block where a person's edit and someone else's couldn't both stay (since 0.7.1). `replaced`:
+ * both changed the same words, and the person's stayed. `kept`: the other deleted a block the person
+ * changed, which stayed. `deleted`: the person deleted a block the other changed, which stayed
+ * deleted.
+ */
+export interface EditClash {
+  id: string;
+  how: 'replaced' | 'kept' | 'deleted';
+  /** The version the person's edit started from. */
+  base: Block;
+  /** The other's version: none when they deleted the block. */
+  other?: Block;
+}
+
+export interface EditsMerge {
+  blocks: Block[];
+  /** Blocks both changed, merged word by word. */
+  merged: string[];
+  clashes: EditClash[];
+}
+
+/**
+ * Three-way merge of a section where `person` is what a person did and `other` what everyone else
+ * did meanwhile, both from `base` (since 0.7.1). `from` gives, for some blocks, an older version the
+ * person's edit started from: the editor's pins (after-save.ts). The person is looking at their
+ * text, so nothing of theirs changes under them:
+ *
+ * - changes to different blocks combine, and new blocks keep their place, as in mergeBlocks;
+ * - a block both changed is merged word by word (line by line in code, cell by cell in tables);
+ * - where both changed the same words, the person's version stays;
+ * - a block the person deleted stays deleted, and one the person changed stays, whatever the other did.
+ *
+ * The last two lose the other's change from the text, so each is reported as a clash, with the
+ * other's version, for the person to keep (the engine's conflicts) or the editor to pin.
+ */
+export function mergeEdits(base: readonly Block[], other: readonly Block[], person: readonly Block[], from: ReadonlyMap<string, Block> = new Map()): EditsMerge {
+  const baseById = byId(base);
+  const otherById = byId(other);
+  const personById = byId(person);
+  const kept = new Map<string, Block>();
+  const merged: string[] = [];
+  const clashes: EditClash[] = [];
+
+  for (const id of new Set([...[...base, ...other, ...person].map((block) => block.id), ...from.keys()])) {
+    const was = from.get(id) ?? baseById.get(id);
+    const theirs = otherById.get(id);
+    const mine = personById.get(id);
+    if (!was) {
+      // New since: its maker's. Both can't make one ID, since new IDs are never in use (restoreIds).
+      const block = mine ?? theirs;
+      if (block) kept.set(id, block);
+      continue;
+    }
+    const otherChanged = !theirs || !sameContent(theirs, was);
+    const personChanged = !mine || !sameContent(mine, was);
+    if (theirs && mine) {
+      if (!otherChanged || sameContent(theirs, mine)) kept.set(id, mine);
+      else if (!personChanged) kept.set(id, theirs);
+      else {
+        const both = mergeBlock(was, theirs, mine);
+        if ('block' in both) {
+          kept.set(id, both.block);
+          merged.push(id);
+        } else {
+          kept.set(id, mine);
+          clashes.push({ id, how: 'replaced', base: was, other: theirs });
+        }
+      }
+    } else if (theirs) {
+      if (otherChanged) clashes.push({ id, how: 'deleted', base: was, other: theirs });
+    } else if (mine && personChanged) {
+      kept.set(id, mine);
+      clashes.push({ id, how: 'kept', base: was });
+    }
+  }
+
+  // The person's order, except blocks only the other added or moved: those keep their place after the block they follow there.
+  const order = person.map((block) => block.id).filter((id) => kept.has(id));
+  const otherUnmoved = unmovedIds(base, other);
+  const personUnmoved = unmovedIds(base, person);
+  other.forEach((block, index) => {
+    if (!kept.has(block.id)) return;
+    const personHasIt = personById.has(block.id);
+    const otherMovedIt = !otherUnmoved.has(block.id); // also true for blocks only the other added
+    const personMovedIt = personHasIt && !personUnmoved.has(block.id);
+    if (personHasIt && (!otherMovedIt || personMovedIt)) return;
+    if (personHasIt) order.splice(order.indexOf(block.id), 1);
+    order.splice(positionAfterPredecessor(order, other, index), 0, block.id);
+  });
+  return { blocks: order.map((id) => kept.get(id)!), merged, clashes };
+}
+
 /** Where to insert `list[index]` so it follows the nearest earlier block of `list` already in `order`. */
 function positionAfterPredecessor(order: readonly string[], list: readonly Block[], index: number): number {
   for (let k = index - 1; k >= 0; k--) {
@@ -84,10 +177,27 @@ export type BlockMerge = { block: Block } | { clash: ClashPart };
  * cells or attribute differently, nothing is merged and the clash names that part.
  */
 export function mergeBlock(base: Block, ours: Block, theirs: Block): BlockMerge {
-  const type = mergeValue(base.type, ours.type, theirs.type);
+  return merge3(base, ours, theirs);
+}
+
+/**
+ * Three-way merge of one block that always gives a block, for the person's Merge on a kept version
+ * (since 0.7.1): `other`'s changes come in wherever `keep` left those words alone, and where both
+ * changed the same words, lines, cells or attribute, `keep`'s version stays.
+ */
+export function mergeBlockKeeping(base: Block, other: Block, keep: Block): Block {
+  const merged = merge3(base, other, keep, 'theirs');
+  return 'block' in merged ? merged.block : keep;
+}
+
+/** Which side's version stays where both changed the same part; without one, that part clashes. */
+type Prefer = 'ours' | 'theirs';
+
+function merge3(base: Block, ours: Block, theirs: Block, prefer?: Prefer): BlockMerge {
+  const type = settle(mergeValue(base.type, ours.type, theirs.type), ours.type, theirs.type, prefer);
   if (type === CLASH) return { clash: 'type' };
   const byLine = type === 'code';
-  const text = mergeText(base.text, ours.text, theirs.text, byLine);
+  const text = mergeText(base.text, ours.text, theirs.text, byLine, prefer);
   if (text === undefined) return { clash: byLine ? 'lines' : 'words' };
 
   const was: BlockAttrs = base.attrs ?? {};
@@ -97,7 +207,7 @@ export function mergeBlock(base: Block, ours: Block, theirs: Block): BlockMerge 
   for (const key of new Set([...Object.keys(was), ...Object.keys(mine), ...Object.keys(other)]) as Set<keyof BlockAttrs>) {
     // Only tasks have a tick, so a block no longer a task has none to clash over.
     if (key === 'done' && type !== 'task') continue;
-    const value = key === 'rows' ? mergeRows(was.rows, mine.rows, other.rows) : mergeValue(was[key], mine[key], other[key]);
+    const value = settle(key === 'rows' ? mergeRows(was.rows, mine.rows, other.rows, prefer) : mergeValue(was[key], mine[key], other[key]), mine[key], other[key], prefer);
     if (value === CLASH) return { clash: key === 'rows' ? 'cells' : key === 'done' ? 'tick' : key === 'elements' ? 'drawing' : 'other' };
     if (value !== undefined) attrs[key] = value;
   }
@@ -117,26 +227,32 @@ function mergeValue<T>(base: T, ours: T, theirs: T): T | typeof CLASH {
   return CLASH;
 }
 
-function mergeText(base: string, ours: string, theirs: string, byLine: boolean): string | undefined {
+/** A clash resolved to the preferred side's value, when there is one. */
+function settle<T, V>(value: T | typeof CLASH, ours: V, theirs: V, prefer: Prefer | undefined): T | V | typeof CLASH {
+  return value === CLASH && prefer ? (prefer === 'ours' ? ours : theirs) : value;
+}
+
+function mergeText(base: string, ours: string, theirs: string, byLine: boolean, prefer?: Prefer): string | undefined {
   if (ours === base) return theirs;
   if (theirs === base || ours === theirs) return ours;
   const split = byLine ? (text: string) => text.split('\n') : wordTokens;
-  return mergeLists(split(base), split(ours), split(theirs), (a, b) => a === b)?.join(byLine ? '\n' : '');
+  const resolve = prefer && ((stretch: Stretch<string>) => stretch[prefer]);
+  return mergeLists(split(base), split(ours), split(theirs), (a, b) => a === b, resolve)?.join(byLine ? '\n' : '');
 }
 
 /** A table's rows: rows only one side changed take that side's, and a row both changed is merged cell by cell. */
-function mergeRows(base: string[][] = [], ours: string[][] = [], theirs: string[][] = []): string[][] | typeof CLASH {
+function mergeRows(base: string[][] = [], ours: string[][] = [], theirs: string[][] = [], prefer?: Prefer): string[][] | typeof CLASH {
   const sameRow = (a: string[], b: string[]) => a.length === b.length && a.every((cell, index) => cell === b[index]);
-  return mergeLists(base, ours, theirs, sameRow, mergeCells) ?? CLASH;
+  return mergeLists(base, ours, theirs, sameRow, (stretch) => mergeCells(stretch, prefer) ?? (prefer && stretch[prefer])) ?? CLASH;
 }
 
 /** Rows both sides changed, merged cell by cell while they line up row for row and column for column. */
-function mergeCells({ base, ours, theirs, aligned }: Stretch<string[]>): string[][] | undefined {
+function mergeCells({ base, ours, theirs, aligned }: Stretch<string[]>, prefer?: Prefer): string[][] | undefined {
   if (!aligned) return undefined;
   const rows: string[][] = [];
   for (const [r, row] of base.entries()) {
     if (ours[r].length !== row.length || theirs[r].length !== row.length) return undefined;
-    const cells = row.map((cell, c) => mergeValue(cell, ours[r][c], theirs[r][c]));
+    const cells = row.map((cell, c) => settle(mergeValue(cell, ours[r][c], theirs[r][c]), ours[r][c], theirs[r][c], prefer));
     if (cells.includes(CLASH)) return undefined;
     rows.push(cells as string[]);
   }

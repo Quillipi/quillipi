@@ -118,3 +118,50 @@ describe("the editor in a notebook's room (step 3.4a)", () => {
     expect(woken.sectionIds()).toEqual(['overview', 'plan']);
   });
 });
+
+describe('a person and an AI in the room (M5)', () => {
+  const save = (section: string, base: string, blocks: Block[], request = 1) => JSON.stringify({ type: 'save', request, section, base, blocks });
+
+  it('hears the typing signal: no reply, nothing to report, and AIs leave the block alone', async () => {
+    let reports = 0;
+    const notebook = new NotebookHost(new DurableStore(nodeSql(), OWNER), 'inklog-notebook-test', OWNER, undefined, { report: async () => void reports++ });
+    const engine = await notebook.open();
+    const heading = engine.section('overview')!.blocks[0]!;
+    await notebook.reportSoon();
+    const before = reports;
+    const send: ServerMessage[] = [];
+    expect(await notebook.editorMessage(JSON.stringify({ type: 'typing', section: 'overview', blocks: [heading.id] }), 'laptop', (reply) => send.push(reply))).toBeUndefined();
+    expect(send).toEqual([]);
+    expect(reports).toBe(before);
+    expect(await notebook.runTool(AGENT, 'patch', { path: 'overview', ops: [{ op: 'replace', id: heading.id, base: blockHash(heading), text: 'Renamed' }] })).toMatch(/The Octocat is typing in it now/);
+  });
+
+  it("sends a save's reply before anything the room does after it, so the editor knows what its save took in", async () => {
+    const order: string[] = [];
+    let notebook!: NotebookHost;
+    notebook = new NotebookHost(new DurableStore(nodeSql(), OWNER), 'inklog-notebook-test', OWNER, undefined, {
+      // What reaches the saving editor: everything but the news of its own save.
+      broadcast: (message, except) => void (message.type === 'section' && except !== 'laptop' && order.push(`news from ${message.actor.kind}`)),
+      // While the room reports to the library, an AI's call comes in and changes the section.
+      report: async () => {
+        order.push('report');
+        if (order.length < 3) await notebook.runTool(AGENT, 'patch', { path: 'overview', ops: [{ op: 'insert', after: null, type: 'p', text: 'From Claude.' }] });
+      },
+    });
+    const before = (await notebook.open()).section('overview')!;
+    await notebook.editorMessage(save('overview', before.version, [...before.blocks, { id: 'k1k1k1k1', type: 'p', text: 'Typed.' }]), 'laptop', () => order.push('reply'));
+    expect(order.slice(0, 3)).toEqual(['reply', 'report', 'news from agent']);
+  });
+
+  it('tells the library how many versions are kept for the person', async () => {
+    const notebook = new NotebookHost(new DurableStore(nodeSql(), OWNER), 'inklog-notebook-test', OWNER);
+    const engine = await notebook.open();
+    const [heading] = engine.section('overview')!.blocks;
+    const before = engine.section('overview')!;
+    await notebook.runTool(AGENT, 'patch', { path: 'overview', ops: [{ op: 'replace', id: heading!.id, base: blockHash(heading!), text: 'Gym plan' }] });
+    // The person's save, sent before the editor heard of Claude's title, changed the same words.
+    await notebook.editorMessage(save('overview', before.version, [{ ...heading!, text: 'Gym rollup' }]), 'laptop');
+    expect(engine.section('overview')!.blocks[0]!.text).toBe('Gym rollup');
+    expect((await notebook.summary()).kept).toBe(1);
+  });
+});

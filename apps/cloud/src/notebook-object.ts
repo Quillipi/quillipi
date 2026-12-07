@@ -73,13 +73,12 @@ export class NotebookObject extends DurableObject<Env> {
     return answerEditor(host, request, () => this.library().instructions());
   }
 
-  /** A message from an open editor: a save, answered on the same connection. */
+  /** A message from an open editor: a save, answered on the same connection, or the typing signal. */
   override async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const [notebook] = this.ctx.getTags(socket);
     if (!notebook) return;
     const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-    const reply = await (await this.hostFor(notebook)).editorMessage(text, socket);
-    if (reply) socket.send(JSON.stringify(reply));
+    await (await this.hostFor(notebook)).editorMessage(text, socket, (reply) => socket.send(JSON.stringify(reply)));
   }
 
   override async webSocketClose(socket: WebSocket, code: number): Promise<void> {

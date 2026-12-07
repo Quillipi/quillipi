@@ -23,15 +23,17 @@ async function notebook(): Promise<{ store: MemoryStore; engine: Engine }> {
 class Editor {
   synced: { version: string; blocks: Block[] };
   current: Block[];
+  pins = new Map<string, Block>();
   constructor(data: SectionData) {
     this.synced = { version: data.version, blocks: data.blocks };
     this.current = data.blocks;
   }
   save(engine: Engine): SaveReply {
-    const sent = this.current;
-    const reply = engine.save('overview', this.synced.version, sent);
-    const next = afterSave(sent, this.synced.blocks, reply, this.current);
+    const sent = { blocks: this.current, base: this.synced.blocks, pinned: [...this.pins.keys()] };
+    const reply = engine.save('overview', this.synced.version, sent.blocks, [...this.pins.values()]);
+    const next = afterSave(sent, this.synced.blocks, reply, this.current, this.pins);
     this.synced = next.synced;
+    this.pins = next.pins;
     if (next.show) this.current = next.show;
     return reply;
   }

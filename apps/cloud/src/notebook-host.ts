@@ -155,13 +155,18 @@ export class NotebookHost {
   }
 
   /**
-   * A message from an open editor's live connection, `from`: its reply, or nothing. Saves are not
-   * flushed one by one; the engine writes a section 300 ms after its last change, and a room
-   * doesn't nap while that timer waits.
+   * A message from an open editor's live connection, `from`: its reply, or nothing. The reply goes
+   * to `send` the moment it is worked out, before anything else can happen in the room, so a save's
+   * answer always reaches the editor before news of a change made after it: the editor relies on
+   * that to know which changes its save took in (core/after-save.ts). Saves are not flushed one by
+   * one; the engine writes a section 300 ms after its last change, and a room doesn't nap while
+   * that timer waits. The typing signal has no reply and changes nothing to report.
    */
-  async editorMessage(text: string, from: unknown): Promise<ServerMessage | undefined> {
+  async editorMessage(text: string, from: unknown, send?: (reply: ServerMessage) => void): Promise<ServerMessage | undefined> {
     await this.mirror?.ready();
     const reply = (await this.editor()).receive(text, from);
+    if (!reply) return undefined;
+    send?.(reply);
     await this.reportSoon();
     return reply;
   }
@@ -216,6 +221,7 @@ export class NotebookHost {
       uncommitted: info.pending.length,
       agentUncommitted: info.pending.filter((change) => change.by.includes('agent')).length,
       held: info.held.length,
+      ...(info.conflicts?.length ? { kept: info.conflicts.length } : {}),
       recent,
       agentCommits: info.commits
         .filter((commit) => commit.agent)

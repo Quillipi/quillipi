@@ -175,7 +175,7 @@ describe('makers and commits, with several AIs', () => {
   it('keeps an AI out of a block the person is typing in, whichever AI it is', async () => {
     const { engine } = await planned();
     save(engine, 'Price', 'Price: 1,499 a month.');
-    expect(await edit(engine, CHATGPT, 'Price', 'Price: 1,299 a month.')).toMatch(/^✗ Karan is typing in \^/);
+    expect(await edit(engine, CHATGPT, 'Price', 'Price: 1,299 a month.')).toMatch(/^✗ \^\w+: Karan is typing in it now, so nothing changed\./);
   });
 });
 

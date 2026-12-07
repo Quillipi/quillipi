@@ -5,6 +5,7 @@ import type {
   Block,
   CommitDetails,
   CommitSummary,
+  ConflictDetails,
   HomeData,
   LibraryMessage,
   Me,
@@ -120,6 +121,9 @@ export const api = {
   setInstructions: (text: string) => post(`${calls()}/instructions`, { text }),
   include: (section: string, key: string, included: boolean) => post(`${calls()}/include`, { section, key, included }),
   resolveHeld: (index: number, approve: boolean) => post(`${calls()}/held`, { index, approve }),
+  /** A version kept for the person, in full, for its card; and done with it: used, merged or dismissed (since 0.7.1). */
+  conflict: (id: string) => request<ConflictDetails>(`${calls()}/conflict?id=${encodeURIComponent(id)}`),
+  dismissConflict: (id: string) => post(`${calls()}/conflict`, { id }),
   uploadImage: (file: File) => request<{ src: string }>(`${calls()}/assets`, { method: 'POST', headers: { 'content-type': file.type }, body: file }),
   // Remote access belongs to the laptop program, which serves one notebook.
   disconnectRemote: (id: string) => post('/api/remote/disconnect', { id }),
@@ -228,11 +232,17 @@ export class Live extends Socket<ServerMessage> {
     this.waiting.clear();
   }
 
-  save(section: string, base: string, blocks: Block[]): Promise<Saved> {
+  /** Saves a section's blocks, based on `base`; `from` gives the versions pinned blocks started from (core/after-save.ts). */
+  save(section: string, base: string, blocks: Block[], from: Block[] = []): Promise<Saved> {
     if (this.socket?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Not connected to Quillipi.'));
     const request = this.nextRequest++;
-    this.socket.send(JSON.stringify({ type: 'save', request, section, base, blocks }));
+    this.socket.send(JSON.stringify({ type: 'save', request, section, base, blocks, ...(from.length ? { from } : {}) }));
     return new Promise((resolve, reject) => this.waiting.set(request, { resolve, reject }));
+  }
+
+  /** Says the person is typing in these blocks, so AIs leave them alone. Offline, there is no one to tell. */
+  typing(section: string, blocks: string[]): void {
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ type: 'typing', section, blocks }));
   }
 
   subscribe(listener: (event: LiveEvent) => void): () => void {

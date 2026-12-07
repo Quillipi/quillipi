@@ -24,9 +24,10 @@ packages/core     Pure TypeScript, no I/O.
   markdown.ts       the section file format, and IDs for blocks that arrive without one
   diff.ts           block diffs (added, edited, moved, removed), word diffs, and what changed in a
                     block in a few words, for agents' replies
-  merge.ts          three-way merges: a section block by block, and one block word by word (lines
-                    in code, cells in tables)
-  after-save.ts     what the editor does with the answer to a save (pure, so it is tested alone)
+  merge.ts          three-way merges: a section block by block, one block word by word (lines in
+                    code, cells in tables), and a person's edit with everyone else's (mergeEdits)
+  after-save.ts     how the editor keeps a section in step: changes from elsewhere, the answer to
+                    a save, and pins (pure, so it is tested alone)
   partial.ts        the staged version of a section for partial commits
   canvas.ts         drawings: model, agent edits, SVG rendering
   patch.ts          agent edits, addressed by block ID and version hash, merged with what changed
@@ -66,6 +67,7 @@ apps/inklog       The program you run on a laptop.
 apps/web          The app and the editor: React and TipTap, served by apps/inklog and the cloud.
   editor/schema.ts  the document schema
   editor/blockIds.ts, convert.ts, sync.ts, Margin.tsx, FigureView.tsx, CanvasEditor.tsx
+  kept.ts           the words on a version kept for the person, beside the margin's clip
   index.css         the look: colours and type as tokens for Tailwind, and a few base rules
   editor/editor.css the document's own styles: the page, figures, the margin, the drawing editor
   frame/            the rail, the panel, the switcher, the notebook's tree (NotebookTree), the
@@ -250,21 +252,24 @@ One **engine** owns a folder. It holds every section in memory and is the only w
 editor, agents and the disk never race.
 
 ```
-editor  --WebSocket: save(section, baseVersion, blocks)-->  engine  --debounced, atomic-->  files
-agent   --MCP: patch(section, ops)----------------------->  engine  --WebSocket broadcast-->  editors
-files   --watcher: an edit made by another program------->  engine
+editor  --WebSocket: save(section, baseVersion, blocks, from)-->  engine  --debounced, atomic-->  files
+editor  --WebSocket: typing(section, blocks)------------------>  engine
+agent   --MCP: patch(section, ops)------------------------------>  engine  --WebSocket broadcast-->  editors
+files   --watcher: an edit made by another program-------------->  engine
 ```
 
 - **Editor saves** go over the WebSocket shortly after typing stops and name the version they
-  were based on. The engine merges them block by block (`core/merge.ts`) with anything that
-  changed since, so an agent's edit to another paragraph is never lost. Where both changed the
-  same block, the person's version wins. The editor applies changes from elsewhere the same way
-  (`editor/sync.ts`), keeping the cursor and keeping them out of the person's undo history.
+  were based on. The engine merges them with anything that changed since (`mergeEdits` in
+  `core/merge.ts`): block by block, and word by word in a block both changed, so an agent's edit to
+  other words is never lost. Where both changed the same words, the person's version stays and the
+  other is kept for them (since 0.7.1, below). The editor merges changes from elsewhere the same
+  way (`editor/sync.ts`), changing only what differs, so the cursor stays put, and keeping them
+  out of the person's undo history.
 - **Agent patches** name each block's version hash. If the block changed since the agent read
   it, the edit is merged with that change against the version the agent read (since 0.7.0, below);
   only when both changed the same words is nothing applied, and the reply says who changed what,
   with the text now. One patch can edit several sections, all or nothing. Agents can't edit a
-  block a person typed in during the last four seconds.
+  block the person is typing in, or saved in the last four seconds (since 0.7.1, below).
 - **Edits by other programs** (another editor, `git pull`, a script) reach the engine through
   the file watcher and are merged the same way.
 
@@ -282,8 +287,10 @@ while the editor stays connected (WebSocket hibernation), and starts again on th
   plain counter that restarts at 1 could.
 - The editor decides what to do with a reply in `core/after-save.ts`. A stale reply is merged
   the way changes from elsewhere are: the base is the last text the engine confirmed, ours is
-  the engine's text and theirs is the editor's. So everything typed since wins, an agent's edits
-  to other blocks stay, and the editor saves again on the new version.
+  the engine's text and theirs is the editor's. So everything typed since stays, an agent's edits
+  to other blocks and other words stay, and the editor saves again on the new version. Where both
+  changed the same words, the block is pinned, so the next save says where the person's words
+  started and the engine keeps the agent's version for them (since 0.7.1, below).
 - Whoever hosts the engine must store a save before confirming it, so a confirmed save survives
   the restart. The laptop writes 300 ms after a change and flushes on exit; the cloud's room
   flushes before it replies, as it already does after every tool call.
@@ -359,6 +366,83 @@ an op whose @hash is old
   `replies`, so going back is possible, and a merge is always made against the exact version the
   agent read, found by its @hash, so a log that misses what an older Quillipi did can only refuse
   more, never merge wrongly.
+
+### A person and an AI on one block (since 0.7.1)
+
+Step M5 of Design: many AIs and people at once (the InkLog notebook). Before 0.7.1 the person's
+save won a whole block both had changed, so an agent's edit that landed between the person's last
+save and their next was lost without a trace; and agents were held off only for four seconds after
+a save, not while the person typed. Like an order register where the owner writes over a
+salesperson's line: the old line is now kept on a slip clipped to the page.
+
+```
+person types in ^p1 ── typing(^p1), at most every 2 s ──► engine: agents leave ^p1 alone until 4 s after
+an edit gets in anyway (offline, the moment before the signal, a nap, another window)
+        │
+person's save ──► mergeEdits, against the version the person's words started from
+                    ├─ different words ......... ✓ both kept, shown in the editor at once
+                    ├─ the same words .......... the person's stay; the other is kept (a conflict)
+                    ├─ person deleted, other changed .. stays deleted; the other's version kept
+                    └─ other deleted, person changed .. the person's stays; the deletion noted
+                  ──► the agent's chat is told in its next reply, from any tool
+```
+
+- **The typing signal.** While the person types, the editor sends `{type: 'typing', section,
+  blocks}` on its live connection (`SectionSync.typing`), at most every 2 seconds for each block
+  (`TYPING_SIGNAL_MS`); `touchedBlocks` in `editor/convert.ts` reads which blocks a transaction
+  changed, before and after it, so deleting across blocks names them all. The drawing editor says
+  the same of its drawing every second while it is open (`inklog:typing`, from FigureView). The
+  engine keeps the time per block (`Engine.typingIn`) and refuses an agent's op on such a block
+  until 4 seconds after the last signal or save, in M4's reply form: `✗ ^p1: Karan is typing in it
+  now, so nothing changed. Try again in a few seconds, or edit other blocks.`, or for one op of
+  several, `✗ op 2 · ^p1: Karan is typing in it now.` and `Nothing was applied. Send the call again
+  in a few seconds, or now without op 2.` An insert after that block still works. The signal has
+  no reply and changes nothing, so the cloud's room doesn't report to the library for it.
+- **Merging a person's edit** (`mergeEdits`): changes to different blocks combine and new blocks
+  keep their places, as `mergeBlocks` does; a block both changed is merged with `mergeBlock`
+  (M4's three-way merge: words, lines, cells, ticks); where they changed the same words the
+  person's version stays, a block the person deleted stays deleted, and a block the person changed
+  stays even if the other deleted it. Each of those three is a clash, with the other's version.
+  The engine runs it on every save; the editor runs the same function on every change from
+  elsewhere (`rebase` in `core/after-save.ts`), so what the person sees is what the engine keeps.
+- **Pins.** Where the editor kept the person's words over a change from elsewhere it couldn't
+  merge, the block's version before that change is pinned, and every save sends the pins
+  (`SaveMessage.from`). The engine merges a pinned block against that version instead of the
+  save's base, so it sees the same clash and keeps the other version, even when the save's base
+  already holds the other change, as after a change from elsewhere or a nap (a stale reply). A
+  normal reply settles the pins the save carried and the blocks it changed: the engine merged them
+  against everything it had when the save came in. A pin also goes once its block reads the same
+  as the engine's. For this the cloud's room sends a save's reply the moment it is worked out,
+  before it reports to the library, so news of a change made after a save never reaches the editor
+  before the save's reply (`NotebookHost.editorMessage`); the laptop answers in the same turn.
+- **Kept versions** (conflicts, `LocalState.conflicts`): the section and block, the block before it
+  (where its clip goes when the block isn't in the page), what happened (`replaced`, `kept`,
+  `deleted`), whose version it is (by maker key, from the change log's last entry for the block),
+  when, the other version and the version both started from. A newer one from the same maker for
+  the same block takes the older one's place; at most 100, each gone 30 days after it was made; the
+  names of their makers are kept as long as they are. `RepoInfo.conflicts` lists them without their
+  text; `GET conflict?id=` gives one in full and `POST conflict {id}` lets it go. Two windows of the
+  person meet the same way: the later save wins the same words, and the earlier is kept.
+- **In the app.** A paperclip in the margin, left of the change bar and under its ✦, orange for an
+  agent's version (Karan chose it from previews, over a hollow bar and a badge). Its card shows the
+  difference at once: red what only the page has, green what only the kept version has, then **Use
+  <name>'s** (or Use this version, for a long name), **Merge** (`mergeBlockKeeping`: the other's
+  changes where the person left those words alone, the person's where both changed them) and
+  **Dismiss**; for a deleted block, **Put it back**, and for one the agent deleted, **Delete it**.
+  Those change the page as the person's own edit, from the page as it is at the press, so Ctrl+Z
+  undoes them, then let the version go. The bell rings for kept versions, in a notebook and on
+  Home (`NotebookSummary.kept`).
+- **Told to the agent** (`VisitRecord.heard`, `Engine.heardBy`), once, first among the notes of its
+  chat's next reply from any tool, map included: `Karan's edit replaced yours in plan ^p1; your
+  version is kept for Karan.`, `Karan deleted plan ^p1, which you had changed; …`, `Karan was
+  editing plan ^p1, which you deleted, so it stays.`, `Karan undid your uncommitted changes to plan
+  ^p1.` (the person put back blocks with its uncommitted changes as committed), `Karan rejected your
+  changes held for review in plan ^p1.` and `Karan undid your commit #158; the undo isn't committed
+  yet.` (`VisitRecord.commits` keeps each chat's last 20). 'Since you read' doesn't name those
+  blocks again in the same reply.
+- No storage version changes (library 2, room 2): an older Quillipi keeps local state's new fields
+  as they are, so going back is possible (checked under `wrangler dev`: 0.7.1, then 0.7.0, which
+  wrote and committed, then 0.7.1, which still had the kept version).
 
 ### The editor's addresses
 
@@ -1136,8 +1220,11 @@ more AIs, is where it is going. What is in place for that, and what comes next:
   every AI whose changes they hold, in trailers (M3).
 - **In place since 0.7.0**: merges instead of refusals when two AIs edit one block, from the
   change log's earlier versions, and calls sent twice applied once (M4).
-- **Next**, in Design: many AIs and people at once (the InkLog notebook): a person and an AI on one
-  block (M5), and modes and limits per connection (M6). Then members with roles (owner, editor, viewer)
+- **In place since 0.7.1**: a person and an AI on one block (M5): the typing signal, saves merged
+  word by word, and versions kept for the person where both changed the same words, the person's
+  two windows included.
+- **Next**, in Design: many AIs and people at once (the InkLog notebook): modes and limits per
+  connection, 'here now', `who` on read and undo by AI (M6). Then members with roles (owner, editor, viewer)
   per notebook; a key per person in makers, where today `person` is the one owner and commits are
   made as `OWNER_NAME`; sign-in that lets in members, not one account; and Yjs on the save path for
   two people typing in one block (Decisions). Workers KV's free plan allows 1,000 writes a day,
@@ -1152,7 +1239,9 @@ one to one. Ordered lists are numbered with CSS counters.
 
 - `blockIds.ts` keeps every top-level ID unique and stable through splits, pastes and drags.
 - `convert.ts` converts between blocks and TipTap documents, and applies changes from elsewhere
-  by replacing only the blocks that differ.
+  by replacing only what differs, down to the words in a block (since 0.7.1), so the cursor stays
+  where the person is typing; `touchedBlocks` names the blocks a transaction changed, for the
+  typing signal.
 - `Margin.tsx` measures block positions and draws the change bars beside the page. It never
   touches the document.
 - Figures are node views that float left or right so text wraps around them. The drawing
@@ -1294,6 +1383,22 @@ are remembered per notebook in local storage.
   randomized checks that edits of different words always keep both and that both orders agree;
   `patch-merge.test.ts` has `applyPatch` with a stand-in past; `change-log.test.ts` the log's
   files, versions and limits; `new-notebooks.test.ts` a create_notebook sent twice.
+- A person and an AI on one block (0.7.1): `packages/engine/test/person-and-ai.test.ts` plays the
+  editor with core's after-save rules over `EditorApi`, so saves, the typing signal and changes from
+  elsewhere travel as in the app: the signal holding an AI off and letting go 4 seconds after, ops
+  named by number, an AI's edit of other words and of the same words landing before the person
+  typed, between a keystroke and its signal, while a save was on its way, while the person was
+  offline and before the room napped, each ending merged, or with the person's words and the AI's
+  kept, the right makers and the AI told once; deleting and editing one block both ways; two
+  windows; kept versions listed, given in full, dismissed, one per block and maker, gone after 30
+  days, at most 100, their makers' names kept; the notes for undone, rejected and undone-commit
+  work, in the right chat only. `packages/core/test/merge-edits.test.ts` has `mergeEdits` and Merge;
+  `after-save.test.ts` the pins, with randomized checks that nobody's words are replaced without a
+  pin; `apps/web/test/person-and-ai.test.ts` the real `SectionSync` and conversions against the real
+  engine (the signal every 2 seconds, the cursor kept, pins carried in saves, news before a save's
+  reply) and the kept card's words; `notebook-host.test.ts` a save's reply sent before anything
+  after it, and the signal neither answered nor reported; `server.test.ts` the signal on the laptop's
+  WebSocket.
 - `packages/engine/test/instructions.test.ts` and `undo.test.ts`: AI instructions (when agents get
   them, across a restart, shared ones first, that no tool can change them, committing them) and
   undo this commit (later edits kept, sections made and deleted, moves, the order, instructions),

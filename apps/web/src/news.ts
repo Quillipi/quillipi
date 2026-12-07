@@ -3,9 +3,10 @@
  * from the library's cards and a notebook's info. Kept apart from the components, so it is tested
  * in Node.
  *
- * The bell shows a dot only for what happened while you were away: an AI committed, or a change
- * waits for your review. Uncommitted work is listed, as it always was, but it is yours, so it
- * doesn't ring the bell.
+ * The bell shows a dot only for what happened while you were away: an AI committed, a change
+ * waits for your review, or a version is kept for you (since 0.7.1), when your edit and another's
+ * couldn't both stay. Uncommitted work is listed, as it always was, but it is yours, so it doesn't
+ * ring the bell.
  */
 import { type NotebookCard, type RepoInfo, type Updates, formatAgo } from '@inklog/core';
 import { aisIn, listed } from './makers';
@@ -35,6 +36,7 @@ export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, n
   const waiting = live.filter((card) => (card.summary?.held ?? 0) > 0);
   const held = waiting.reduce((sum, card) => sum + (card.summary?.held ?? 0), 0);
   const uncommitted = live.filter((card) => (card.summary?.uncommitted ?? 0) > 0);
+  const keeping = live.filter((card) => (card.summary?.kept ?? 0) > 0);
   const items: NewsItem[] = [];
 
   if (commits.length) {
@@ -43,6 +45,10 @@ export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, n
     items.push({ key: 'commits', agent: true, ring: true, text: `${agents} committed ${times(commits.length)} in ${plural(notebooks, 'notebook')}, last ${formatAgo(commits[0]!.commit.at, now)}` });
   }
   if (held) items.push({ key: 'held', agent: true, ring: true, text: waits(held) });
+  if (keeping.length) {
+    const kept = keeping.reduce((sum, card) => sum + card.summary!.kept!, 0);
+    items.push({ key: 'kept', agent: false, ring: true, text: `${keptText(kept)} in ${listed(keeping.slice(0, 3).map((card) => card.title))}${keeping.length > 3 ? '…' : ''}` });
+  }
   if (uncommitted.length > 3) {
     const total = uncommitted.reduce((sum, card) => sum + card.summary!.uncommitted, 0);
     items.push({ key: 'wet', agent: false, ring: false, text: `${plural(total, 'uncommitted change')} in ${plural(uncommitted.length, 'notebook')}` });
@@ -56,7 +62,7 @@ export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, n
     const section = review.summary?.heldSections?.[0];
     actions.push({ label: 'Review', to: section ? { page: 'section', id: review.id, section: section.id } : { page: 'notebook', id: review.id, folder: '' } });
   }
-  const changed = commits[0]?.card ?? uncommitted[0];
+  const changed = commits[0]?.card ?? keeping[0] ?? uncommitted[0];
   if (changed) actions.push({ label: `Open ${changed.title}`, to: { page: 'notebook', id: changed.id, folder: '' } });
   return { items, actions };
 }
@@ -83,8 +89,16 @@ export function notebookNews(info: RepoInfo, notebook: string, before: number | 
     items.push({ key: 'changed', agent: true, ring: true, text: `${listed(aisIn(byAi))} changed ${names}${changed.length > 3 ? '…' : ''}, not committed yet` });
   }
   if (info.held.length) items.push({ key: 'held', agent: true, ring: true, text: waits(info.held.length) });
+  const kept = info.conflicts ?? [];
+  if (kept.length) {
+    const sections = [...new Set(kept.map((conflict) => conflict.section))];
+    const where = listed(sections.slice(0, 3).map((id) => titles.get(id) ?? id));
+    const ais = [...new Set(kept.flatMap((conflict) => (conflict.by.kind === 'agent' ? [conflict.by.name] : [])))];
+    const whose = kept.length === 1 ? (ais.length ? `${ais[0]}’s version` : 'Your other version') : keptText(kept.length);
+    items.push({ key: 'kept', agent: ais.length > 0, ring: true, text: `${kept.length === 1 ? `${whose} is kept for you` : whose} in ${where}${sections.length > 3 ? '…' : ''}` });
+  }
 
-  const review = info.held.find((change) => change.section)?.section || changed[0];
+  const review = info.held.find((change) => change.section)?.section || kept.at(-1)?.section || changed[0];
   return { items, actions: review ? [{ label: 'Review changes', to: { page: 'section', id: notebook, section: review } }] : [] };
 }
 
@@ -127,6 +141,10 @@ function times(n: number): string {
 
 function waits(n: number): string {
   return n === 1 ? '1 change waits for your review' : `${n} changes wait for your review`;
+}
+
+function keptText(n: number): string {
+  return n === 1 ? '1 version kept for you' : `${n} versions kept for you`;
 }
 
 export function plural(count: number, word: string): string {

@@ -252,7 +252,8 @@ export const TOOLS = {
       const previous = engine.noteAgentVisit(agent);
       if (read?.length) engine.markRead(agent, read.map((path) => sectionRef(engine, path)));
       // A chat's first map here has no last visit, so it gets what happened recently instead.
-      const caller = [youLine(agent, context.offer, context.readOnly), engine.sinceRead(agent), engine.wentIn(agent), ...(fresh ? engine.recently(agent) : [])].filter(Boolean);
+      const heard = engine.heardBy(agent);
+      const caller = [youLine(agent, context.offer, context.readOnly), heard.line, engine.sinceRead(agent, heard.blocks), engine.wentIn(agent), ...(fresh ? engine.recently(agent) : [])].filter(Boolean);
       const map = mapText(engine, previous ? await changeSummary(engine, previous) : [], context.notebooks, caller);
       return read?.length ? `${map}\n\n${readSections(engine, read)}` : map;
     },
@@ -442,9 +443,12 @@ export async function runTool(engine: Engine, agent: AgentRef, name: string, arg
     const instructions = engine.instructionsFor(actor, context.sharedInstructions, name === 'map');
     if (offer) engine.startVisit(actor, offer, mapReads(engine, own));
     const notice = name === 'map' ? context.notice : undefined;
-    // Labels go on lines of their own, after the reply, so no AI copies them into a block.
+    // Labels go on lines of their own, after the reply, so no AI copies them into a block. What the
+    // person did to this chat's work comes first, and 'since you read' doesn't name those blocks again.
+    const heard = name === 'map' ? undefined : engine.heardBy(actor);
     const notes = [
-      name === 'map' ? '' : engine.sinceRead(actor),
+      heard?.line ?? '',
+      heard ? engine.sinceRead(actor, heard.blocks) : '',
       name === 'map' ? '' : engine.wentIn(actor),
       problem ? `note: ${problem}` : '',
       !actor.visit && !problem && !offer && !definition.readOnly && engine.passesVisits(actor)

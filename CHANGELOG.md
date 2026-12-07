@@ -4,6 +4,40 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.7.1 (2026-12-07)
+
+**You and an AI on one paragraph**: nothing you or an AI writes is lost when you both edit the
+same paragraph.
+
+- **AIs wait while you type.** While you type in a paragraph, the editor tells Quillipi every two
+  seconds, and AIs leave that paragraph alone until four seconds after you stop: `✗ ^p1: Karan is
+  typing in it now, so nothing changed. Try again in a few seconds, or edit other blocks.` Before,
+  they were held off only for four seconds after a save, so an AI could change the paragraph while
+  you were still typing in it. A drawing open in the drawing editor is held the same way. Adding a
+  paragraph after yours still works.
+- **Your save merges word by word.** If an AI's edit of your paragraph gets in anyway (you were
+  offline, it came a moment before you started typing, Quillipi's room had napped), your save keeps
+  both: Claude's "solo founders" and your "quick" end up in one sentence, shown at once, with your
+  cursor where it was. Before, your save took the whole paragraph, and the AI's edit was lost
+  without a trace.
+- **Where you both changed the same words, yours stay, and the AI's are kept for you.** A
+  paperclip in the margin, beside the paragraph, opens a card with the difference (red yours,
+  green the AI's) and **Use Claude's**, **Merge** (its other changes in, your words where you both
+  changed them) or **Dismiss**. Use and Merge are your own edits, so Ctrl+Z undoes them. If you
+  deleted a paragraph an AI had just changed, it stays deleted and its version is kept, with **Put
+  it back**; if an AI deleted a paragraph you were editing, it stays, with **Delete it**. Up to 100
+  versions are kept, each for 30 days, and the bell rings for them, on Home too.
+- **The AI is told**, once, in its chat's next reply: `Karan's edit replaced yours in plan ^p1; your
+  version is kept for Karan.` It is also told when you undo its uncommitted changes, reject its
+  changes held for review, or undo its commit.
+- **Two of your windows** work the same way: the later save wins the same words, and the earlier
+  version is kept for you.
+- The editor shows changes from elsewhere by replacing only the words that differ, so your cursor
+  stays put, and in the cloud a save's answer always reaches the editor before news of anything
+  that happened after it.
+- Nothing to set up, no reconnecting, and the storage versions don't change: 0.7.0 keeps the new
+  records as they are, so going back still works.
+
 ## 0.7.0 (2026-12-07)
 
 **Clashes**: when two AIs edit one paragraph at once, both edits are kept, unless they changed

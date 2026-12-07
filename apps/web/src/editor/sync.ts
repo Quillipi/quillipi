@@ -1,4 +1,4 @@
-import { type Block, type SectionData, afterSave, mergeBlocks, sameBlocks } from '@inklog/core';
+import { type Block, type SectionData, TYPING_SIGNAL_MS, afterSave, rebase, sameBlocks } from '@inklog/core';
 import type { Editor } from '@tiptap/core';
 import type { Live } from '../api';
 import { docToBlocks, showBlocks } from './convert';
@@ -17,13 +17,19 @@ export async function saveOpenSections(): Promise<boolean> {
 }
 
 /**
- * Keeps one open section in step with Quillipi. Local edits are saved shortly after typing
- * stops. Changes from elsewhere (agents, other windows, other programs) are merged in block by
- * block, and where both touched the same block the person's unsaved edit wins.
+ * Keeps one open section in step with Quillipi. Local edits are saved shortly after typing stops,
+ * and while the person types, Quillipi is told which blocks, so AIs leave them alone. Changes from
+ * elsewhere (AIs, other windows, other programs) are merged in, word by word where both changed a
+ * block; where they can't be, the person's words stay and the block is pinned, so Quillipi keeps
+ * the other change for them. core/after-save.ts holds the rules.
  */
 export class SectionSync {
   /** The last version Quillipi confirmed, and its blocks. */
   private synced: { version: string; blocks: Block[] };
+  /** Blocks whose words the editor kept over a change it couldn't merge: the version each edit started from. */
+  private pins = new Map<string, Block>();
+  /** When Quillipi was last told the person is typing in each block. */
+  private signalled = new Map<string, number>();
   private timer?: ReturnType<typeof setTimeout>;
   /** The save on its way to Quillipi, if one is. */
   private saving?: Promise<void>;
@@ -51,6 +57,15 @@ export class SectionSync {
     this.timer = setTimeout(() => void this.save(), SAVE_DELAY_MS);
   }
 
+  /** The person is typing in these blocks: Quillipi hears it at most every TYPING_SIGNAL_MS for each. */
+  typing(blocks: readonly string[]): void {
+    const now = Date.now();
+    const due = blocks.filter((id) => now - (this.signalled.get(id) ?? 0) >= TYPING_SIGNAL_MS);
+    if (!due.length) return;
+    for (const id of due) this.signalled.set(id, now);
+    this.live.typing(this.section, due);
+  }
+
   /** Saves now; while a save is on its way, waits for that one, which saves again if needed. */
   save(): Promise<void> {
     clearTimeout(this.timer);
@@ -74,15 +89,21 @@ export class SectionSync {
   private async send(): Promise<void> {
     if (this.editor.isDestroyed) return;
     const blocks = docToBlocks(this.editor.state.doc);
-    if (sameBlocks(blocks, this.synced.blocks)) return this.onState('saved');
+    if (sameBlocks(blocks, this.synced.blocks)) {
+      // Nothing differs from Quillipi's text, so no block's words need keeping.
+      this.pins.clear();
+      return this.onState('saved');
+    }
 
     this.onState('saving');
+    const sent = { blocks, base: this.synced.blocks, pinned: [...this.pins.keys()] };
     try {
-      const reply = await this.live.save(this.section, this.synced.version, blocks);
+      const reply = await this.live.save(this.section, this.synced.version, blocks, [...this.pins.values()]);
       // Quillipi may have merged in changes this editor hadn't seen yet, or, after it restarted,
       // answered that it can't place this save. Either way the person's words are kept.
-      const next = afterSave(blocks, this.synced.blocks, reply, this.currentBlocks());
+      const next = afterSave(sent, this.synced.blocks, reply, this.currentBlocks(), this.pins);
       this.synced = next.synced;
+      this.pins = next.pins;
       if (next.show) this.show(next.show);
       this.onState('saved');
     } catch {
@@ -97,10 +118,11 @@ export class SectionSync {
 
   /** The section as Quillipi has it now, because of a change elsewhere or after reconnecting. */
   receive(version: string, blocks: Block[]): void {
-    const merged = mergeBlocks(this.synced.blocks, blocks, this.currentBlocks()).blocks;
+    const next = rebase(this.synced.blocks, blocks, this.currentBlocks(), this.pins);
     this.synced = { version, blocks };
-    this.show(merged);
-    if (!sameBlocks(merged, blocks)) this.edited();
+    this.pins = next.pins;
+    this.show(next.blocks);
+    if (!sameBlocks(next.blocks, blocks)) this.edited();
   }
 
   private currentBlocks(): Block[] {

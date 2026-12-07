@@ -5,6 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
+import { blockHash } from '@inklog/core';
 import { runTool } from '@inklog/engine';
 import { Engine } from '@inklog/engine';
 import { createMcpServer } from '@inklog/engine';
@@ -172,6 +173,24 @@ describe('server', () => {
     editor.socket.send(JSON.stringify({ type: 'save', request: 3, section: 'overview', base: before.version, blocks: 'not blocks' }));
     await until(() => editor.messages.some((message) => message.request === 3));
     expect(editor.messages.find((message) => message.request === 3)).toMatchObject({ type: 'error', error: 'That save was not a list of blocks.' });
+    editor.socket.close();
+  });
+
+  it('hears the typing signal on the WebSocket, answers nothing, and keeps AIs off that block; the conflict calls answer too', async () => {
+    const { engine, base, cookie } = await start();
+    const editor = await live(base, cookie);
+    const [heading] = engine.section('overview')!.blocks;
+    editor.socket.send(JSON.stringify({ type: 'typing', section: 'overview', blocks: [heading!.id] }));
+    const replace = { path: 'overview', ops: [{ op: 'replace', id: heading!.id, base: blockHash(heading!), text: 'Renamed' }] };
+    let reply = '';
+    for (let i = 0; i < 50 && !reply.includes('typing'); i++) {
+      reply = await runTool(engine, 'Claude via Claude Code', 'patch', replace);
+      if (!reply.includes('typing')) await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(reply).toBe(`✗ ^${heading!.id}: Karan is typing in it now, so nothing changed. Try again in a few seconds, or edit other blocks.`);
+    expect(editor.messages).toEqual([]);
+    const conflict = await fetch(`${base}/api/n/docs/conflict?id=nope`, { headers: { cookie } });
+    expect(await conflict.json()).toEqual({ error: 'That version is no longer kept.' });
     editor.socket.close();
   });
 
