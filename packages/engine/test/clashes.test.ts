@@ -193,7 +193,8 @@ describe('drawings, and sections, from the same read', () => {
     const clash = await runTool(engine, CHATGPT, 'patch', { path: 'plan', ops: [{ op: 'canvas', id: ids.canvas, base: now, relabel: [{ id: 'k1', label: 'Upload a meme' }] }] });
     expect(clash.split('\n')[0]).toBe(`✗ ^${ids.canvas}: Claude via claude.ai changed k1 in the drawing just now: renamed "Upload" to "Import"`);
     const same = await runTool(engine, CHATGPT, 'patch', { path: 'plan', ops: [{ op: 'canvas', id: ids.canvas, base: now, relabel: [{ id: 'k1', label: 'Import' }] }] });
-    expect(same).toBe(`✓ ^${ids.canvas} already says that: Claude via claude.ai made the same change just now`);
+    // Claude is still at work in the plan, which the reply says (since 0.7.3).
+    expect(same.split('\n')).toEqual([`✓ ^${ids.canvas} already says that: Claude via claude.ai made the same change just now`, 'here now: Claude via claude.ai in plan (just now)']);
   });
 
   it('tells a second AI making a section with the same title in that folder to write in the first', async () => {

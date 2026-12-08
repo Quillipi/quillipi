@@ -74,6 +74,7 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
   const compare = useApp((state) => state.compare);
   const pending = useApp((state) => state.info?.pending);
   const conflicts = useApp((state) => state.info?.conflicts);
+  const holds = useApp((state) => state.info?.holds);
   const headCommit = useApp((state) => state.info?.commits[0]?.oid);
   const [head, setHead] = useState(initial.head);
   const [compareBase, setCompareBase] = useState<Block[]>();
@@ -235,7 +236,7 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
         <div className="workspace" hidden={!showingDocument}>
           <div className="page">
             <Breadcrumb section={id} />
-            <Margin editor={editor} base={base} section={id} pending={pending ?? []} conflicts={conflicts ?? []} onRevert={revert} />
+            <Margin editor={editor} base={base} section={id} pending={pending ?? []} conflicts={conflicts ?? []} holds={holds ?? []} onRevert={revert} />
             <EditorContent editor={editor} className="document" />
             <SelectionMenu editor={editor} />
           </div>

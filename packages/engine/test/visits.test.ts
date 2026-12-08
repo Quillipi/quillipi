@@ -215,7 +215,11 @@ describe('since you read', () => {
     const section = engine.section('overview')!;
     engine.save('overview', section.version, [...section.blocks, { id: 'karanadd', type: 'p', text: 'Ask the landlord.' }]);
     const map = await runTool(engine, CLAUDE, 'map', { visit: one.visit });
-    expect(map.split('\n').slice(2, 4)).toEqual([`you: Claude via claude.ai · visit ${one.visit}`, `since you read: overview ^${price.id} deleted by your other chat ${two.visit} · overview ^karanadd new by Karan`]);
+    const [you, here, since] = map.split('\n').slice(2, 5);
+    expect([you, since]).toEqual([`you: Claude via claude.ai · visit ${one.visit}`, `since you read: overview ^${price.id} deleted by your other chat ${two.visit} · overview ^karanadd new by Karan`]);
+    // Who else is here comes between them (since 0.7.3).
+    expect(here).toMatch(/^here now: /);
+    for (const who of ['Karan typing in overview (just now)', `your other chat ${two.visit} in overview (just now)`, 'ChatGPT in overview (just now)']) expect(here).toContain(who);
   });
 
   it('says nothing of sections the chat didn’t read, or read again since', async () => {

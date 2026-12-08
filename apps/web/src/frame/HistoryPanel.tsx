@@ -2,9 +2,10 @@
  * The History panel, on the right of every page in a notebook (step 3.4c). Top to bottom:
  *
  * - Waiting for you: changes an AI wants to commit that need your approval, such as big deletions.
- * - Now: the uncommitted changes by section, each with its kind and who made it. A tick includes
- *   or leaves out a section or a single change; pressing a change shows it in the text. Under
- *   them, the message and Commit.
+ * - Now: the uncommitted changes by who made them, then by section, each with its kind. A tick
+ *   includes or leaves out someone's, a section's or a single change; pressing a change shows it
+ *   in the text. An AI's row has a ··· menu to undo all of its changes, which first shows what
+ *   goes back (since 0.7.3). Under them, the message and Commit.
  * - The history, newest first: every commit with its time, its message, who made it and its
  *   number. Its node's shape says who (a dot for you, a diamond for an AI) and its fill says
  *   whether GitHub has it yet. A commit opens in place: what it touched, and View this version,
@@ -13,8 +14,21 @@
  * It is beside the page on a wide screen, a drawer from the right on a narrower one and a sheet
  * from the bottom on a phone. Ctrl+Enter anywhere opens it with the caret in the message.
  */
-import { type Block, type CommitDetails, type CommitSummary, INSTRUCTIONS_CHANGE, LAYOUT_CHANGE, type Maker, type PendingChange, type RepoInfo, WORKING_MS, formatAgo, inlineToPlain } from '@inklog/core';
-import { ArrowLeftRight, ArrowUpDown, Check, ChevronRight, ChevronsRight, Copy, Eye, FileText, ExternalLink, FolderTree, type LucideIcon, Minus, PenLine, Plus, Search, Settings2, Sparkles, Undo2, X } from 'lucide-react';
+import {
+  type Block,
+  type CommitDetails,
+  type CommitSummary,
+  INSTRUCTIONS_CHANGE,
+  LAYOUT_CHANGE,
+  type Maker,
+  type PendingChange,
+  type RepoInfo,
+  type UndoPlan,
+  WORKING_MS,
+  formatAgo,
+  inlineToPlain,
+} from '@inklog/core';
+import { ArrowLeftRight, ArrowUpDown, Check, ChevronRight, ChevronsRight, Copy, Ellipsis, Eye, FileText, ExternalLink, FolderTree, type LucideIcon, Minus, PenLine, Plus, Search, Settings2, Sparkles, Undo2, X } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { api, untilAnswered } from '../api';
 import { cn } from '../lib/cn';
@@ -25,8 +39,10 @@ import { navigate, useRoute } from '../router';
 import { useApp, useShelf } from '../store';
 import { Button } from '../ui/Button';
 import { AgentMark, BackupLine, Face, Pill, Who } from '../ui/Marks';
+import { MenuButton } from '../ui/Menu';
 import { Drop } from '../ui/NotebookTile';
 import { Tooltip } from '../ui/Tooltip';
+import { undoneNote, undoWords } from '../undo';
 
 type Filter = 'all' | 'mine' | 'ai' | 'section';
 
@@ -289,6 +305,8 @@ function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook
   const [error, setError] = useState<string>();
   const [note, setNote] = useState<string>();
   const [expanded, setExpanded] = useState<string[]>([]);
+  /** The AI whose changes the undo card is open for, by name. */
+  const [undoing, setUndoing] = useState<string>();
   const changes = info.pending.filter((change) => !change.held);
   const included = changes.filter((change) => change.included);
   const order = useMemo(() => new Map(info.sections.map((section, index) => [section.id, index])), [info.sections]);
@@ -384,9 +402,10 @@ function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook
                   const on = list.filter((change) => change.included).length;
                   const name = owner.kind === 'person' ? 'You' : owner.name;
                   const working = owner.kind === 'agent' ? workingAgo(list, infoAt, now) : undefined;
+                  const idle = owner.kind === 'agent' && !working ? idleFor(list, infoAt, now) : undefined;
                   return (
                     <li key={key}>
-                      <div className="flex min-h-9 items-center gap-1 rounded-lg pr-2 pl-1 hover:bg-muted">
+                      <div className="flex min-h-9 items-center gap-1 rounded-lg pr-1 pl-1 hover:bg-muted">
                         <Tick
                           checked={on === list.length}
                           mixed={on > 0 && on < list.length}
@@ -396,13 +415,40 @@ function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook
                         />
                         <Face name={owner.kind === 'person' ? info.person.name : owner.name} agent={owner.kind === 'agent'} login={owner.kind === 'person' ? github : undefined} size={20} className="mr-0.5 ring-0" />
                         <span className={cn('min-w-0 flex-1 truncate text-[13px] font-semibold', owner.kind === 'agent' && 'text-agent')}>{name}</span>
-                        <span className="shrink-0 text-[12px] text-muted-foreground tabular-nums">{plural(list.length, 'change')}</span>
+                        <span className={cn('shrink-0 text-[12px] text-muted-foreground tabular-nums', owner.kind === 'person' && 'pr-1')}>{plural(list.length, 'change')}</span>
+                        {owner.kind === 'agent' && (
+                          <MenuButton
+                            label={`More for ${owner.name}’s changes`}
+                            align="end"
+                            items={[{ label: `Undo ${owner.name}’s changes…`, hint: 'Shows what goes back first', icon: <Undo2 />, onSelect: () => setUndoing(owner.name) }]}
+                            className="grid size-7 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent touch:size-10"
+                          >
+                            <Ellipsis className="size-4" aria-hidden="true" />
+                          </MenuButton>
+                        )}
                       </div>
                       {working && (
                         <p className="flex items-center gap-1.5 pb-1 pl-[42px] text-[12px] text-agent" role="status">
                           <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-agent-mark" aria-hidden="true" />
                           still working here · {working}
                         </p>
+                      )}
+                      {idle && (
+                        <p className="flex items-center gap-1.5 pb-1 pl-[42px] text-[12px] text-muted-foreground" role="status">
+                          <span className="size-1.5 shrink-0 rounded-full bg-faint" aria-hidden="true" />
+                          chat idle · {idle}
+                        </p>
+                      )}
+                      {undoing === owner.name && (
+                        <UndoCard
+                          name={owner.name}
+                          info={info}
+                          onClose={() => setUndoing(undefined)}
+                          onDone={(done) => {
+                            setUndoing(undefined);
+                            setNote(done);
+                          }}
+                        />
                       )}
                       <ul className="pl-6">{sectionRows(owner, key, sections)}</ul>
                     </li>
@@ -552,6 +598,81 @@ function WithOthers({ owner, makers }: { owner: Maker; makers: Maker[] }) {
       <span className="truncate">{others.join(', ')}</span>
     </span>
   );
+}
+
+/**
+ * The card that undoes one AI's uncommitted changes (since 0.7.3): it asks Quillipi what would go
+ * back, block by block, and says so, then Keep or Undo. The AI is told in its next reply.
+ */
+function UndoCard({ name, info, onClose, onDone }: { name: string; info: RepoInfo; onClose(): void; onDone(note: string): void }) {
+  const { title } = useTitles(info);
+  const [plan, setPlan] = useState<UndoPlan>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  // What goes back is worked out again when the changes do, so the card says what Undo will do.
+  const changed = info.pending.map((change) => `${change.section} ${change.key} ${change.makers.map((maker) => maker.name).join()}`).join('|');
+
+  useEffect(() => {
+    const stop = new AbortController();
+    untilAnswered((signal) => api.undoAiPlan(name, signal), stop.signal).then(setPlan, (failure: Error) => !stop.signal.aborted && setError(failure.message));
+    return () => stop.abort();
+  }, [name, changed]);
+
+  const undo = async () => {
+    setBusy(true);
+    try {
+      onDone(undoneNote(await api.undoAi(name)));
+    } catch (failure) {
+      setError((failure as Error).message);
+      setBusy(false);
+    }
+  };
+  const words = plan && undoWords(plan, title, info.person.name);
+
+  return (
+    <div role="dialog" aria-label={words?.title ?? `Undo ${name}’s changes`} className="mx-1 mt-1 mb-2 rounded-xl border border-border bg-background p-3 text-[12.5px] leading-snug shadow-pop">
+      {!plan && !error && <p className="text-muted-foreground">Looking at {name}’s changes…</p>}
+      {words && (
+        <>
+          <p className="text-[13px] font-semibold">{words.title}</p>
+          <ul className="mt-1.5 flex flex-col gap-1">
+            {words.lines.map((line, index) => (
+              <li key={`${plan!.lines[index]!.section} ${plan!.lines[index]!.block}`} className={cn('flex gap-1.5', plan!.lines[index]!.how === 'left' && 'text-muted-foreground')}>
+                <span aria-hidden="true" className="mt-[5px] size-1 shrink-0 rounded-full bg-current opacity-60" />
+                {line}
+              </li>
+            ))}
+          </ul>
+          {words.changes > 0 && <p className="mt-2 text-muted-foreground">{words.told}</p>}
+          <div className="mt-2.5 flex gap-1.5">
+            {words.changes > 0 ? (
+              <>
+                <Button size="sm" onClick={onClose}>
+                  Keep
+                </Button>
+                <Button size="sm" variant="primary" disabled={busy} onClick={() => void undo()}>
+                  Undo
+                </Button>
+              </>
+            ) : (
+              <Button size="sm" onClick={onClose}>
+                Close
+              </Button>
+            )}
+          </div>
+        </>
+      )}
+      {error && <ErrorLine>{error}</ErrorLine>}
+    </div>
+  );
+}
+
+/** How long an AI's chat has been quiet, when every one of these changes is from a chat quiet for 30 minutes or more: "45m", "2h"; else undefined. */
+function idleFor(list: readonly PendingChange[], infoAt: number, now: number): string | undefined {
+  if (!list.length || !list.every((change) => change.idle !== undefined)) return undefined;
+  const quiet = Math.min(...list.map((change) => change.idle!)) + (now - infoAt);
+  const minutes = Math.floor(quiet / 60_000);
+  return minutes < 60 ? `${minutes}m` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / (24 * 60))}d`;
 }
 
 /** How long ago an AI last changed any of these, while it may still be at work on them: "just now", "40s ago"; undefined once it isn't. */

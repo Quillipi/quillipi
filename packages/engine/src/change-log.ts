@@ -150,6 +150,27 @@ export class ChangeLog {
     return start === undefined ? undefined : entries.slice(start);
   }
 
+  /**
+   * A block's changes since its version at the last commit, or since it was added when it is new
+   * since (`committed` null), oldest first; undefined when the log doesn't reach back that far.
+   */
+  uncommitted(section: string, block: string, committed: string | null): LogEntry[] | undefined {
+    if (committed !== null) return this.since(section, block, committed);
+    const entries = this.sections.get(section)?.blocks[block] ?? [];
+    const added = entries.findLastIndex((entry) => entry.how === 'added');
+    return added < 0 ? undefined : entries.slice(added);
+  }
+
+  /** Every change to a block that is kept, oldest first. */
+  entries(section: string, block: string): readonly LogEntry[] {
+    return this.sections.get(section)?.blocks[block] ?? [];
+  }
+
+  /** The blocks of a section with changes in the log, by ID: for blocks no longer in it, such as one an AI deleted. */
+  blocks(section: string): string[] {
+    return Object.keys(this.sections.get(section)?.blocks ?? {});
+  }
+
   /** A block as it was at an earlier version, while that version is kept. */
   version(section: string, block: string, hash: string): Block | undefined {
     const kept = this.sections.get(section)?.versions[block]?.[hash];

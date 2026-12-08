@@ -164,6 +164,14 @@ export class EditorApi<Connection = unknown> {
         engine.rejectHeld(Number(index));
         return { ok: true };
       }
+      case 'GET undo-ai':
+        // What undoing one AI's uncommitted changes would do, for the History panel's card (since 0.7.3).
+        return engine.undoAiPlan(query('name'));
+      case 'POST undo-ai': {
+        const { name } = await readJson<{ name?: unknown }>(call);
+        if (typeof name !== 'string' || !name) throw new UserError('Say which AI’s changes to undo.');
+        return await engine.undoAi(name);
+      }
       case 'GET conflict': {
         // A version kept for the person, in full, for its card (since 0.7.1).
         const conflict = engine.conflict(query('id'));

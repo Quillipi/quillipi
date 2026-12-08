@@ -4,6 +4,47 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.7.3 (2026-12-09)
+
+**Who's here, who wrote what, and undo one AI**: with several AIs in one notebook, each sees who
+else is at work and where, and you can take one AI's work back out in one go.
+
+- **Here now.** map's header says who else is at work, the latest first: `here now: Karan typing in
+  start-here (just now) · ChatGPT in plan (1m ago)`. That is other chats that called in the last 5
+  minutes, with the section their last call named, and you while you typed in the last 5 minutes. A
+  patch's reply ends with the same line for the sections it edited, so an AI can work elsewhere
+  while another writes there.
+- **Who changed what.** read ends each section with its uncommitted blocks and who made them:
+  `uncommitted: ^p1 edited by ChatGPT 1m ago, you before · ^p9 new by Karan just now`. With `who:
+  true` it also says who last committed each block, grouped by commit, like `git blame`:
+  `committed: #158 by ChatGPT 2h ago: ^p1 ^p4 · #120 by Karan 3d ago: ^p2`. changes groups what
+  changed by who made it, others first and the chat itself last, as "you".
+- **Undo one AI.** In History's Now, an AI's row has a ··· menu with **Undo ChatGPT's changes…**. It
+  opens a card that says, paragraph by paragraph, what goes back: a paragraph only it changed goes
+  back as committed; where another AI or you wrote in it too, only its own words come out (where
+  that merges cleanly; else the card says why it stays); a paragraph another AI added and it
+  deleted comes back. Then Keep or Undo, and the AI is told in its next reply. Changes held for your
+  review keep their own Undo.
+- **Edit wars.** When two AIs keep putting a paragraph back to what it was before the other's
+  change, the second time within 10 minutes the paragraph is held for every AI for 10 minutes: `✗
+  ^p1: held for AIs for 9 more minutes, since Claude and ChatGPT kept undoing each other in it`. You
+  can still edit it. The bell rings ("Claude and ChatGPT keep undoing each other in a paragraph of
+  Plan. AIs can’t change it until 14:32; you still can."), on Home too, a ⏸ beside the paragraph
+  says the same on pointing, both AIs are told, and `quillipi calls` counts it.
+- **Limits.** One AI app may make 60 writing calls a minute and change 2,000 blocks an hour in one
+  notebook, all its chats together; past that, a call is refused, saying when to try again. Reading
+  is never limited. They are kept with the notebook's local state, so a cloud room's nap doesn't
+  reset them.
+- **Also:** "chat idle · 2h" under an AI in Now once its chats have been quiet for 30 minutes, in
+  place of "still working here". Deleting a section or a folder warns first when AIs have
+  uncommitted work there, which deleting would lose. An AI is told in its next reply when someone
+  else moved a section it had moved, and where it is now.
+- read takes one new argument, `who`. claude.ai keeps the tools it read first, even in new chats:
+  to get it there, remove the connector, add it again and start a new chat. Without that, nothing
+  else changes.
+- Nothing to set up, and the storage versions don't change: 0.7.2 keeps the new records as they
+  are, so going back still works.
+
 ## 0.7.2 (2026-12-08)
 
 **Words you write offline are never lost**, even when the page closes before they are saved.

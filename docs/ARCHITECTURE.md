@@ -68,6 +68,7 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
   editor/schema.ts  the document schema
   editor/blockIds.ts, convert.ts, sync.ts, Margin.tsx, FigureView.tsx, CanvasEditor.tsx
   kept.ts           the words on a version kept for the person, beside the margin's clip
+  undo.ts           the words on the card that undoes one AI's changes (History's Now)
   index.css         the look: colours and type as tokens for Tailwind, and a few base rules
   editor/editor.css the document's own styles: the page, figures, the margin, the drawing editor
   frame/            the rail, the panel, the switcher, the notebook's tree (NotebookTree), the
@@ -514,6 +515,111 @@ line back ──► SectionSync.catchUp: a save at once over the live connection
 - No storage version changes (library 2, room 2), and the engine is unchanged: the catch-up is an
   ordinary save, and one with nothing new changes nothing (`Engine.update` returns early).
 
+### Who is here, who wrote what, and undo one AI (since 0.7.3)
+
+Step M6a of Design: many AIs and people at once (the InkLog notebook). With several AIs in one
+notebook, each needs to see who else is at work, where, and who wrote what; the person needs to
+take one AI's work back out, stop two AIs fighting over a paragraph, and cap a runaway agent. Like
+the order register again: a board by the door says who is in the shop and at which shelf, every
+line has initials and the last signature on it, one salesperson's lines can be torn out, a referee
+tapes a line shut when two salespeople keep crossing each other out, and each salesperson may
+write only so many slips an hour.
+
+```
+map ───────── you: Claude · visit v7k2
+              here now: Karan typing in start-here (just now) · ChatGPT in plan (1m ago)
+read ──────── ^p1 p @a1b2c3 …            uncommitted: ^p1 edited by ChatGPT 1m ago, you before
+              who: true ─────────────── committed: #158 by ChatGPT 2h ago: ^p1 ^p4 · #120 by Karan …
+changes ───── grouped by who: ChatGPT (#158, uncommitted): … · Karan (uncommitted): … · you (#159): …
+an AI's revert of another's change, twice in 10 min ── the block held for AIs for 10 min (⏸, bell)
+60 writing calls a minute, 2,000 blocks an hour per app ── then refused, saying when to try again
+```
+
+- **Here now** (`Engine.hereNow`). Each chat's visit record keeps the section its last call named
+  (`VisitRecord.where`, from map's `read`, read's and patch's paths and commit's `sections`, set by
+  `runTool`) and the name its app went by (`name`, so an AI that only read is named, not shown by
+  its connection). map's header has one line after `you:` and the notes of what the person did:
+  other chats that called in the last 5 minutes, with where, and the person while they typed or
+  saved in the last 5 minutes (`personHere`, from the typing signal and saves; in memory, so a nap
+  forgets it), the latest first, at most six and then "and 2 more". A visit map handed out that
+  nobody passed back isn't at work, nor is an app's shared visit v0 whose last call was the map that
+  handed a new chat its visit (`VisitRecord.handed`, cleared by its next call). A patch's reply ends
+  with the same line, only for the sections it edited, when it applied.
+- **Who changed what** (`uncommittedLine`, `blameLine`, `blame`). read ends each section, and each
+  section map's `read` reads, with its uncommitted blocks in the section's order, the deleted last:
+  what happened (edited, new, deleted, moved), the last maker as the reader reads it (you, your
+  other chat v9pq, or a name), when (from the change log; a move isn't in it, so it has no time),
+  the earlier makers ("you before"), and "held for Karan's review". `read`'s `who: true` adds who
+  last committed each block that is in the last commit, grouped by commit, newest first: `blame`
+  follows the section's file back through history, and through moves (`fileAt` finds its file by
+  the ID in its front matter), reading only the commits that changed it or one of its drawings
+  (whose shapes live in `canvas/<id>.json`), at most 500 back, and keeps the answer until the next
+  commit (20 sections). A block further back is "earlier"; a commit of the chat's own is "you".
+- **changes, grouped by who** (`changesText` in `agent.ts`, `Engine.changedBy`). The same block
+  diff as before, from a commit to now, each change put under whoever made it last: the last maker
+  of an uncommitted change, else the newest commit after `from` that changed it, found by reading
+  only the files each commit changed (`commitChanges`), at most 50 commits back ("#120 or earlier"
+  past that). A section moved to another folder goes under who moved it: the arrangement's last
+  maker while it is uncommitted, else the commit. Others come first, in the order they appear, and
+  the chat itself last, as "you"; the commit is named by number, a last visit's too.
+- **Undo one AI** (`Engine.undoAiPlan`, `undoAi`; the editor's `GET undo-ai?name=` and `POST
+  undo-ai {name}`). The AI is named as the app shows it, so every chat of its app goes together
+  (`keysNamed`). For each uncommitted change it made that isn't held for review: a block only it
+  changed goes back as committed (`stagedBlocks` from the blocks now to the last commit's, as
+  `rejectHeld` does): edited back, added gone, deleted back where it was, moved back. Where others
+  changed the block too, its own changes come out one by one, newest first, each a three-way merge
+  (`mergeBlock`) against its versions before and after, which the change log keeps; a deletion of
+  its is put back as it was. The block stays as it is, and the card says why, when someone changed
+  the same words (`same-words`), it made the block and others wrote in it after (`made-by-it`),
+  someone else deleted it after (`deleted-by-other`), it only moved it (`moved`), or the version
+  from before its change isn't kept any more (`not-kept`, as for work from before 0.7.0). A block
+  someone else added since the last commit and it deleted has no pending change, so it is found in
+  the change log: its last entry a deletion by this AI after the last commit was asked for
+  (`LocalState.committedN`, the change count then, set by every commit), with earlier entries by
+  others; it comes back with its version, after the block before it then, and its other makers. A
+  section it made with nothing else in it goes. The folders and order go back to the last commit's
+  when it alone changed them (`undoArrangement` from the last commit, and the moves it made aren't
+  told as the person's). Everything is the person's change: the blocks that still differ from the
+  last commit have the person among their makers, so the person commits them, and the AI isn't
+  among them any more, so it isn't credited for words that are gone. Its chats are told once:
+  `Karan undid your uncommitted changes to plan ^p1.` (or "to marketing", or "to the folders and
+  order"). The plan (`UndoPlan`, `UndoLine` in core's protocol) says what happens to each block;
+  the app's `undo.ts` words it, and the card is worked out again when the changes do.
+- **The edit-war guard** (`watchReverts`, `hold`). When an AI's change to a block makes it exactly
+  what it was before the change just before it, by another chat (its @hash after is that change's
+  @hash before, in the change log), it is a revert (`LocalState.reverts`, kept 10 minutes, at most
+  100). The second revert between the same two chats on one block within 10 minutes of the first
+  holds the block for every AI for 10 minutes (`LocalState.holds`, at most 50; `RepoInfo.holds`
+  while they last, with both AIs' names). An AI's op on a held block is refused op by op, as the
+  typing guard's are: `✗ ^p1: held for AIs for 9 more minutes, since you and ChatGPT kept undoing
+  each other in it…`, then `Send the call again without op 2.`; an insert after it still works, and
+  the person can edit it. Both chats are told once while the hold lasts (`Heard.what: 'held'`). Two
+  chats of one app count as two, and are named "two chats of Codex". The call log counts the holds a
+  call started (`CallRecord.frozen`, which `quillipi calls` sums). The very same call sent again
+  within 5 minutes is still taken for an app's retry, as since 0.7.0.
+- **Limits per AI app** (`useWriting`, `useBlocks`). Every writing call (patch, commit, organize)
+  first counts against its app, all its chats together: at most 60 in a minute and 2,000 changed
+  blocks in an hour per notebook; past either, the call is refused before it runs, saying when to
+  try again (`Try again in 39 seconds.`). Kept in local state (`LocalState.usage`: the last minute's
+  call times and the last hour's blocks per minute, per app at work), so a cloud room's nap doesn't
+  reset them. The person and reading are never limited; new notebooks stay at 20 a day.
+- **In the app.** History's Now gives an AI's row a ··· menu (`MenuButton`, as the Agents page's
+  rows) with Undo <name>'s changes…, which opens the card under the row: one line per block, "<name>
+  is told in its next reply.", Keep and Undo; the panel then says what was done (`undoneNote`).
+  "chat idle · 2h" replaces "still working here" once every change in the row is from a chat quiet
+  for 30 minutes (`PendingChange.idle`, from the chat's last call, or its last change). The margin
+  draws a ⏸ beside a held paragraph, stacked with the clips, saying on pointing "Held for AIs until
+  14:32: Claude and ChatGPT kept undoing each other here. You can edit it." (`holdSentence`); a tap
+  opens the same in a card, the time in its title (`holdWords`). The bell says so too, in the
+  notebook and on Home (`NotebookSummary.holds`); both draw again when a hold ends. The Delete
+  dialog warns when AIs have uncommitted work in the section or folder.
+- **Moves told.** Who last moved each section is kept until the arrangement is committed
+  (`LocalState.moves`, a week at most): when someone else moves it after an AI did, that AI's chat
+  is told in its next reply, `ChatGPT moved pricing after you moved it; it is in research/ now.`
+- No storage version changes (library 2, room 2): an older Quillipi keeps local state's new fields
+  as they are, so going back is possible (checked under `wrangler dev`: 0.7.3 held a block, then
+  0.7.2 opened the same state, wrote and committed, then 0.7.3 still had the hold).
+
 ### The editor's addresses
 
 `EditorApi` (`packages/engine/src/editor-api.ts`) answers everything the editor asks of a
@@ -527,7 +633,7 @@ editor's files and its sockets.
 /n/<id>/s/<section>         a section, in the editor
 /api/n/<id>/<call>          repo, overview, visit, details, section, snapshot, agent-view,
                             sections, organize, delete, commit, include, held, undo,
-                            instructions, assets
+                            undo-ai, conflict, instructions, assets
 /api/n/<id>/files/<path>    images and drawings, only from assets/ and canvas/
 /api/n/<id>/ws              the live connection: saves out, changes from elsewhere in
 /api/notebooks              the notebooks this Quillipi serves; on a laptop, its one
@@ -794,7 +900,7 @@ and each tool's description are the agent's manual (`packages/engine/src/agent.t
   else its name. On a laptop that name is also its connection (`agentActor`), so two apps are told
   apart by name there; in the cloud the door names each app's sign-in (below).
 - Every call is logged in `.inklog/calls/`; `inklog calls` sums the log up, with the edits merged
-  and refused for a clash (since 0.7.0).
+  and refused for a clash (since 0.7.0) and the blocks held for an edit war (since 0.7.3).
 - Everything an agent reads is generated from the files by code, so it can't drift.
 - After a patch, the reply lists blocks in other sections that mention the same key terms, so
   related sections stay consistent.

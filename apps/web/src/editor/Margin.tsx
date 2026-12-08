@@ -3,15 +3,19 @@
  * marker where blocks were removed. Clicking one opens a card that shows the change and can
  * revert it or leave it out of the next commit. A clip marks a version kept for the person
  * (since 0.7.1), where their edit and another's couldn't both stay: its card shows the
- * difference and can use it, merge it or dismiss it. The margin measures block positions; the
- * document changes only through those buttons, as the person's own edits.
+ * difference and can use it, merge it or dismiss it. A ⏸ marks a paragraph held for AIs after
+ * two of them kept undoing each other (since 0.7.3), until AIs may change it again. The margin
+ * measures block positions; the document changes only through those buttons, as the person's
+ * own edits.
  */
-import { type Block, type Conflict, type ConflictDetails, type PendingChange, diffBlocks, diffCanvas, mergeBlockKeeping, plainText, removalKey, wordDiff } from '@inklog/core';
+import { type Block, type Conflict, type ConflictDetails, type Hold, type PendingChange, diffBlocks, diffCanvas, mergeBlockKeeping, plainText, removalKey, wordDiff } from '@inklog/core';
 import type { Editor } from '@tiptap/core';
 import { useEffect, useRef, useState } from 'react';
 import { api, untilAnswered } from '../api';
 import { clipLabel, keptWords, withBlock } from '../kept';
 import { aiNames, lastAi, listed, madeBy } from '../makers';
+import { holdSentence, holdWords, holdsNow, nextHoldEnd } from '../news';
+import { Tooltip } from '../ui/Tooltip';
 import { docToBlocks, showBlocks } from './convert';
 
 type Kind = 'added' | 'modified' | 'moved' | 'removed';
@@ -52,24 +56,28 @@ interface MarginProps {
   pending: PendingChange[];
   /** Versions kept for the person, in every section; the margin shows this section's. */
   conflicts?: Conflict[];
+  /** Paragraphs held for AIs after an edit war, in every section; the margin shows this section's while they last. */
+  holds?: Hold[];
   /** For a past commit: changes are shown, with no actions. */
   readOnly?: boolean;
   onRevert?: (keys: string[]) => void;
 }
 
-/** A kept version's clip, where its block is, or where it was. */
-interface Clip {
-  conflict: Conflict;
-  top: number;
-}
+/** A kept version's clip, where its block is, or where it was; or a held paragraph's ⏸, by it. */
+type Clip = { conflict: Conflict; top: number } | { hold: Hold; top: number };
 
-export function Margin({ editor, base, section, pending, conflicts = [], readOnly = false, onRevert }: MarginProps) {
+export function Margin({ editor, base, section, pending, conflicts = [], holds = [], readOnly = false, onRevert }: MarginProps) {
   const [marks, setMarks] = useState<MarginMark[]>([]);
   const [clips, setClips] = useState<Clip[]>([]);
   const [openKey, setOpenKey] = useState<string>();
+  const [, setTick] = useState(0);
   const column = useRef<HTMLDivElement>(null);
+  const now = Date.now();
   const kept = readOnly ? [] : conflicts.filter((conflict) => conflict.section === section);
-  const keptKey = kept.map((conflict) => `${conflict.id} ${conflict.block} ${conflict.after}`).join(',');
+  const held = readOnly ? [] : holdsNow({ holds }, now).filter((hold) => hold.section === section);
+  const keptKey = [...kept.map((conflict) => `${conflict.id} ${conflict.block} ${conflict.after}`), ...held.map((hold) => `${hold.block} ${hold.until}`)].join(',');
+  // A ⏸ goes when its hold ends, though nothing else changes then.
+  const ends = nextHoldEnd(held, now);
 
   useEffect(() => {
     let frame = 0;
@@ -78,7 +86,7 @@ export function Margin({ editor, base, section, pending, conflicts = [], readOnl
       frame = requestAnimationFrame(() => {
         if (!column.current) return;
         setMarks(measureMarks(editor, base, column.current));
-        setClips(measureClips(editor, kept, column.current));
+        setClips(measureClips(editor, kept, held, column.current));
       });
     };
     measure();
@@ -90,29 +98,51 @@ export function Margin({ editor, base, section, pending, conflicts = [], readOnl
       editor.off('update', measure);
       resizes.disconnect();
     };
-    // `kept` is a new list each time; keptKey says when it really changed.
+    // `kept` and `held` are new lists each time; keptKey says when they really changed.
   }, [editor, base, keptKey]);
+
+  useEffect(() => {
+    if (ends === undefined) return;
+    const timer = setTimeout(() => setTick((tick) => tick + 1), ends - Date.now() + 50);
+    return () => clearTimeout(timer);
+  }, [ends]);
 
   const changes = new Map(pending.filter((change) => change.section === section).map((change) => [change.key, change]));
   const keysOf = (mark: MarginMark) => (mark.kind === 'removed' ? mark.blocks.map((block) => removalKey(block.id)) : [mark.key]);
   const open = marks.find((mark) => mark.key === openKey);
-  const openClip = clips.find((clip) => `kept:${clip.conflict.id}` === openKey);
+  const openClip = clips.find((clip): clip is Extract<Clip, { conflict: Conflict }> => 'conflict' in clip && `kept:${clip.conflict.id}` === openKey);
+  const openHold = clips.find((clip): clip is Extract<Clip, { hold: Hold }> => 'hold' in clip && `hold:${clip.hold.block}` === openKey && clip.hold.until > now);
 
   return (
     <div className="margin" ref={column}>
-      {clips.map(({ conflict, top }) => (
-        <button
-          key={conflict.id}
-          type="button"
-          className={`kept-clip${conflict.by.kind === 'agent' ? ' by-agent' : ''}`}
-          style={{ top }}
-          aria-label={clipLabel(conflict)}
-          aria-expanded={openKey === `kept:${conflict.id}`}
-          onClick={() => setOpenKey(openKey === `kept:${conflict.id}` ? undefined : `kept:${conflict.id}`)}
-        >
-          <ClipIcon />
-        </button>
-      ))}
+      {clips.map((clip) =>
+        'conflict' in clip ? (
+          <button
+            key={clip.conflict.id}
+            type="button"
+            className={`kept-clip${clip.conflict.by.kind === 'agent' ? ' by-agent' : ''}`}
+            style={{ top: clip.top }}
+            aria-label={clipLabel(clip.conflict)}
+            aria-expanded={openKey === `kept:${clip.conflict.id}`}
+            onClick={() => setOpenKey(openKey === `kept:${clip.conflict.id}` ? undefined : `kept:${clip.conflict.id}`)}
+          >
+            <ClipIcon />
+          </button>
+        ) : clip.hold.until > now ? (
+          <Tooltip key={`hold:${clip.hold.block}`} label={holdSentence(clip.hold)} side="left">
+            <button
+              type="button"
+              className="hold-mark"
+              style={{ top: clip.top }}
+              aria-label={holdSentence(clip.hold)}
+              aria-expanded={openKey === `hold:${clip.hold.block}`}
+              onClick={() => setOpenKey(openKey === `hold:${clip.hold.block}` ? undefined : `hold:${clip.hold.block}`)}
+            >
+              <PauseIcon />
+            </button>
+          </Tooltip>
+        ) : null,
+      )}
       {marks.map((mark) => {
         const change = changes.get(keysOf(mark)[0]);
         const ais = change ? aiNames(change.makers) : [];
@@ -130,6 +160,7 @@ export function Margin({ editor, base, section, pending, conflicts = [], readOnl
         );
       })}
       {openClip && <KeptCard key={openClip.conflict.id} clip={openClip} editor={editor} onClose={() => setOpenKey(undefined)} />}
+      {openHold && <HoldCard hold={openHold.hold} top={openHold.top} onClose={() => setOpenKey(undefined)} />}
       {open && (
         <ChangeCard
           mark={open}
@@ -153,8 +184,11 @@ export function Margin({ editor, base, section, pending, conflicts = [], readOnl
 const CLIP_DROP = 14;
 const CLIP_GAP = 20;
 
-/** Where each kept version's clip goes: by its block, else where its block was, after the block it followed, else at the top. */
-function measureClips(editor: Editor, conflicts: readonly Conflict[], column: HTMLElement): Clip[] {
+/**
+ * Where each kept version's clip goes: by its block, else where its block was, after the block it
+ * followed, else at the top; and each held paragraph's ⏸, by its block, while it is in the page.
+ */
+function measureClips(editor: Editor, conflicts: readonly Conflict[], holds: readonly Hold[], column: HTMLElement): Clip[] {
   const origin = column.getBoundingClientRect().top;
   const offsets = new Map<string, number>();
   editor.state.doc.forEach((node, offset) => offsets.set(node.attrs.id, offset));
@@ -164,16 +198,30 @@ function measureClips(editor: Editor, conflicts: readonly Conflict[], column: HT
     if (!(dom instanceof HTMLElement)) return undefined;
     return (dom.matches('[data-block-id]') ? dom : (dom.querySelector('[data-block-id]') ?? dom)).getBoundingClientRect();
   };
-  const placed = conflicts
-    .map((conflict) => {
+  const placed: Clip[] = [
+    ...conflicts.map((conflict) => {
       const own = box(conflict.block);
       const before = own ? undefined : box(conflict.after);
       return { conflict, top: own ? own.top - origin + CLIP_DROP : before ? before.bottom - origin : CLIP_DROP };
-    })
-    .sort((a, b) => a.top - b.top);
+    }),
+    ...holds.flatMap((hold) => {
+      const own = box(hold.block);
+      return own ? [{ hold, top: own.top - origin + CLIP_DROP }] : [];
+    }),
+  ].sort((a, b) => a.top - b.top);
   // Clips close together go one under the other, so each can be pressed.
   for (let index = 1; index < placed.length; index++) placed[index]!.top = Math.max(placed[index]!.top, placed[index - 1]!.top + CLIP_GAP);
   return placed;
+}
+
+/** Two bars, as on a pause button: AIs are paused on this paragraph. */
+function PauseIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" fill="currentColor">
+      <rect x="6" y="5" width="4.2" height="14" rx="1.4" />
+      <rect x="13.8" y="5" width="4.2" height="14" rx="1.4" />
+    </svg>
+  );
 }
 
 /** A paperclip: the other version is kept on a slip clipped to the page. */
@@ -190,7 +238,26 @@ function ClipIcon() {
  * done with it. Use, Merge, Put it back and Delete it change the page as the person's own edits, so
  * Ctrl+Z undoes them; then the version is no longer kept.
  */
-function KeptCard({ clip, editor, onClose }: { clip: Clip; editor: Editor; onClose(): void }) {
+/** The card a ⏸ opens: until when the paragraph is held for AIs, and why. */
+function HoldCard({ hold, top, onClose }: { hold: Hold; top: number; onClose(): void }) {
+  const words = holdWords(hold);
+  return (
+    <div className="change-card hold-card" role="dialog" aria-label={words.title} style={{ top: Math.max(0, top - 8) }}>
+      <header>
+        <strong className="by-agent-label hold-title">
+          <PauseIcon />
+          {words.title}
+        </strong>
+        <button type="button" className="icon" aria-label="Close" onClick={onClose}>
+          ×
+        </button>
+      </header>
+      <p>{words.line}</p>
+    </div>
+  );
+}
+
+function KeptCard({ clip, editor, onClose }: { clip: Extract<Clip, { conflict: Conflict }>; editor: Editor; onClose(): void }) {
   const { conflict } = clip;
   const [details, setDetails] = useState<ConflictDetails>();
   const [error, setError] = useState<string>();

@@ -164,4 +164,24 @@ describe('a person and an AI in the room (M5)', () => {
     expect(engine.section('overview')!.blocks[0]!.text).toBe('Gym rollup');
     expect((await notebook.summary()).kept).toBe(1);
   });
+
+  it('tells the library of a paragraph held for AIs after an edit war, for Home’s bell', async () => {
+    const notebook = new NotebookHost(new DurableStore(nodeSql(), OWNER), 'inklog-notebook-test', OWNER);
+    const engine = await notebook.open();
+    const claude = { kind: 'agent' as const, agent: AGENT, connection: 'c1aaaaaa', visit: 'vcla1' };
+    const gpt = { kind: 'agent' as const, agent: 'ChatGPT', connection: 'c2bbbbbb', visit: 'vgpt1' };
+    const title = engine.section('overview')!.blocks[0]!.text;
+    const set = (ai: typeof claude, from: string, to: string) => {
+      const heading = engine.section('overview')!.blocks[0]!;
+      return notebook.runTool(ai, 'patch', { path: 'overview', visit: ai.visit, ops: [{ op: 'replace', id: heading.id, base: blockHash(heading), find: from, with: to }] });
+    };
+    await set(claude, title, 'Gym plan');
+    await set(gpt, 'Gym plan', title);
+    expect((await notebook.summary()).holds).toBeUndefined();
+    // ChatGPT undid Claude's title; Claude putting it back is the second revert, sent another way than
+    // its first call, which would otherwise count as that call sent again.
+    const heading = engine.section('overview')!.blocks[0]!;
+    await notebook.runTool(claude, 'patch', { path: 'overview', visit: claude.visit, ops: [{ op: 'replace', id: heading.id, base: blockHash(heading), text: 'Gym plan' }] });
+    expect((await notebook.summary()).holds).toEqual([{ section: 'overview', title: 'Gym plan', ais: ['ChatGPT', AGENT], until: expect.any(Number) }]);
+  });
 });

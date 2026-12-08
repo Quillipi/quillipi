@@ -1,7 +1,7 @@
 /** The bell's "since your last visit", Home's backup meter, the notebooks' order and the Get started card (news.ts), which need no browser. */
 import type { BackupState, NotebookCard, NotebookSummary, RepoInfo } from '@inklog/core';
 import { describe, expect, it } from 'vitest';
-import { backupDetail, backups, getStarted, homeNews, madeByAgent, notebookNews, sortNotebooks } from '../src/news';
+import { backupDetail, backups, getStarted, holdSentence, holdWords, homeNews, madeByAgent, nextHoldEnd, notebookNews, sortNotebooks } from '../src/news';
 
 const HOUR = 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 10, 15, 12);
@@ -128,6 +128,36 @@ describe("Home's bell and kept versions", () => {
     const news = homeNews([card('gym', { kept: 2 }), card('kimet', { kept: 1 }), card('old', { kept: 3 }, { archived: true })], NOW - HOUR, NOW);
     expect(news.items).toEqual([{ key: 'kept', agent: false, ring: true, text: '3 versions kept for you in Gym and Kimet' }]);
     expect(news.actions).toEqual([{ label: 'Open Gym', to: { page: 'notebook', id: 'gym', folder: '' } }]);
+  });
+});
+
+describe('the bell and a paragraph held for AIs after an edit war (0.7.3)', () => {
+  const clock = (at: number) => `${new Date(at).getUTCHours()}:${String(new Date(at).getUTCMinutes()).padStart(2, '0')}`;
+  const hold = (until: number, ais: [string, string] = ['Claude', 'ChatGPT']) => ({ section: 'plan', block: 'b1', until, ais });
+
+  it('rings in the notebook while the hold lasts, saying who, where and until when, and leads to it', () => {
+    const news = notebookNews(info({ holds: [hold(NOW + 10 * 60_000)] }), 'gym', NOW, NOW, clock);
+    expect(news.items).toEqual([{ key: 'hold:plan:b1', agent: true, ring: true, text: 'Claude and ChatGPT keep undoing each other in a paragraph of Plan. AIs can’t change it until 12:10; you still can.' }]);
+    expect(news.actions).toEqual([{ label: 'Review changes', to: { page: 'section', id: 'gym', section: 'plan' } }]);
+    // Once it ends, it isn't news.
+    expect(notebookNews(info({ holds: [hold(NOW)] }), 'gym', NOW, NOW, clock).items).toEqual([]);
+    expect(notebookNews(info({ holds: [hold(NOW + 60_000, ['Codex', 'Codex'])] }), 'gym', NOW, NOW, clock).items[0]!.text).toMatch(/^Two chats of Codex keep undoing each other/);
+  });
+
+  it('rings on Home too, naming the notebook, and leads to the section when nothing waits for review', () => {
+    const cards = [card('gym', { holds: [{ section: 'plan', title: 'Plan', ais: ['Claude', 'ChatGPT'], until: NOW + 5 * 60_000 }] }), card('kimet', { holds: [{ section: 'x', title: 'X', ais: ['A', 'B'], until: NOW - 1 }] })];
+    const news = homeNews(cards, NOW - HOUR, NOW, clock);
+    expect(news.items.map((item) => [item.text, item.ring])).toEqual([['Claude and ChatGPT keep undoing each other in a paragraph of Plan, in Gym. AIs can’t change it until 12:05; you still can.', true]]);
+    expect(news.actions[0]).toEqual({ label: 'Review', to: { page: 'section', id: 'gym', section: 'plan' } });
+  });
+
+  it('says in the margin when AIs may change it again and why, and knows when the next hold ends', () => {
+    expect(holdSentence(hold(NOW + 10 * 60_000), clock)).toBe('Held for AIs until 12:10: Claude and ChatGPT kept undoing each other here. You can edit it.');
+    expect(holdSentence(hold(NOW + 10 * 60_000, ['Codex', 'Codex']), clock)).toBe('Held for AIs until 12:10: two chats of Codex kept undoing each other here. You can edit it.');
+    // The card says the time once, in its title.
+    expect(holdWords(hold(NOW + 10 * 60_000), clock)).toEqual({ title: 'Held for AIs until 12:10', line: 'Claude and ChatGPT kept undoing each other here. You can edit it.' });
+    expect(nextHoldEnd([hold(NOW - 1), hold(NOW + 20), hold(NOW + 10)], NOW)).toBe(NOW + 10);
+    expect(nextHoldEnd([hold(NOW - 1)], NOW)).toBeUndefined();
   });
 });
 

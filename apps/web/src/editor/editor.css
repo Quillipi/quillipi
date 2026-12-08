@@ -499,6 +499,39 @@
   outline-offset: 1px;
 }
 
+/* A paragraph held for AIs after an edit war: a ⏸ in the clip's place, in the AI's orange, until AIs may change it again. */
+.margin .hold-mark {
+  position: absolute;
+  z-index: 1;
+  right: 17px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--agent-mark) 12%, transparent);
+  color: var(--agent-mark);
+  cursor: pointer;
+}
+
+.margin .hold-mark:hover,
+.margin .hold-mark[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--agent-mark) 22%, transparent);
+}
+
+.margin .hold-mark:focus-visible {
+  outline: 2px solid var(--agent-mark);
+  outline-offset: 1px;
+}
+
+.hold-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .kept-legend {
   font: 12px var(--sans);
 }

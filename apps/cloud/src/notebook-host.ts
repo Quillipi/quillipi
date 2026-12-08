@@ -222,6 +222,8 @@ export class NotebookHost {
       agentUncommitted: info.pending.filter((change) => change.by.includes('agent')).length,
       held: info.held.length,
       ...(info.conflicts?.length ? { kept: info.conflicts.length } : {}),
+      // Blocks held for AIs after an edit war, while the hold lasts: Home's bell says so (since 0.7.3).
+      ...(info.holds?.length ? { holds: info.holds.map((hold) => ({ section: hold.section, title: places.get(hold.section)?.title ?? hold.section, ais: hold.ais, until: hold.until })) } : {}),
       recent,
       agentCommits: info.commits
         .filter((commit) => commit.agent)

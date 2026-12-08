@@ -75,6 +75,63 @@ export interface PendingChange {
    * milliseconds that lasts. Until then it starts unticked for the person's commit (since 0.6.2).
    */
   working?: number;
+  /**
+   * The AI chat that changed it last hasn't called for 30 minutes or more: for how many
+   * milliseconds, so the app can say "chat idle" in place of "still working here" (since 0.7.3).
+   */
+  idle?: number;
+}
+
+/**
+ * A block held for AIs after an edit war (since 0.7.3): two AIs kept putting it back to what it
+ * was before the other's change, so no AI may change it until `until`. The person still can.
+ */
+export interface Hold {
+  section: string;
+  block: string;
+  /** Until when, in milliseconds since 1970. */
+  until: number;
+  /** The two AIs that kept undoing each other, by name: the same name twice for two chats of one app. */
+  ais: [string, string];
+}
+
+/**
+ * What undoing one AI's uncommitted changes does to one block (since 0.7.3), or to the folders
+ * and order (`block` ""), for the History panel's card and its answer.
+ *
+ * - `back`: only this AI changed it, so it goes back to how it was committed. `change` says how
+ *   it had changed it: an edited block goes back, an added one goes (`section`: the whole section
+ *   it made), a deleted one comes back, a moved one goes back to its place.
+ * - `own`: others changed it too, so only this AI's own words come out (`others`, and `after`
+ *   when one of them changed it after this AI).
+ * - `restored`: a block someone else wrote, not committed yet, which this AI deleted: it comes back.
+ * - `left`: it stays as it is, and `why` says why.
+ */
+export interface UndoLine {
+  section: string;
+  block: string;
+  how: 'back' | 'own' | 'restored' | 'left';
+  change?: 'edited' | 'added' | 'deleted' | 'moved' | 'section';
+  /** Its first words, for people; for the folders and order, nothing. */
+  words: string;
+  /** Who else changed it, by name; the person by theirs. */
+  others?: string[];
+  /** One of the others changed it after this AI. */
+  after?: boolean;
+  /**
+   * For `left`: others changed the same words (`same-words`); this AI made the block and others wrote
+   * in it after (`made-by-it`); someone else deleted it after (`deleted-by-other`); this AI only moved
+   * it (`moved`); the version from before its change is no longer kept (`not-kept`); or, for the
+   * folders and order, others changed them too (`others`).
+   */
+  why?: 'same-words' | 'made-by-it' | 'deleted-by-other' | 'moved' | 'not-kept' | 'others';
+}
+
+/** Undoing one AI's uncommitted changes: what it does, or did, block by block. */
+export interface UndoPlan {
+  /** The AI, by name. */
+  name: string;
+  lines: UndoLine[];
 }
 
 export interface CommitSummary {
@@ -136,6 +193,8 @@ export interface RepoInfo {
   agents: string[];
   /** Versions kept for the person, newest last (since 0.7.1). */
   conflicts?: Conflict[];
+  /** Blocks held for AIs after an edit war, until a time not yet past when the info was made (since 0.7.3). */
+  holds?: Hold[];
   remote?: RemoteStatus;
   /** How the notebook's backup to GitHub stands, where it has one (the cloud). */
   backup?: BackupState;
@@ -318,6 +377,8 @@ export interface NotebookSummary {
   held: number;
   /** Versions kept for the person, when their edit and another's met in one block (since 0.7.1). */
   kept?: number;
+  /** Blocks held for AIs after an edit war, with their section's title, while the hold lasts (since 0.7.3). */
+  holds?: { section: string; title: string; ais: string[]; until: number }[];
   /** The four sections edited most recently, newest first. */
   recent: RecentEdit[];
   /** Recent commits made by agents, newest first, for "since your last visit". */

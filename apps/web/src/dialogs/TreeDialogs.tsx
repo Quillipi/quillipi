@@ -1,10 +1,12 @@
 /**
  * Moving a section or folder to another folder, and deleting one: the tree's ··· menu opens these.
- * A move or a delete is an uncommitted change like any other, shown in the commit list.
+ * A move or a delete is an uncommitted change like any other, shown in the commit list. Deleting
+ * warns first when AIs have uncommitted work there, which would be lost (since 0.7.3).
  */
 import { Folder, House } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../api';
+import { aisIn, listed } from '../makers';
 import { navigate } from '../router';
 import { useApp } from '../store';
 import { type Row, moveTargets } from '../tree/model';
@@ -76,7 +78,12 @@ export function DeleteDialog({ row, onClose }: { row: Row; onClose(): void }) {
   const title = useTitle(row);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const inside = row.kind === 'folder' ? (info?.sections.filter((section) => section.folder === row.path || section.folder.startsWith(`${row.path}/`)).length ?? 0) : 0;
+  const sections = row.kind === 'folder' ? (info?.sections.filter((section) => section.folder === row.path || section.folder.startsWith(`${row.path}/`)).map((section) => section.id) ?? []) : [row.id];
+  const inside = row.kind === 'folder' ? sections.length : 0;
+  // AIs' words not committed yet are only in the working files, so deleting them loses them.
+  const there = new Set(sections);
+  const aiWork = (info?.pending ?? []).filter((change) => there.has(change.section) && change.by.includes('agent'));
+  const ais = aisIn(aiWork);
 
   const remove = async () => {
     setBusy(true);
@@ -104,6 +111,12 @@ export function DeleteDialog({ row, onClose }: { row: Row; onClose(): void }) {
             : 'The empty folder leaves the notebook.'}{' '}
         Earlier commits keep every word, so nothing committed is lost.
       </p>
+      {ais.length > 0 && (
+        <p className="mt-3 rounded-xl bg-agent-soft px-3 py-2 text-[13.5px] leading-relaxed text-agent" role="alert">
+          ✦ {listed(ais)} {ais.length === 1 ? 'has' : 'have'} {aiWork.length === 1 ? 'an uncommitted change' : `${aiWork.length} uncommitted changes`} in {row.kind === 'section' ? 'it' : 'these sections'}, which
+          deleting would lose. Commit {aiWork.length === 1 ? 'it' : 'them'} first to keep {aiWork.length === 1 ? 'it' : 'them'} in the history.
+        </p>
+      )}
       {error && (
         <p className="mt-3 text-[13px] text-removed" role="alert">
           {error}

@@ -131,8 +131,10 @@ credentials or an environment variable, never in a notebook or a chat.
   page. **Now** lists the uncommitted changes under who made them, you and each AI, then by
   section; untick someone, a section or a single change to leave it out, write a message and
   press Commit, which takes exactly what is ticked. An AI's changes from the last 2 minutes start
-  unticked, marked "still working here", so its half-done work isn't committed by accident.
-  Pressing a change shows it in the text.
+  unticked, marked "still working here", so its half-done work isn't committed by accident; after
+  30 quiet minutes the AI is marked "chat idle". Pressing a change shows it in the text. An AI's
+  row has a ··· menu with **Undo its changes**: a card first says, paragraph by paragraph, what goes
+  back, and where you or another AI wrote in a paragraph too, only that AI's own words come out.
 - **The history** under it shows every commit, newest first: a dot for yours, an orange diamond
   for an AI's, hollow until GitHub has it, and who made it, with every other AI whose changes it
   holds ("✦ ChatGPT, with Claude"). Click one to see what it touched, view that version,
@@ -160,6 +162,12 @@ credentials or an environment variable, never in a notebook or a chat.
   edits to different words are merged; edits to the same words are refused with who changed
   them, what they changed and the text now, so the second AI redoes only that edit. A call an app
   sends twice, such as after a timeout, is applied once.
+- **Many AIs at once:** each AI sees who else is at work and where (`here now:` in `map`), which
+  blocks are uncommitted and who made them (in `read`, and with `who: true` who last committed each
+  block), and what changed since its last visit by who made it (`changes`). When two AIs keep
+  undoing each other's change to a paragraph, it is held for AIs for 10 minutes, with a ⏸ beside it
+  and a note in the bell; you can still edit it. One AI app may make at most 60 writing calls a
+  minute and change 2,000 blocks an hour in a notebook, so a runaway agent can't flood it.
 - **AI instructions:** press AI instructions on a notebook's overview and write how AIs should
   work there, such as "Write completely and correctly. Say what you didn't check." Every agent
   gets them at the top of `map`, the first call of every chat, and again after 30 minutes. No

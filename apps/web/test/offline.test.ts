@@ -193,7 +193,7 @@ describe('words written offline, when the connection comes back', () => {
     tab.type('quick', 'quicker');
     await tab.sync.save();
     vi.setSystemTime(Date.now() + 5000);
-    expect(await claude('Quillipi is swift and cheap for solo founders.')).not.toMatch(/typing/);
+    expect(await claude('Quillipi is swift and cheap for solo founders.')).toMatch(/^✓ edited/);
     live.online = true;
     await tab.sync.catchUp();
     expect(quillipi()).toBe('Quillipi is quicker and cheap for solo founders.');

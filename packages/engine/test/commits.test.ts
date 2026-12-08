@@ -162,7 +162,8 @@ describe('a commit holds its changes as they were when it was asked for', () => 
     const commit = runTool(engine, CLAUDE, 'commit', { message: 'File pricing under research' });
     await runTool(engine, CHATGPT, 'organize', { ops: [{ op: 'move', id: 'pricing', in: '' }] });
     release();
-    expect(await commit).toBe('✓ committed #3: File pricing under research');
+    // ChatGPT moved pricing back while the commit waited, which Claude is told (since 0.7.3).
+    expect(await commit).toBe('✓ committed #3: File pricing under research\n\nChatGPT moved pricing after you moved it; it is at the top now.');
     expect([...(await store.filesAt((await store.head())!)).keys()]).toContain('sections/research/pricing.md');
     expect(engine.pending()).toEqual([expect.objectContaining({ key: 'layout', makers: [{ kind: 'agent', name: 'ChatGPT' }] })]);
 

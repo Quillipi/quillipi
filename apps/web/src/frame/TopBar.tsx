@@ -4,8 +4,9 @@
  * the right the bell and you. When the panel is hidden, a button at the bar's start brings it back.
  * Under it a page may put a Band: where you are, and the page's main actions.
  *
- * The bell is "since your last visit" (news.ts): a dot when an AI committed or a change waits for
- * your review, and the list when pressed.
+ * The bell is "since your last visit" (news.ts): a dot when an AI committed, a change waits for
+ * your review, a version is kept for you or two AIs keep undoing each other, and the list when
+ * pressed.
  */
 import { Bell as BellIcon, Download, PanelLeft, RefreshCw, SquarePlus } from 'lucide-react';
 import { Popover } from 'radix-ui';
@@ -13,7 +14,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { AddToHomeScreen } from '../dialogs/AddToHomeScreen';
 import { install, update, useInstall } from '../installable';
 import { cn } from '../lib/cn';
-import { homeNews, notebookNews } from '../news';
+import { homeNews, nextHoldEnd, notebookNews } from '../news';
 import { navigate, notebookOf, useRoute } from '../router';
 import { useApp, useShelf } from '../store';
 import { Button } from '../ui/Button';
@@ -69,10 +70,19 @@ export function Bell() {
   const open = useApp((state) => state.notebook);
   const before = useApp((state) => state.visitedBefore);
   const [shown, setShown] = useState(false);
-  const { items, actions } = notebook ? (info && open === notebook ? notebookNews(info, notebook, before) : { items: [], actions: [] }) : homeNews(cards, lastVisit, Date.now());
+  const [, setTick] = useState(0);
+  const now = Date.now();
+  const { items, actions } = notebook ? (info && open === notebook ? notebookNews(info, notebook, before, now) : { items: [], actions: [] }) : homeNews(cards, lastVisit, now);
   const rings = items.some((item) => item.ring);
+  // A paragraph held for AIs stops being news when its hold ends, though nothing else changes then.
+  const ends = nextHoldEnd(notebook ? info?.holds : cards.flatMap((card) => card.summary?.holds ?? []), now);
 
   useEffect(() => setShown(false), [route]);
+  useEffect(() => {
+    if (ends === undefined) return;
+    const timer = setTimeout(() => setTick((tick) => tick + 1), ends - Date.now() + 50);
+    return () => clearTimeout(timer);
+  }, [ends]);
 
   return (
     <Popover.Root open={shown} onOpenChange={setShown}>

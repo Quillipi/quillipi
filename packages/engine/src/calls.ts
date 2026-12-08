@@ -31,12 +31,15 @@ export interface CallRecord {
   merged?: number;
   /** Patch ops refused because others changed the same words since the AI read them (since 0.7.0). */
   clashed?: number;
+  /** Blocks this call held for AIs, as the second revert of an edit war between two AIs (since 0.7.3). */
+  frozen?: number;
 }
 
-/** What a call's patch merged and refused, which the tool tells runTool for the call log. */
+/** What a call's patch merged and refused, and the edit wars it started a hold for, for the call log. */
 export interface CallCounts {
   merged?: number;
   clashed?: number;
+  frozen?: number;
 }
 
 export const CALLS_DIR = `${LAYOUT.local}/calls`;
@@ -63,6 +66,7 @@ export function describeCall(agent: AgentRef, tool: string, args: unknown, reply
     ok: ok && !reply.startsWith('✗'),
     ...(counts.merged ? { merged: counts.merged } : {}),
     ...(counts.clashed ? { clashed: counts.clashed } : {}),
+    ...(counts.frozen ? { frozen: counts.frozen } : {}),
   };
 }
 
@@ -194,12 +198,18 @@ export function renderCalls(calls: readonly CallRecord[], { days, time = localTi
 
 /**
  * How often edits met others' changes, measured since 0.7.0: patch ops merged with a change made
- * since the AI read the block, and refused because both changed the same words. '' when none did.
+ * since the AI read the block, and refused because both changed the same words; and since 0.7.3,
+ * blocks held for AIs after an edit war. '' when none did.
  */
 function clashesOf(calls: readonly CallRecord[]): string {
   const merged = calls.reduce((total, call) => total + (call.merged ?? 0), 0);
   const clashed = calls.reduce((total, call) => total + (call.clashed ?? 0), 0);
-  const parts = [merged ? `${count(merged, 'edit')} merged with others' changes` : '', clashed ? `${count(clashed, 'edit')} refused for a clash` : ''];
+  const frozen = calls.reduce((total, call) => total + (call.frozen ?? 0), 0);
+  const parts = [
+    merged ? `${count(merged, 'edit')} merged with others' changes` : '',
+    clashed ? `${count(clashed, 'edit')} refused for a clash` : '',
+    frozen ? `${count(frozen, 'block')} held for an edit war` : '',
+  ];
   return parts.filter(Boolean).join(', ');
 }
 

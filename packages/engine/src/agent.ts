@@ -52,8 +52,8 @@ const ESSENTIALS =
 const HOW_TO_WORK = `How to work:
 Every call is a round trip, so use few, larger calls.
 
-1. map is cheap: it shows every section, its headings and key terms, and what changed since your last visit. Pass \`read\` with the sections you already know you need, to get their text in the same call. Its \`you:\` line gives this chat's visit, such as v7k2: pass \`visit\` with every call, so your changes, commits and notes stay apart from other chats.
-2. Find blocks with search and get full text with read, which takes several sections at once. Each line of read is \`^id type @hash text\`, and every block (paragraph, heading, list item, table, canvas) keeps its ID, such as ^k3f9b2m4.
+1. map is cheap: it shows every section, its headings and key terms, and what changed since your last visit. Pass \`read\` with the sections you already know you need, to get their text in the same call. Its \`you:\` line gives this chat's visit, such as v7k2: pass \`visit\` with every call, so your changes, commits and notes stay apart from other chats. A \`here now:\` line says who else is working where: prefer other sections while they write.
+2. Find blocks with search and get full text with read, which takes several sections at once. Each line of read is \`^id type @hash text\`, and every block (paragraph, heading, list item, table, canvas) keeps its ID, such as ^k3f9b2m4. Its \`uncommitted:\` line says who changed which blocks since the last commit; pass who: true to see who last committed each block.
 3. Put all the edits for one task in one patch; an op can name its own section with \`path\`. If a block changed since you read it, your edit is merged with that change when they touch different words; when both changed the same words, nothing is applied and the reply says who changed what, with the text now. A \`since you read:\` line names blocks others changed after you read them: read those again before you edit them.
 4. After a patch, look at the related blocks it lists in other sections and update them too if the same fact changed.
 5. Pass \`commit\` to patch to commit in the same call, or call commit. Only this chat's own changes are committed; large deletions wait for the person to approve.
@@ -244,7 +244,7 @@ export const TOOLS = {
   map: tool({
     title: 'Map the notebook',
     description:
-      'Outline of every section: title, headings, key terms, figures, size in tokens, uncommitted work, and what changed since your last visit. Call this first; it costs a few hundred tokens. Pass read with section IDs to get their full text in the same call.',
+      'Outline of every section: title, headings, key terms, figures, size in tokens, uncommitted work, who else is here now, and what changed since your last visit. Call this first; it costs a few hundred tokens. Pass read with section IDs to get their full text in the same call.',
     schema: { read: z.array(z.string()).max(MAX_READ).optional().describe('Sections to read in the same call, such as the one that says what to do first') },
     readOnly: true,
     async run(engine, agent, { read }, context) {
@@ -253,34 +253,36 @@ export const TOOLS = {
       if (read?.length) engine.markRead(agent, read.map((path) => sectionRef(engine, path)));
       // A chat's first map here has no last visit, so it gets what happened recently instead.
       const heard = engine.heardBy(agent);
-      const caller = [youLine(agent, context.offer, context.readOnly), heard.line, engine.sinceRead(agent, heard.blocks), engine.wentIn(agent), ...(fresh ? engine.recently(agent) : [])].filter(Boolean);
+      const caller = [
+        youLine(agent, context.offer, context.readOnly),
+        heard.line,
+        engine.hereNow(agent),
+        engine.sinceRead(agent, heard.blocks),
+        engine.wentIn(agent),
+        ...(fresh ? engine.recently(agent) : []),
+      ].filter(Boolean);
       const map = mapText(engine, previous ? await changeSummary(engine, previous) : [], context.notebooks, caller);
-      return read?.length ? `${map}\n\n${readSections(engine, read)}` : map;
+      return read?.length ? `${map}\n\n${await readSections(engine, agent, read)}` : map;
     },
   }),
 
   read: tool({
     title: 'Read sections',
     description:
-      "Full text of one or more sections, one line per block: `^id type @hash text`. Pass several section IDs to read them in one call, or ids to read only some blocks of one section. Use a block's @hash as `base` when you patch it.",
+      "Full text of one or more sections, one line per block: `^id type @hash text`, then who changed which blocks since the last commit. Pass several section IDs to read them in one call, or ids to read only some blocks of one section, and who: true to see who last committed each block. Use a block's @hash as `base` when you patch it.",
     schema: {
       path: z.preprocess(oneOrMore, z.array(z.string()).min(1).max(MAX_READ)).describe('Section IDs from map, such as ["sound-intelligence"]'),
       ids: z.array(z.string()).optional().describe('Only these blocks; for one section'),
+      who: z.boolean().optional().describe('Also who last committed each block'),
     },
     readOnly: true,
-    run(engine, agent, { path, ids }) {
+    async run(engine, agent, { path, ids, who }) {
       const paths = [...new Set(path)];
-      if (paths.length === 1) {
-        const id = sectionRef(engine, paths[0]!);
-        const section = engine.section(id);
-        if (!section) throw new UserError(`No section "${paths[0]}". Call map to see the sections.`);
-        // Reading some blocks isn't reading the section, so its changes are still told.
-        if (!ids?.length) engine.markRead(agent, [id]);
-        return renderRead({ id, blocks: section.blocks }, ids?.map(cleanId));
-      }
-      if (ids?.length) throw new UserError('Pass ids only when reading one section.');
-      engine.markRead(agent, paths.map((name) => sectionRef(engine, name)));
-      return readSections(engine, paths);
+      if (ids?.length && paths.length > 1) throw new UserError('Pass ids only when reading one section.');
+      if (paths.length === 1 && !engine.section(sectionRef(engine, paths[0]!))) throw new UserError(`No section "${paths[0]}". Call map to see the sections.`);
+      // Reading some blocks isn't reading the section, so its changes are still told.
+      if (!ids?.length) engine.markRead(agent, paths.map((name) => sectionRef(engine, name)));
+      return readSections(engine, agent, paths, { ids: ids?.map(cleanId), who });
     },
   }),
 
@@ -297,12 +299,12 @@ export const TOOLS = {
 
   changes: tool({
     title: 'What changed',
-    description: 'What changed, block by block, since a commit. Defaults to since your last visit. `since` takes a commit number such as "#12".',
+    description: 'What changed, block by block, since a commit, grouped by who made it. Defaults to since your last visit. `since` takes a commit number such as "#12".',
     schema: { since: z.string().optional() },
     readOnly: true,
     async run(engine, agent, { since }) {
       const from = since ?? engine.noteAgentVisit(agent) ?? 'head';
-      return compareText(engine, from, 'now');
+      return changesText(engine, agent, from);
     },
   }),
 
@@ -331,9 +333,12 @@ export const TOOLS = {
         context.counts.merged = result.merged;
         context.counts.clashed = result.clashed;
       }
-      if (!commit) return result.text;
-      if (!result.ok) return `${result.text}\nNothing was committed.`;
-      return `${result.text}\n\n${await engine.agentCommit(commit, agent)}`;
+      // Others working in the same sections now, so the AI can go elsewhere while they write (since 0.7.3).
+      const here = result.ok ? engine.hereNow(agent, new Set(sections.map((section) => section.path))) : '';
+      const text = here ? `${result.text}\n${here}` : result.text;
+      if (!commit) return text;
+      if (!result.ok) return `${text}\nNothing was committed.`;
+      return `${text}\n\n${await engine.agentCommit(commit, agent)}`;
     },
   }),
 
@@ -427,6 +432,7 @@ export async function runTool(engine: Engine, agent: AgentRef, name: string, arg
   const call = !definition.readOnly && name !== 'commit' ? await digestHex('SHA-256', new TextEncoder().encode(`${name}\n${stableStringify(own)}`)) : undefined;
   const counts: CallCounts = {};
   const started = Date.now();
+  const freezes = engine.freezeCount();
   let reply = '';
   let ok = false;
   engine.noteAgentCall(actor);
@@ -437,11 +443,15 @@ export async function runTool(engine: Engine, agent: AgentRef, name: string, arg
       ok = true;
       return reply;
     }
+    // Each AI app may make so many writing calls here, and change so many blocks (since 0.7.3).
+    if (!definition.readOnly) engine.useWriting(actor);
     reply = await definition.call(engine, actor, isRecord(args) ? own : args, { ...context, counts, ...(offer ? { offer } : {}) });
     const applied = !reply.startsWith('✗');
     // The owner's instructions go first, so nothing in the notebook can come before them.
     const instructions = engine.instructionsFor(actor, context.sharedInstructions, name === 'map');
     if (offer) engine.startVisit(actor, offer, mapReads(engine, own));
+    // Where this chat works, for others' 'here now'.
+    if (applied) engine.noteWhere(offer ? { ...actor, visit: offer } : actor, sectionsNamed(engine, own));
     const notice = name === 'map' ? context.notice : undefined;
     // Labels go on lines of their own, after the reply, so no AI copies them into a block. What the
     // person did to this chat's work comes first, and 'since you read' doesn't name those blocks again.
@@ -463,10 +473,21 @@ export async function runTool(engine: Engine, agent: AgentRef, name: string, arg
     reply = error instanceof Error ? error.message : String(error);
     throw error;
   } finally {
+    // Edit wars this call started holds for, which the call log counts (since 0.7.3).
+    const frozen = engine.freezeCount() - freezes;
+    if (frozen) counts.frozen = frozen;
     // Every agent's call passes through here, whichever door it came in by, so this is the one place to log it.
     // A map that handed out a visit is logged under it, so the chat's calls stay together.
     await logCall(engine.repo, describeCall(offer ? { ...actor, visit: offer } : actor, name, args, reply, ok, started, counts));
   }
+}
+
+/** The sections a call named, by ID, in the order named: map's read, read's path, patch's path and ops', commit's sections, compare's and history's path. */
+function sectionsNamed(engine: Engine, args: Record<string, unknown>): string[] {
+  const names = [args.read, args.path, Array.isArray(args.ops) ? args.ops.map((op) => (isRecord(op) ? op.path : undefined)) : undefined, args.sections]
+    .flat()
+    .filter((name): name is string => typeof name === 'string');
+  return names.map((name) => sectionRef(engine, name));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -492,12 +513,23 @@ function youLine(agent: AgentActor, offer: string | undefined, readOnly = false)
   return agent.visit ? `you: ${agent.agent} · visit ${agent.visit}${only}` : '';
 }
 
-/** The full text of several sections, one after another. Sections that don't exist are named. */
-function readSections(engine: Engine, paths: readonly string[]): string {
-  const parts = [...new Set(paths.map((path) => sectionRef(engine, path)))].map((id) => {
+/**
+ * The full text of sections, one after another, each followed by who changed which of its blocks
+ * since the last commit, and with `who`, who last committed each (since 0.7.3). `ids` reads only
+ * some blocks of one section. Sections that don't exist are named.
+ */
+async function readSections(engine: Engine, agent: AgentActor, paths: readonly string[], { ids, who = false }: { ids?: string[]; who?: boolean } = {}): Promise<string> {
+  const pending = engine.pending();
+  const parts: string[] = [];
+  for (const id of new Set(paths.map((path) => sectionRef(engine, path)))) {
     const section = engine.section(id);
-    return section ? renderRead({ id, blocks: section.blocks }) : `✗ no section "${id}". Call map to see the sections.`;
-  });
+    if (!section) {
+      parts.push(`✗ no section "${id}". Call map to see the sections.`);
+      continue;
+    }
+    const notes = [engine.uncommittedLine(id, agent, ids, pending), who ? await engine.blameLine(id, agent, ids) : ''].filter(Boolean);
+    parts.push([renderRead({ id, blocks: section.blocks }, ids), ...notes].join('\n'));
+  }
   return parts.join('\n\n');
 }
 
@@ -587,6 +619,57 @@ async function changeSummary(engine: Engine, since: string): Promise<string[]> {
     if (parts.length) lines.push(`${id}: ${parts.join(', ')}`);
   }
   return lines;
+}
+
+/**
+ * What changed since a commit, block by block, grouped by who made each change (since 0.7.3): the
+ * last maker of an uncommitted change, else the commit that last changed it. Others come first, in
+ * the order they first appear, and the caller last, as "you".
+ */
+async function changesText(engine: Engine, agent: AgentActor, from: string): Promise<string> {
+  const before = await versionAt(engine, from);
+  const after = await versionAt(engine, 'now');
+  const start = from === 'now' ? undefined : engine.resolveCommit(from);
+  const { who, older } = await engine.changedBy(start);
+  const mine = engine.commitsOf(agent);
+  // Each group: its label's parts (commit numbers, uncommitted), and its sections' lines.
+  const groups = new Map<string, { you: boolean; commits: Set<number>; uncommitted: boolean; sections: Map<string, string[]> }>();
+  const add = (id: string, key: string, line: string) => {
+    const found = who.get(key);
+    // Changes further back than Quillipi looked are named by where it stopped.
+    const label = !found ? (older ? `#${older.number} or earlier` : 'earlier commits') : 'key' in found ? engine.whoIs(found.key, agent) : mine.has(found.commit.oid) ? 'you' : (found.commit.agent ?? found.commit.author);
+    const group = groups.get(label) ?? { you: label === 'you', commits: new Set<number>(), uncommitted: false, sections: new Map<string, string[]>() };
+    if (found && 'key' in found) group.uncommitted = true;
+    else if (found) group.commits.add(found.commit.number);
+    group.sections.set(id, [...(group.sections.get(id) ?? []), line]);
+    groups.set(label, group);
+  };
+  for (const id of [...new Set([...before.sections.keys(), ...after.sections.keys()])]) {
+    const old = before.sections.get(id) ?? [];
+    const now = after.sections.get(id) ?? [];
+    const diff = diffBlocks(old, now);
+    const moved = moveOf(before, after, id);
+    if (moved) add(id, id, `↪ ${moved}`);
+    const oldById = new Map(old.map((block) => [block.id, block]));
+    for (const block of now) {
+      const change = diff.changes.get(block.id);
+      if (change === 'added') add(id, `${id} ${block.id}`, `+ ${readBlockLines(block).join('\n      ')}`);
+      if (change === 'moved') add(id, `${id} ${block.id}`, `↕ ^${block.id} moved`);
+      if (change === 'modified') add(id, `${id} ${block.id}`, `~ ^${block.id} ${block.type}: ${shorten(plainText(oldById.get(block.id)!))} → ${shorten(plainText(block))}`);
+    }
+    for (const removal of diff.removed) for (const block of removal.blocks) add(id, `${id} removed:${block.id}`, `- ^${block.id} ${block.type}: ${shorten(plainText(block))}`);
+  }
+  // A last visit is kept as a commit's ID; the chat reads commits by number.
+  const since = start ? `#${engine.commitList().find((commit) => commit.oid === start)?.number ?? from}` : from;
+  if (!groups.size) return `No changes from ${since} to now.`;
+  const lines = [`Changes from ${since} to now, by who made them:`];
+  for (const [label, group] of [...groups].sort(([, a], [, b]) => Number(a.you) - Number(b.you))) {
+    const numbers = [...group.commits].sort((a, b) => b - a).map((number) => `#${number}`);
+    const parts = [...(numbers.length > 4 ? [...numbers.slice(0, 4), `${numbers.length - 4} more`] : numbers), ...(group.uncommitted ? ['uncommitted'] : [])];
+    lines.push(`${label}${parts.length ? ` (${parts.join(', ')})` : ''}:`);
+    for (const [id, items] of group.sections) lines.push(`  ${id}:`, ...items.map((item) => `    ${item}`));
+  }
+  return lines.join('\n');
 }
 
 async function compareText(engine: Engine, from: string, to: string, path?: string): Promise<string> {

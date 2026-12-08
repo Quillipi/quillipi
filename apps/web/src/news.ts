@@ -4,11 +4,11 @@
  * in Node.
  *
  * The bell shows a dot only for what happened while you were away: an AI committed, a change
- * waits for your review, or a version is kept for you (since 0.7.1), when your edit and another's
- * couldn't both stay. Uncommitted work is listed, as it always was, but it is yours, so it doesn't
- * ring the bell.
+ * waits for your review, a version is kept for you (since 0.7.1), when your edit and another's
+ * couldn't both stay, or two AIs kept undoing each other, so a paragraph is held for AIs (since
+ * 0.7.3). Uncommitted work is listed, as it always was, but it is yours, so it doesn't ring the bell.
  */
-import { type NotebookCard, type RepoInfo, type Updates, formatAgo } from '@inklog/core';
+import { type Hold, type NotebookCard, type RepoInfo, type Updates, formatAgo } from '@inklog/core';
 import { aisIn, listed } from './makers';
 import type { Route } from './router';
 
@@ -27,8 +27,34 @@ export interface News {
   actions: { label: string; to: Route }[];
 }
 
+/** A time of day as the bell says it, such as 14:32, in the device's own time and way. */
+export type Clock = (at: number) => string;
+
+export const localClock: Clock = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+/** Two AIs that kept undoing each other: "Claude and ChatGPT", or "Two chats of Codex" ("two chats of Codex" within a sentence). */
+export function pairOf([one, two]: readonly string[], within = false): string {
+  return one === two ? `${within ? 'two' : 'Two'} chats of ${one}` : `${one} and ${two}`;
+}
+
+/** What the bell says of a paragraph held for AIs after an edit war (since 0.7.3). */
+export function holdText(ais: readonly string[], title: string, until: number, clock: Clock, notebook?: string): string {
+  return `${pairOf(ais)} keep undoing each other in a paragraph of ${title}${notebook ? `, in ${notebook}` : ''}. AIs can’t change it until ${clock(until)}; you still can.`;
+}
+
+/** What the margin's ⏸ card says of a paragraph held for AIs: its title, then why (since 0.7.3). */
+export function holdWords(hold: Pick<Hold, 'ais' | 'until'>, clock: Clock = localClock): { title: string; line: string } {
+  return { title: `Held for AIs until ${clock(hold.until)}`, line: `${pairOf(hold.ais, true)} kept undoing each other here. You can edit it.` };
+}
+
+/** The same in one sentence, for the ⏸ itself, on pointing and to a screen reader. */
+export function holdSentence(hold: Pick<Hold, 'ais' | 'until'>, clock: Clock = localClock): string {
+  const { title, line } = holdWords(hold, clock);
+  return `${title}: ${line}`;
+}
+
 /** Home's news, across every notebook not archived. `lastVisit` is missing on the first visit. */
-export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, now: number): News {
+export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, now: number, clock: Clock = localClock): News {
   const live = cards.filter((card) => !card.archived);
   const commits = live
     .flatMap((card) => (card.summary?.agentCommits ?? []).filter((commit) => lastVisit === undefined || commit.at > lastVisit).map((commit) => ({ card, commit })))
@@ -37,6 +63,7 @@ export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, n
   const held = waiting.reduce((sum, card) => sum + (card.summary?.held ?? 0), 0);
   const uncommitted = live.filter((card) => (card.summary?.uncommitted ?? 0) > 0);
   const keeping = live.filter((card) => (card.summary?.kept ?? 0) > 0);
+  const holds = live.flatMap((card) => (card.summary?.holds ?? []).filter((hold) => hold.until > now).map((hold) => ({ card, hold })));
   const items: NewsItem[] = [];
 
   if (commits.length) {
@@ -45,6 +72,9 @@ export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, n
     items.push({ key: 'commits', agent: true, ring: true, text: `${agents} committed ${times(commits.length)} in ${plural(notebooks, 'notebook')}, last ${formatAgo(commits[0]!.commit.at, now)}` });
   }
   if (held) items.push({ key: 'held', agent: true, ring: true, text: waits(held) });
+  for (const { card, hold } of holds) {
+    items.push({ key: `hold:${card.id}:${hold.section}:${hold.until}`, agent: true, ring: true, text: holdText(hold.ais, hold.title, hold.until, clock, card.title) });
+  }
   if (keeping.length) {
     const kept = keeping.reduce((sum, card) => sum + card.summary!.kept!, 0);
     items.push({ key: 'kept', agent: false, ring: true, text: `${keptText(kept)} in ${listed(keeping.slice(0, 3).map((card) => card.title))}${keeping.length > 3 ? '…' : ''}` });
@@ -61,6 +91,8 @@ export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, n
   if (review) {
     const section = review.summary?.heldSections?.[0];
     actions.push({ label: 'Review', to: section ? { page: 'section', id: review.id, section: section.id } : { page: 'notebook', id: review.id, folder: '' } });
+  } else if (holds[0]) {
+    actions.push({ label: 'Review', to: { page: 'section', id: holds[0].card.id, section: holds[0].hold.section } });
   }
   const changed = commits[0]?.card ?? keeping[0] ?? uncommitted[0];
   if (changed) actions.push({ label: `Open ${changed.title}`, to: { page: 'notebook', id: changed.id, folder: '' } });
@@ -72,7 +104,7 @@ export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, n
  * undefined until the visit is known), what an AI changed that isn't committed, and what waits for
  * your review.
  */
-export function notebookNews(info: RepoInfo, notebook: string, before: number | null | undefined): News {
+export function notebookNews(info: RepoInfo, notebook: string, before: number | null | undefined, now = Date.now(), clock: Clock = localClock): News {
   const commits = before === undefined ? [] : info.commits.filter((commit) => commit.agent && (before === null || commit.at > before));
   const byAi = info.pending.filter((change) => change.section && change.by.includes('agent'));
   const changed = [...new Set(byAi.map((change) => change.section))];
@@ -89,6 +121,10 @@ export function notebookNews(info: RepoInfo, notebook: string, before: number | 
     items.push({ key: 'changed', agent: true, ring: true, text: `${listed(aisIn(byAi))} changed ${names}${changed.length > 3 ? '…' : ''}, not committed yet` });
   }
   if (info.held.length) items.push({ key: 'held', agent: true, ring: true, text: waits(info.held.length) });
+  const holds = holdsNow(info, now);
+  for (const hold of holds) {
+    items.push({ key: `hold:${hold.section}:${hold.block}`, agent: true, ring: true, text: holdText(hold.ais, titles.get(hold.section) ?? hold.section, hold.until, clock) });
+  }
   const kept = info.conflicts ?? [];
   if (kept.length) {
     const sections = [...new Set(kept.map((conflict) => conflict.section))];
@@ -98,8 +134,19 @@ export function notebookNews(info: RepoInfo, notebook: string, before: number | 
     items.push({ key: 'kept', agent: ais.length > 0, ring: true, text: `${kept.length === 1 ? `${whose} is kept for you` : whose} in ${where}${sections.length > 3 ? '…' : ''}` });
   }
 
-  const review = info.held.find((change) => change.section)?.section || kept.at(-1)?.section || changed[0];
+  const review = info.held.find((change) => change.section)?.section || holds[0]?.section || kept.at(-1)?.section || changed[0];
   return { items, actions: review ? [{ label: 'Review changes', to: { page: 'section', id: notebook, section: review } }] : [] };
+}
+
+/** The paragraphs held for AIs whose time isn't past (since 0.7.3). */
+export function holdsNow(info: Pick<RepoInfo, 'holds'>, now: number): Hold[] {
+  return (info.holds ?? []).filter((hold) => hold.until > now);
+}
+
+/** When the next hold ends, so a page can draw again then; undefined when none lasts. */
+export function nextHoldEnd(holds: readonly { until: number }[] | undefined, now: number): number | undefined {
+  const ends = (holds ?? []).map((hold) => hold.until).filter((until) => until > now);
+  return ends.length ? Math.min(...ends) : undefined;
 }
 
 /** How the notebooks' backups to GitHub stand, for Home's top bar. */

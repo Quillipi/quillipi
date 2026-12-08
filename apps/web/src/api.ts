@@ -14,6 +14,7 @@ import type {
   RepoInfo,
   SectionData,
   ServerMessage,
+  UndoPlan,
   Updates,
 } from '@inklog/core';
 
@@ -175,6 +176,9 @@ export const api = {
   resolveHeld: (index: number, approve: boolean) => post(`${calls()}/held`, { index, approve }),
   /** A version kept for the person, in full, for its card; and done with it: used, merged or dismissed (since 0.7.1). */
   conflict: (id: string, signal?: AbortSignal) => request<ConflictDetails>(`${calls()}/conflict?id=${encodeURIComponent(id)}`, { signal }),
+  /** Undo one AI's uncommitted changes (since 0.7.3): what it would do, then doing it. */
+  undoAiPlan: (name: string, signal?: AbortSignal) => request<UndoPlan>(`${calls()}/undo-ai?name=${encodeURIComponent(name)}`, { signal }),
+  undoAi: (name: string) => post<UndoPlan>(`${calls()}/undo-ai`, { name }),
   dismissConflict: (id: string, signal?: AbortSignal) => post(`${calls()}/conflict`, { id }, signal),
   uploadImage: (file: File) => request<{ src: string }>(`${calls()}/assets`, { method: 'POST', headers: { 'content-type': file.type }, body: file }),
   // Remote access belongs to the laptop program, which serves one notebook.
