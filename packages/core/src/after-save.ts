@@ -31,6 +31,37 @@ export function rebase(synced: readonly Block[], incoming: readonly Block[], cur
   return { blocks, pins: unsettled(next, blocks, incoming) };
 }
 
+/** A section's unsaved words as the device keeps them (since 0.7.2; apps/web/src/editor/drafts.ts). */
+export interface KeptDraft {
+  /** The text Quillipi had confirmed, which the words started from. */
+  base: readonly Block[];
+  /** The page as it was. */
+  blocks: readonly Block[];
+  /** Its pins, as blocks. */
+  pins: readonly Block[];
+}
+
+/**
+ * Words the device kept merged into Quillipi's text as it is now (since 0.7.2): a page's words that
+ * hadn't been saved when the page went, such as when a phone frees an app left in the background.
+ * Each draft, oldest first, is merged the way a change from elsewhere is merged into the page, with
+ * the draft's words as the person's: everything Quillipi got meanwhile stays, and where both changed
+ * the same words the draft's stay and the block is pinned, so the save that follows has Quillipi
+ * keep the other version for the person. Two drafts of one section come only from two windows on
+ * one device that both went before saving; where both changed the same words, the newer stays.
+ */
+export function takeBack(quillipi: readonly Block[], drafts: readonly KeptDraft[]): Rebased {
+  let blocks = [...quillipi];
+  const pins = new Map<string, Block>();
+  for (const draft of drafts) {
+    const next = rebase(draft.base, blocks, draft.blocks, new Map(draft.pins.map((pin) => [pin.id, pin])));
+    blocks = next.blocks;
+    // Two drafts that pinned one block keep the older pin: the earliest version the words started from.
+    for (const [id, pin] of next.pins) if (!pins.has(id)) pins.set(id, pin);
+  }
+  return { blocks, pins: unsettled(pins, blocks, quillipi) };
+}
+
 /** Only pins whose block the editor still shows differently from Quillipi, there or not. */
 function unsettled(pins: ReadonlyMap<string, Block>, shown: readonly Block[], quillipi: readonly Block[]): Map<string, Block> {
   const mine = new Map(shown.map((block) => [block.id, block]));

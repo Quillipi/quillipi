@@ -140,6 +140,10 @@ credentials or an environment variable, never in a notebook or a chat.
   changes for you to look over and commit.
 - **File** shows the section exactly as stored on disk. **AI view** shows exactly what an agent
   reads.
+- **Offline:** what you write without a connection is kept on your device and saved the moment
+  Quillipi can be reached, merged with whatever changed meanwhile. If the page closes first, as a
+  phone's does when it frees an app left in the background, your words come back the next time
+  you open that section, and a line says so.
 - **Agent safety:** if an agent's commit would delete a long paragraph or cut one by more than
   40%, it waits for you at the top of the History panel, where you can approve or undo it.
   Agents leave alone any paragraph you are typing in, and for a few seconds after. If an AI's edit

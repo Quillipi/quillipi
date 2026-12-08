@@ -4,6 +4,37 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.7.2 (2026-12-08)
+
+**Words you write offline are never lost**, even when the page closes before they are saved.
+
+- **Kept on this device.** What you write is also kept in the browser's own storage until
+  Quillipi has it. If the page goes first, as it does on a phone when Android frees an app left in
+  the background, the next time you open that section your words come back and are saved, with a
+  line saying so: "Your unsaved words were kept on this device, and they're back." They are merged
+  with whatever changed meanwhile, as in 0.7.1: where an AI changed the same words, yours stay and
+  its version is kept for you under a paperclip. Before, unsaved words lived only in the page, and
+  in the 0.7.1 live check a phone lost every offline edit this way. Each window keeps its own
+  copy and takes over the copies of windows that are gone (closed, or thrown away by the phone);
+  a copy is kept 30 days at most.
+- **Saved the moment the connection is back.** When the live connection comes back, each open
+  section saves at once over it, even with nothing new: a save names the version it started from,
+  so Quillipi answers with everything that changed meanwhile. Before, the editor first fetched the
+  section, and when a network change broke that fetch nothing tried again, so your words waited
+  until the connection dropped once more; and a copy fetched that way could arrive after a newer
+  save.
+- **A connection that stopped answering is replaced.** A save with no answer in 10 seconds, or
+  the device saying it went offline, drops the connection and opens a new one at once, and when
+  the device is back online it connects without waiting. Coming back to the app after 5 seconds
+  away checks that it is still in step. Before, after a network change the page could say Saved
+  for a minute, then Saving… into a dead connection.
+- **Calls a network change breaks are tried again**, after half a second, then twice as long
+  each time, up to every 8 seconds: the notebook's info after reconnecting, opening a section,
+  the last commit the margin compares with, the History panel's changes, and a kept version's
+  card and its buttons, which could wait on Opening….
+- Nothing to set up, no reconnecting, and only the app changes: the storage versions don't, so
+  going back to 0.7.1 still works.
+
 ## 0.7.1 (2026-12-07)
 
 **You and an AI on one paragraph**: nothing you or an AI writes is lost when you both edit the

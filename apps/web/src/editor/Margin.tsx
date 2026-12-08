@@ -9,7 +9,7 @@
 import { type Block, type Conflict, type ConflictDetails, type PendingChange, diffBlocks, diffCanvas, mergeBlockKeeping, plainText, removalKey, wordDiff } from '@inklog/core';
 import type { Editor } from '@tiptap/core';
 import { useEffect, useRef, useState } from 'react';
-import { api } from '../api';
+import { api, untilAnswered } from '../api';
 import { clipLabel, keptWords, withBlock } from '../kept';
 import { aiNames, lastAi, listed, madeBy } from '../makers';
 import { docToBlocks, showBlocks } from './convert';
@@ -195,14 +195,9 @@ function KeptCard({ clip, editor, onClose }: { clip: Clip; editor: Editor; onClo
   const [details, setDetails] = useState<ConflictDetails>();
   const [error, setError] = useState<string>();
   useEffect(() => {
-    let current = true;
-    api.conflict(conflict.id).then(
-      (loaded) => current && setDetails(loaded),
-      (failure: Error) => current && setError(failure.message),
-    );
-    return () => {
-      current = false;
-    };
+    const stop = new AbortController();
+    untilAnswered((signal) => api.conflict(conflict.id, signal), stop.signal).then(setDetails, (failure: Error) => !stop.signal.aborted && setError(failure.message));
+    return () => stop.abort();
   }, [conflict.id]);
 
   const now = docToBlocks(editor.state.doc).find((block) => block.id === conflict.block);
@@ -215,11 +210,8 @@ function KeptCard({ clip, editor, onClose }: { clip: Clip; editor: Editor; onClo
       showBlocks(editor, change(page, page.find((block) => block.id === conflict.block)), { fromElsewhere: false });
     }
     onClose();
-    try {
-      await api.dismissConflict(conflict.id);
-    } catch {
-      // Already gone, such as dismissed in another window.
-    }
+    // An error answer means it is already gone, such as dismissed in another window.
+    await untilAnswered((signal) => api.dismissConflict(conflict.id, signal)).catch(() => {});
   };
 
   return (

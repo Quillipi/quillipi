@@ -57,8 +57,60 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-function post<T>(path: string, body: unknown): Promise<T> {
-  return request<T>(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  return request<T>(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
+}
+
+/** How long one try of a call may take before it counts as unanswered. */
+const TRY_MS = 10_000;
+/** The waits between tries: half a second at first, twice as long each time, then every 8 seconds. */
+const FIRST_WAIT_MS = 500;
+const LAST_WAIT_MS = 8_000;
+
+/**
+ * A call tried until Quillipi answers it (since 0.7.2). One that fails without an answer, because
+ * the connection dropped or changed (as a phone's does just after it reconnects) or nothing came
+ * back within TRY_MS, is tried again after growing waits. An answer ends it, even an error, and so
+ * does `signal`, once the page no longer needs it; an answer that comes after that is dropped.
+ */
+export async function untilAnswered<T>(call: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (let wait = FIRST_WAIT_MS; ; wait = Math.min(wait * 2, LAST_WAIT_MS)) {
+    signal?.throwIfAborted();
+    const attempt = new AbortController();
+    const stop = () => attempt.abort();
+    const timer = setTimeout(stop, TRY_MS);
+    signal?.addEventListener('abort', stop);
+    try {
+      const answer = await call(attempt.signal);
+      signal?.throwIfAborted();
+      return answer;
+    } catch (error) {
+      if (error instanceof AnswerError || signal?.aborted) throw error;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+    }
+    await pause(wait, signal);
+  }
+}
+
+/** Waits `ms`, or until `signal` aborts, which rejects. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', aborted);
+    };
+    const aborted = () => {
+      done();
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      done();
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', aborted);
+  });
 }
 
 export interface AgentView {
@@ -97,11 +149,11 @@ export const api = {
   setSharedInstructions: (text: string) => post('/api/instructions', { text }),
 
   // The notebook that is open
-  repo: () => request<RepoInfo>(`${calls()}/repo`),
+  repo: (signal?: AbortSignal) => request<RepoInfo>(`${calls()}/repo`, { signal }),
   overview: () => request<NotebookOverview>(`${calls()}/overview`),
   visit: () => post<{ before: number | null }>(`${calls()}/visit`, {}),
   setDetails: (details: { name?: string; about?: string; colour?: string }) => post<{ commit: CommitSummary | null }>(`${calls()}/details`, details),
-  section: (id: string) => request<SectionData>(`${calls()}/section?id=${encodeURIComponent(id)}`),
+  section: (id: string, signal?: AbortSignal) => request<SectionData>(`${calls()}/section?id=${encodeURIComponent(id)}`, { signal }),
   snapshot: (commit: string) => request<{ sections: Record<string, Block[]> }>(`${calls()}/snapshot?commit=${encodeURIComponent(commit)}`),
   agentView: (section = '') => request<AgentView>(`${calls()}/agent-view?section=${encodeURIComponent(section)}`),
   createSection: (title: string, folder?: string) => post<{ id: string }>(`${calls()}/sections`, { title, folder }),
@@ -122,8 +174,8 @@ export const api = {
   include: (section: string, key: string, included: boolean) => post(`${calls()}/include`, { section, key, included }),
   resolveHeld: (index: number, approve: boolean) => post(`${calls()}/held`, { index, approve }),
   /** A version kept for the person, in full, for its card; and done with it: used, merged or dismissed (since 0.7.1). */
-  conflict: (id: string) => request<ConflictDetails>(`${calls()}/conflict?id=${encodeURIComponent(id)}`),
-  dismissConflict: (id: string) => post(`${calls()}/conflict`, { id }),
+  conflict: (id: string, signal?: AbortSignal) => request<ConflictDetails>(`${calls()}/conflict?id=${encodeURIComponent(id)}`, { signal }),
+  dismissConflict: (id: string, signal?: AbortSignal) => post(`${calls()}/conflict`, { id }, signal),
   uploadImage: (file: File) => request<{ src: string }>(`${calls()}/assets`, { method: 'POST', headers: { 'content-type': file.type }, body: file }),
   // Remote access belongs to the laptop program, which serves one notebook.
   disconnectRemote: (id: string) => post('/api/remote/disconnect', { id }),
@@ -149,24 +201,47 @@ export function snapshot(commit: string): Promise<Record<string, Block[]>> {
 }
 
 export type Saved = Extract<ServerMessage, { type: 'saved' }>;
-export type LiveEvent = ServerMessage | { type: 'connected' };
+/** `connected`: the connection came back after dropping. `back`: the page came back to the screen after a while away, still connected. */
+export type LiveEvent = ServerMessage | { type: 'connected' } | { type: 'back' };
 
-/** A WebSocket to Quillipi that reconnects by itself, with growing waits, until it is closed. */
+/**
+ * How long a save may wait for its answer. Past it the connection counts as dead, though after a
+ * network change the browser may not notice for a minute (seen in the M5 live check).
+ */
+const SAVE_WAIT_MS = 10_000;
+/** Back on the screen after at least this long away, a page checks it is still in step. */
+const AWAY_MS = 5_000;
+
+/**
+ * A WebSocket to Quillipi that reconnects by itself, with growing waits, until it is closed. It
+ * doesn't wait when the device says it is back online, and drops a connection at once when the
+ * device says it is offline, or when the connection stopped answering (`drop`).
+ */
 abstract class Socket<Message> {
   protected socket?: WebSocket;
   private retryDelay = 500;
+  /** The next try, while one waits. */
+  private retry?: ReturnType<typeof setTimeout>;
   private connectedBefore = false;
   private closed = false;
+  /** When the page left the screen, while it is away. */
+  private hiddenAt?: number;
 
   constructor(
     private readonly path: string,
     private readonly onStatus: (online: boolean) => void = () => {},
-  ) {}
+  ) {
+    window.addEventListener('online', this.reconnectNow);
+    window.addEventListener('offline', this.offline);
+    document.addEventListener('visibilitychange', this.visibility);
+  }
 
   protected start(): void {
+    clearTimeout(this.retry);
     if (this.closed) return;
     const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${this.path}`);
     socket.onopen = () => {
+      if (this.socket !== socket) return;
       this.retryDelay = 500;
       this.onStatus(true);
       // Quillipi was away and is back, perhaps a new version of it after a deploy (installable.ts).
@@ -174,14 +249,12 @@ abstract class Socket<Message> {
       this.opened(this.connectedBefore);
       this.connectedBefore = true;
     };
-    socket.onmessage = (event) => this.received(JSON.parse(event.data) as Message);
+    // A connection given up on may still deliver, but anything it says is older than the next one's catching up.
+    socket.onmessage = (event) => {
+      if (this.socket === socket) this.received(JSON.parse(event.data) as Message);
+    };
     socket.onclose = () => {
-      if (this.socket !== socket) return;
-      this.onStatus(false);
-      this.lost();
-      if (this.closed) return;
-      setTimeout(() => this.start(), this.retryDelay);
-      this.retryDelay = Math.min(this.retryDelay * 2, 5000);
+      if (this.socket === socket) this.gone();
     };
     this.socket = socket;
   }
@@ -189,12 +262,61 @@ abstract class Socket<Message> {
   /** Stops for good, such as when the page leaves the notebook, or Quillipi refused this page. */
   close(): void {
     this.closed = true;
+    clearTimeout(this.retry);
+    window.removeEventListener('online', this.reconnectNow);
+    window.removeEventListener('offline', this.offline);
+    document.removeEventListener('visibilitychange', this.visibility);
     this.socket?.close();
   }
+
+  /** Gives up on a connection that stopped answering, and opens a new one at once. */
+  protected drop(): void {
+    const socket = this.socket;
+    if (!socket) return;
+    this.gone(true);
+    socket.close();
+  }
+
+  /** The connection is gone: whoever waits on it hears so, and a new one opens after a growing wait, or at once. */
+  private gone(now = false): void {
+    this.socket = undefined;
+    this.onStatus(false);
+    this.lost();
+    if (this.closed) return;
+    if (now) return this.start();
+    this.retry = setTimeout(() => this.start(), this.retryDelay);
+    this.retryDelay = Math.min(this.retryDelay * 2, 5000);
+  }
+
+  /** The device is back online, or the page back on the screen: a connection that isn't open is tried again now. */
+  private reconnectNow = (): void => {
+    if (this.closed || this.socket?.readyState === WebSocket.OPEN) return;
+    const stale = this.socket;
+    this.socket = undefined;
+    stale?.close();
+    this.start();
+  };
+
+  /** The device went offline, which an open connection doesn't notice by itself for a while. */
+  private offline = (): void => this.drop();
+
+  private visibility = (): void => {
+    if (document.visibilityState === 'hidden') {
+      this.hiddenAt = Date.now();
+      return;
+    }
+    const away = Date.now() - (this.hiddenAt ?? Date.now());
+    this.hiddenAt = undefined;
+    if (away < AWAY_MS) return;
+    if (this.socket?.readyState === WebSocket.OPEN) this.back();
+    else this.reconnectNow();
+  };
 
   protected abstract received(message: Message): void;
   protected opened(_again: boolean): void {}
   protected lost(): void {}
+  /** Back on the screen after a while away, and still connected as far as the browser knows. */
+  protected back(): void {}
 }
 
 /**
@@ -214,6 +336,10 @@ export class Live extends Socket<ServerMessage> {
 
   protected override opened(again: boolean): void {
     if (again) this.emit({ type: 'connected' });
+  }
+
+  protected override back(): void {
+    this.emit({ type: 'back' });
   }
 
   protected override received(message: ServerMessage): void {
@@ -237,7 +363,20 @@ export class Live extends Socket<ServerMessage> {
     if (this.socket?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Not connected to Quillipi.'));
     const request = this.nextRequest++;
     this.socket.send(JSON.stringify({ type: 'save', request, section, base, blocks, ...(from.length ? { from } : {}) }));
-    return new Promise((resolve, reject) => this.waiting.set(request, { resolve, reject }));
+    return new Promise((resolve, reject) => {
+      // No answer in time: the connection stopped working without the browser noticing yet.
+      const timer = setTimeout(() => this.waiting.has(request) && this.drop(), SAVE_WAIT_MS);
+      this.waiting.set(request, {
+        resolve: (saved) => {
+          clearTimeout(timer);
+          resolve(saved);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
+    });
   }
 
   /** Says the person is typing in these blocks, so AIs leave them alone. Offline, there is no one to tell. */

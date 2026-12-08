@@ -264,7 +264,8 @@ files   --watcher: an edit made by another program-------------->  engine
   other words is never lost. Where both changed the same words, the person's version stays and the
   other is kept for them (since 0.7.1, below). The editor merges changes from elsewhere the same
   way (`editor/sync.ts`), changing only what differs, so the cursor stays put, and keeping them
-  out of the person's undo history.
+  out of the person's undo history. Until the engine has a save's words, they are also kept on
+  the device, and a page opened after one that went takes them back (since 0.7.2, below).
 - **Agent patches** name each block's version hash. If the block changed since the agent read
   it, the edit is merged with that change against the version the agent read (since 0.7.0, below);
   only when both changed the same words is nothing applied, and the reply says who changed what,
@@ -443,6 +444,75 @@ person's save ──► mergeEdits, against the version the person's words start
 - No storage version changes (library 2, room 2): an older Quillipi keeps local state's new fields
   as they are, so going back is possible (checked under `wrangler dev`: 0.7.1, then 0.7.0, which
   wrote and committed, then 0.7.1, which still had the kept version).
+
+### Offline, and pages that go (since 0.7.2)
+
+Found in M5's live check (Design: many AIs and people at once, in the InkLog notebook): on an
+Android phone every word typed offline was lost, even one that clashed with nothing, with Undo
+greyed out, because Android freed the installed app while Karan was in another app and opened the
+page afresh when he came back, and unsaved words lived only in the page. On a laptop, the editor's
+catch-up after reconnecting (fetch the section, then save) failed in Windows' network change and
+nothing tried again. Like a salesperson keeping a carbon copy in the drawer while the line to head
+office is down: if the desk is cleared, the copy is still in the drawer and goes out with the next
+post.
+
+```
+type, line down ──► SectionDraft.keep: the page's unsaved words in local storage (every pause)
+page goes ──► the words stay on the device
+section opens ──► Drafts.toTakeBack ──► takeBack (core): merged like a change from elsewhere ──► saved
+line back ──► SectionSync.catchUp: a save at once over the live connection; its answer brings the news
+```
+
+- **Kept on the device** (`apps/web/src/editor/drafts.ts`). `SectionSync` keeps a section's
+  unsaved state in local storage after each pause in typing (before the save, which may wait on a
+  dead connection), when a save goes out, and when it can't; it lets it go once the engine has
+  everything the page shows. A draft holds the text the engine last confirmed (`order`, and in
+  `base` only the blocks that differ from the page, since the rest are the page's), the page, the
+  pins and when it was written, as `{format: 1, at, draft}` under
+  `inklog:draft:<notebook>:<section>:<window>` (IDs encoded, so `:` only separates). It is written
+  again only when it changed. Drafts go after 30 days; when storage is full, those make room, and
+  otherwise the words stay only in the page, as before. Without storage nothing is kept and
+  nothing fails.
+- **Per window.** Each window has an ID in session storage, which a page loaded again in the same
+  tab keeps, and holds a Web Lock named `inklog:window:<id>` for as long as it lives. A duplicated
+  tab copies session storage, so a window whose ID's lock is taken makes a new ID. When a section
+  opens, the window takes back its own drafts and those of windows whose lock nobody holds (gone:
+  closed, or thrown away by the phone), never an open window's, which saves its own words; a
+  browser without Web Locks counts every other window as gone.
+- **Taken back** (`takeBack` in `core/after-save.ts`; `openSection` in `SectionView.tsx`). Each
+  draft, oldest first, is merged into the engine's text as it is now as `rebase` merges a change
+  from elsewhere, with the draft's words as the person's, against the text the draft started from:
+  everything the engine got meanwhile stays; where both changed the same words, the draft's stay
+  and the block is pinned (the older pin when two drafts pinned one block), so the next save has
+  the engine keep the other version under a paperclip, exactly as when the person was online. Two
+  drafts of one section come only from two windows on one device that both went before saving;
+  where they changed the same words, the newer stays. The editor opens on the merged text, the
+  window keeps it at once as its own draft, the drafts taken back go, and it is saved; a line above
+  the page says "Your unsaved words were kept on this device, and they’re back." (Dismiss), and the
+  console says so too, with whether the browser had discarded the page (`document.wasDiscarded`),
+  for a phone's inspector.
+- **Catching up over the live connection** (`SectionSync.catchUp`). When the connection comes
+  back, or the page comes back to the screen after a while away, every open section saves at once,
+  even with nothing unsaved: a save names the version it is based on, so the engine merges and
+  answers with everything that changed since (or, after a nap, a stale answer with its current
+  text). It travels on the same ordered connection as all other news, so nothing older can arrive
+  after it, which a fetched copy could. A save already on its way does the same, and is waited for.
+- **A connection that stopped answering** (`Socket` and `Live` in `api.ts`). A save with no answer
+  in 10 seconds (`SAVE_WAIT_MS`) gives up on its connection, even though the browser hasn't
+  noticed, and opens a new one at once; so does the browser's `offline` event, and its `online`
+  event, or the page coming back to the screen, tries a connection that isn't open now instead of
+  waiting out the growing wait. Back on the screen after 5 seconds away (`AWAY_MS`) with the
+  connection open, the page sends `back`, and the sections catch up, which also tests it. A
+  connection given up on may still deliver; what it says is ignored. On the laptop the program
+  stays reachable at `localhost` when the device goes offline, so the connection only opens again.
+- **Calls tried until answered** (`untilAnswered` in `api.ts`): a call that fails without an
+  answer, or gets none in 10 seconds (`TRY_MS`), is tried again after 0.5, 1, 2, 4, then every 8
+  seconds; an answer, even an error, ends it, and so does the page no longer needing it. Used for
+  the notebook's info after reconnecting (dropped when news on the live connection comes first),
+  opening a section, the last commit the margin compares with, the History panel's changes, and a
+  kept version's card and its buttons.
+- No storage version changes (library 2, room 2), and the engine is unchanged: the catch-up is an
+  ordinary save, and one with nothing new changes nothing (`Engine.update` returns early).
 
 ### The editor's addresses
 
@@ -960,7 +1030,8 @@ computer's dock, and opens even without a connection.
   again by itself when Quillipi answers. The app's files come from the copy, since their names
   change with their contents. Everything else, the Worker's own routes above all, is left alone.
   It is registered only in the cloud: the laptop program serves one notebook on the computer it
-  runs on.
+  runs on. Words written offline are kept on the device until saved, and a page that went takes
+  them back when it opens (since 0.7.2, Offline, and pages that go).
 - **The build names itself.** `sw/plugin.ts` lists every file of the build after Vite has made
   them, names the build from their names and contents (so the same code builds the same app,
   byte for byte), writes the name into the page as `<meta name="inklog-build">`, and builds
@@ -1422,6 +1493,18 @@ are remembered per notebook in local storage.
   lists and disconnects connected apps; `notebook-host.test.ts` plays the editor's live
   connection, a nap included; `packages/engine/test/app-frame.test.ts` covers renaming, the
   overview's last commits, visits and the last agent.
+- Offline, and pages that go (0.7.2): `apps/web/test/offline.test.ts` runs the real `SectionSync`
+  and the device's drafts against the real engine behind a stand-in live connection that can drop:
+  words kept while saves fail and saved by the catch-up, news missed offline brought by a save's
+  answer, an AI's other words merged and its same words kept for the person, a nap's stale answer,
+  a save on its way waited for, the newest words kept while a save waits on a dead line, a page
+  that goes and the next page taking its words back (the AI's version kept, the AI told), words
+  that had reached the engine not taken back, an open window's left alone and a gone one's taken,
+  and a section closed offline. `drafts.test.ts` has the stored form, writing only changes, keys,
+  windows, 30 days, unreadable and newer drafts, full and missing storage; `live.test.ts` the
+  connection with a stand-in WebSocket and fake time (a save with no answer in 10 seconds, offline
+  and online, back on the screen, closed for good) and `untilAnswered`; `after-save.test.ts`
+  `takeBack`, with a randomized check that nobody's words are replaced without a pin.
 - `apps/web/test/service-worker.test.ts` runs the service worker against a stand-in for its
   scope: which requests it takes (the app's pages as the router reads them, never a route in
   `wrangler.jsonc`'s `run_worker_first`), the page from the network, the preloaded one, the kept

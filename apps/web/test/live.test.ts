@@ -1,0 +1,226 @@
+/**
+ * The live connection and calls that must get through (0.7.2), with a stand-in WebSocket and fake
+ * time: a save that gets no answer gives up on its connection at once; the device going offline
+ * and coming back is acted on without waiting; a page back on the screen checks it is in step; and
+ * a call is tried again until Quillipi answers.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+/** A WebSocket that the test opens, answers and closes. */
+class FakeSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 3;
+  static made: FakeSocket[] = [];
+  readyState = FakeSocket.CONNECTING;
+  sent: { type: string; request?: number }[] = [];
+  onopen?: () => void;
+  onmessage?: (event: { data: string }) => void;
+  onclose?: () => void;
+  constructor(readonly url: string) {
+    FakeSocket.made.push(this);
+  }
+  send(text: string) {
+    this.sent.push(JSON.parse(text));
+  }
+  close() {
+    if (this.readyState === FakeSocket.CLOSED) return;
+    this.readyState = FakeSocket.CLOSED;
+    this.onclose?.();
+  }
+  open() {
+    this.readyState = FakeSocket.OPEN;
+    this.onopen?.();
+  }
+  answer(message: object) {
+    this.onmessage?.({ data: JSON.stringify(message) });
+  }
+}
+
+const page = new EventTarget();
+const view = Object.assign(new EventTarget(), { visibilityState: 'visible' as 'visible' | 'hidden' });
+vi.stubGlobal('window', page);
+vi.stubGlobal('document', view);
+vi.stubGlobal('WebSocket', FakeSocket);
+vi.stubGlobal('location', new URL('https://quillipi.example/n/plan'));
+const { AnswerError, Live, untilAnswered } = await import('../src/api');
+
+/** Every connection a test opened, closed after it, so none hears the next test's events. */
+const opened: { close(): void }[] = [];
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: new Date('2026-12-08T10:00:00Z') });
+  FakeSocket.made = [];
+});
+
+afterEach(() => {
+  for (const live of opened.splice(0)) live.close();
+  view.visibilityState = 'visible';
+  vi.useRealTimers();
+});
+
+/** A live connection to the notebook, opened, with what it reported and announced. */
+function connected() {
+  const status: boolean[] = [];
+  const events: string[] = [];
+  const live = new Live('plan', (online) => status.push(online));
+  opened.push(live);
+  live.subscribe((event) => events.push(event.type));
+  FakeSocket.made[0]!.open();
+  return { live, status, events, socket: (index: number) => FakeSocket.made[index]! };
+}
+
+const hide = () => {
+  view.visibilityState = 'hidden';
+  view.dispatchEvent(new Event('visibilitychange'));
+};
+const show = () => {
+  view.visibilityState = 'visible';
+  view.dispatchEvent(new Event('visibilitychange'));
+};
+
+describe('the live connection', () => {
+  it('gives up on a connection whose save gets no answer in 10 seconds, and opens a new one at once', async () => {
+    const { live, status, events, socket } = connected();
+    const saving = live.save('plan', 'run.1', []);
+    const failed = saving.catch((error: Error) => error.message);
+    vi.advanceTimersByTime(9_999);
+    expect(FakeSocket.made).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(await failed).toBe('The connection to Quillipi was lost.');
+    expect(status).toEqual([true, false]);
+    expect(FakeSocket.made).toHaveLength(2);
+    socket(1).open();
+    expect(events).toEqual(['connected']);
+    // The connection given up on may still deliver; what it says is older than the new one's catching up.
+    socket(0).answer({ type: 'repo', info: {} });
+    expect(events).toEqual(['connected']);
+    live.close();
+  });
+
+  it('keeps a connection whose save is answered in time', async () => {
+    const { live, socket } = connected();
+    const saving = live.save('plan', 'run.1', []);
+    vi.advanceTimersByTime(3_000);
+    socket(0).answer({ type: 'saved', request: socket(0).sent[0]!.request, section: 'plan', version: 'run.2' });
+    await expect(saving).resolves.toMatchObject({ version: 'run.2' });
+    vi.advanceTimersByTime(20_000);
+    expect(FakeSocket.made).toHaveLength(1);
+    live.close();
+  });
+
+  it('drops the connection when the device goes offline, and connects again the moment it is back', () => {
+    const { live, status } = connected();
+    page.dispatchEvent(new Event('offline'));
+    expect(status).toEqual([true, false]);
+    // Offline, the new connection fails, and the next try waits.
+    FakeSocket.made[1]!.close();
+    expect(FakeSocket.made).toHaveLength(2);
+    page.dispatchEvent(new Event('online'));
+    expect(FakeSocket.made).toHaveLength(3);
+    FakeSocket.made[2]!.open();
+    vi.advanceTimersByTime(10_000);
+    // The wait that was pending made no other connection.
+    expect(FakeSocket.made).toHaveLength(3);
+    // Each connection that failed said so; the last one opened.
+    expect(status).toEqual([true, false, false, true]);
+    live.close();
+  });
+
+  it('says when the page is back on the screen after a while, and connects at once if it is not connected', () => {
+    const { live, events } = connected();
+    hide();
+    vi.advanceTimersByTime(3_000);
+    show();
+    expect(events).toEqual([]);
+    hide();
+    vi.advanceTimersByTime(6_000);
+    show();
+    expect(events).toEqual(['back']);
+    // Not connected, and waiting to try again: back on the screen, it tries now.
+    FakeSocket.made[0]!.close();
+    hide();
+    vi.advanceTimersByTime(6_000);
+    const before = FakeSocket.made.length;
+    show();
+    expect(FakeSocket.made.length).toBe(before + 1);
+    live.close();
+  });
+
+  it('stops for good when closed: neither the device nor the screen opens it again, and it stops listening', () => {
+    const removed = vi.spyOn(page, 'removeEventListener');
+    const hidden = vi.spyOn(view, 'removeEventListener');
+    const { live } = connected();
+    live.close();
+    expect(removed.mock.calls.map(([type]) => type).sort()).toEqual(['offline', 'online']);
+    expect(hidden.mock.calls.map(([type]) => type)).toEqual(['visibilitychange']);
+    removed.mockRestore();
+    hidden.mockRestore();
+    page.dispatchEvent(new Event('online'));
+    hide();
+    vi.advanceTimersByTime(60_000);
+    show();
+    expect(FakeSocket.made).toHaveLength(1);
+  });
+});
+
+describe('a call tried until Quillipi answers', () => {
+  it('tries again after half a second, then twice as long each time, until it answers', async () => {
+    const tries: number[] = [];
+    const start = Date.now();
+    const answer = untilAnswered(async () => {
+      tries.push(Date.now() - start);
+      if (tries.length < 6) throw new TypeError('Failed to fetch');
+      return 'info';
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(answer).resolves.toBe('info');
+    expect(tries).toEqual([0, 500, 1_500, 3_500, 7_500, 15_500]);
+  });
+
+  it('ends at an answer, even an error', async () => {
+    let tries = 0;
+    const answer = untilAnswered(async () => {
+      tries++;
+      throw new AnswerError('That version is no longer kept.');
+    });
+    await expect(answer).rejects.toThrow('That version is no longer kept.');
+    expect(tries).toBe(1);
+  });
+
+  it('counts a try with no answer in 10 seconds as failed, and tries again', async () => {
+    let tries = 0;
+    const answer = untilAnswered(
+      (signal) =>
+        new Promise<string>((resolve, reject) => {
+          tries++;
+          // Like fetch: the first try hangs until its signal aborts it.
+          if (tries === 1) signal.addEventListener('abort', () => reject(new DOMException('Aborted.', 'AbortError')));
+          else resolve('section');
+        }),
+    );
+    await vi.advanceTimersByTimeAsync(10_500);
+    await expect(answer).resolves.toBe('section');
+    expect(tries).toBe(2);
+  });
+
+  it('stops when the page no longer needs it', async () => {
+    let tries = 0;
+    const stop = new AbortController();
+    const answer = untilAnswered(async () => {
+      tries++;
+      throw new TypeError('Failed to fetch');
+    }, stop.signal);
+    const ended = answer.catch((error: Error) => error.name);
+    await vi.advanceTimersByTimeAsync(100);
+    stop.abort();
+    expect(await ended).toBe('AbortError');
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(tries).toBe(1);
+    // An answer that comes once the page let go is dropped, so nothing is shown on a page that moved on.
+    const late = new AbortController();
+    const dropped = untilAnswered(async () => 'info', late.signal);
+    late.abort();
+    await expect(dropped).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});

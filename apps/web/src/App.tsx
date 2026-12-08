@@ -3,7 +3,7 @@
  * one), then shows the page the address names inside the frame (frame/Frame.tsx).
  */
 import { type ReactNode, useEffect, useState } from 'react';
-import { AnswerError, LibraryLive, Live, SetupNeeded, SignInNeeded, api, setNotebook, whichHost } from './api';
+import { AnswerError, LibraryLive, Live, SetupNeeded, SignInNeeded, api, setNotebook, untilAnswered, whichHost } from './api';
 import { TabBar } from './components/Tabs';
 import { Frame } from './frame/Frame';
 import { HistoryPanel } from './frame/HistoryPanel';
@@ -95,12 +95,28 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
       ({ before }) => useApp.getState().notebook === id && useApp.setState({ visitedBefore: before }),
       () => {},
     );
+    // After the connection came back, or the page did after a while away: the notebook's info again,
+    // tried until Quillipi answers, since a phone's first moments back online often fail.
+    let catchingUp: AbortController | undefined;
+    const catchUp = () => {
+      catchingUp?.abort();
+      const current = (catchingUp = new AbortController());
+      untilAnswered((signal) => api.repo(signal), current.signal).then(
+        (fresh) => useApp.getState().notebook === id && setInfo(fresh),
+        () => {},
+      );
+    };
     const stop = connection.subscribe((event) => {
-      if (event.type === 'repo') setInfo(event.info);
-      if (event.type === 'connected') void api.repo().then(setInfo);
+      if (event.type === 'repo') {
+        // News on the live connection is as fresh as an answer to a call that started before it.
+        catchingUp?.abort();
+        setInfo(event.info);
+      }
+      if (event.type === 'connected' || event.type === 'back') catchUp();
     });
     return () => {
       stop();
+      catchingUp?.abort();
       connection.close();
     };
   }, [id]);

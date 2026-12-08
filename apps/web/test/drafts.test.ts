@@ -1,0 +1,175 @@
+/**
+ * Unsaved words kept on the device (0.7.2): how a window's drafts are written, read back, taken
+ * back from windows that are gone and left alone for windows still open, and what happens when the
+ * device's storage is old, full, unreadable or turned off.
+ */
+import type { Block } from '@inklog/core';
+import { describe, expect, it } from 'vitest';
+import { Drafts, type Shelf } from '../src/editor/drafts';
+
+const p = (id: string, text: string): Block => ({ id, type: 'p', text });
+const DAY = 24 * 60 * 60 * 1000;
+
+/** Local storage as a Map, counting writes, and full when told to be. */
+function shelf() {
+  const items = new Map<string, string>();
+  const store = {
+    items,
+    writes: 0,
+    full: false,
+    get length() {
+      return items.size;
+    },
+    key: (index: number) => [...items.keys()][index] ?? null,
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem(key: string, value: string) {
+      if (store.full) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      store.writes++;
+      items.set(key, value);
+    },
+    removeItem: (key: string) => void items.delete(key),
+  };
+  return store;
+}
+
+/** One window's drafts at a time the test moves on, with the other windows it sees open. */
+function windowOn(store: Shelf, id: string, open: string[] = [], clock = { now: Date.UTC(2026, 11, 8) }) {
+  let asked = 0;
+  const drafts = new Drafts(
+    store,
+    id,
+    async () => {
+      asked++;
+      return new Set(open);
+    },
+    () => clock.now,
+  );
+  return { drafts, clock, asked: () => asked };
+}
+
+const base = [p('aaaaaaaa', 'Quillipi is rapid.'), p('bbbbbbbb', 'Two.'), p('cccccccc', 'Three.')];
+const page = [p('aaaaaaaa', 'Quillipi is quick.'), p('bbbbbbbb', 'Two.'), p('nnnnnnnn', 'New, offline.')];
+
+describe("a window's draft of a section", () => {
+  it('reads back what was kept, and keeps of the confirmed text only the blocks the page changed', async () => {
+    const store = shelf();
+    const { drafts } = windowOn(store, 'w1');
+    drafts.of('inklog', 'plan').keep({ base, blocks: page, pins: [base[0]!] });
+    const stored = JSON.parse([...store.items.values()][0]!);
+    expect(stored.draft.base).toEqual([base[0], base[2]]);
+    expect(stored.draft.order).toEqual(['aaaaaaaa', 'bbbbbbbb', 'cccccccc']);
+    const [found] = await drafts.toTakeBack('inklog', 'plan');
+    expect(found).toMatchObject({ base, blocks: page, pins: [base[0]] });
+  });
+
+  it('writes again only when the words changed, and goes once Quillipi has them', () => {
+    const store = shelf();
+    const draft = windowOn(store, 'w1').drafts.of('inklog', 'plan');
+    draft.keep({ base, blocks: page, pins: [] });
+    draft.keep({ base, blocks: page, pins: [] });
+    expect(store.writes).toBe(1);
+    draft.keep({ base, blocks: [...page, p('mmmmmmmm', 'More.')], pins: [] });
+    expect(store.writes).toBe(2);
+    draft.drop();
+    expect(store.items.size).toBe(0);
+    // Kept again after it went, even with the same words.
+    draft.keep({ base, blocks: page, pins: [] });
+    expect(store.items.size).toBe(1);
+  });
+
+  it("keeps each window's apart, even for notebooks and sections whose IDs hold a colon", async () => {
+    const store = shelf();
+    windowOn(store, 'w1').drafts.of('a:b', 'c').keep({ base, blocks: page, pins: [] });
+    windowOn(store, 'w2').drafts.of('a', 'b:c').keep({ base, blocks: page, pins: [] });
+    expect(store.items.size).toBe(2);
+    expect(await windowOn(store, 'w1').drafts.toTakeBack('a:b', 'c')).toHaveLength(1);
+    expect(await windowOn(store, 'w3').drafts.toTakeBack('a', 'b')).toHaveLength(0);
+  });
+});
+
+describe('taking drafts back', () => {
+  it("takes this window's own and those of windows that are gone, oldest first, and leaves an open window's alone", async () => {
+    const store = shelf();
+    const clock = { now: Date.UTC(2026, 11, 8) };
+    windowOn(store, 'gone', [], clock).drafts.of('inklog', 'plan').keep({ base, blocks: page, pins: [] });
+    clock.now += 1000;
+    windowOn(store, 'open', [], clock).drafts.of('inklog', 'plan').keep({ base, blocks: [p('aaaaaaaa', 'Open window.')], pins: [] });
+    clock.now += 1000;
+    windowOn(store, 'me', [], clock).drafts.of('inklog', 'plan').keep({ base, blocks: [p('aaaaaaaa', 'Mine.')], pins: [] });
+    const me = windowOn(store, 'me', ['open', 'me'], clock);
+    const found = await me.drafts.toTakeBack('inklog', 'plan');
+    expect(found.map((draft) => draft.blocks[0]!.text)).toEqual(['Quillipi is quick.', 'Mine.']);
+    // Taken back drafts go once this window keeps their words.
+    me.drafts.forget(found.map((draft) => draft.key));
+    expect(store.items.size).toBe(1);
+  });
+
+  it("doesn't ask which windows are open when only this window kept words", async () => {
+    const store = shelf();
+    const me = windowOn(store, 'me');
+    me.drafts.of('inklog', 'plan').keep({ base, blocks: page, pins: [] });
+    await me.drafts.toTakeBack('inklog', 'plan');
+    expect(me.asked()).toBe(0);
+  });
+
+  it('lets drafts older than 30 days go, and one that can no longer be read, but leaves a newer format alone', async () => {
+    const store = shelf();
+    const clock = { now: Date.UTC(2026, 10, 1) };
+    windowOn(store, 'old', [], clock).drafts.of('inklog', 'plan').keep({ base, blocks: page, pins: [] });
+    store.items.set('inklog:draft:inklog:broken:w9', '{not json');
+    store.items.set('inklog:draft:inklog:wrong:w9', JSON.stringify({ format: 1, at: clock.now, draft: { order: [], base: [], blocks: [{ id: 1 }], pins: [] } }));
+    store.items.set('inklog:draft:inklog:plan:w8', JSON.stringify({ format: 2, at: clock.now }));
+    clock.now += 31 * DAY;
+    const me = windowOn(store, 'me', [], clock);
+    expect(await me.drafts.toTakeBack('inklog', 'plan')).toEqual([]);
+    me.drafts.tidy();
+    expect(await me.drafts.toTakeBack('inklog', 'broken')).toEqual([]);
+    expect(await me.drafts.toTakeBack('inklog', 'wrong')).toEqual([]);
+    expect([...store.items.keys()]).toEqual(['inklog:draft:inklog:plan:w8']);
+  });
+
+  it('makes room with drafts too old to keep when storage is full, and otherwise leaves the words in the page', () => {
+    const store = shelf();
+    const clock = { now: Date.UTC(2026, 10, 1) };
+    windowOn(store, 'old', [], clock).drafts.of('inklog', 'other').keep({ base, blocks: page, pins: [] });
+    clock.now += 31 * DAY;
+    const draft = windowOn(store, 'me', [], clock).drafts.of('inklog', 'plan');
+    let freed = false;
+    const setItem = store.setItem;
+    store.setItem = (key, value) => {
+      // Full until the old draft is gone.
+      if (store.items.has('inklog:draft:inklog:other:old')) throw new DOMException('Full.', 'QuotaExceededError');
+      freed = true;
+      setItem(key, value);
+    };
+    draft.keep({ base, blocks: page, pins: [] });
+    expect(freed).toBe(true);
+    expect([...store.items.keys()]).toEqual(['inklog:draft:inklog:plan:me']);
+    store.full = true;
+    store.setItem = setItem;
+    expect(() => draft.keep({ base, blocks: [p('aaaaaaaa', 'More.')], pins: [] })).not.toThrow();
+  });
+
+  it('does nothing, without failing, when the browser keeps no storage for the page', async () => {
+    const off: Shelf = {
+      get length(): number {
+        throw new DOMException('Storage is off.', 'SecurityError');
+      },
+      key: () => null,
+      getItem: () => {
+        throw new DOMException('Storage is off.', 'SecurityError');
+      },
+      setItem: () => {
+        throw new DOMException('Storage is off.', 'SecurityError');
+      },
+      removeItem: () => {
+        throw new DOMException('Storage is off.', 'SecurityError');
+      },
+    };
+    const { drafts } = windowOn(off, 'me');
+    expect(() => drafts.of('inklog', 'plan').keep({ base, blocks: page, pins: [] })).not.toThrow();
+    expect(() => drafts.of('inklog', 'plan').drop()).not.toThrow();
+    expect(await drafts.toTakeBack('inklog', 'plan')).toEqual([]);
+    expect(() => drafts.tidy()).not.toThrow();
+  });
+});

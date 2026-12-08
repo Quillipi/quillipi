@@ -23,7 +23,7 @@ import { MenuButton, type MenuItem } from '../ui/Menu';
 import { Tooltip } from '../ui/Tooltip';
 
 const TAB_TYPE = 'application/x-inklog-tab';
-const SAVE_TEXT = { saved: 'Saved', saving: 'Saving…', offline: 'Not connected: kept here, saved when Quillipi is back' } as const;
+const SAVE_TEXT = { saved: 'Saved', saving: 'Saving…', offline: 'Not connected: kept on this device, saved when Quillipi is back' } as const;
 
 const TAB =
   'group/tab relative flex h-9 min-w-0 shrink-0 items-center rounded-t-[11px] border border-b-0 border-transparent text-[13px] text-muted-foreground transition-colors select-none hover:bg-black/[0.035] hover:text-foreground';

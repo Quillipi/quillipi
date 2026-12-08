@@ -16,7 +16,7 @@
 import { type Block, type CommitDetails, type CommitSummary, INSTRUCTIONS_CHANGE, LAYOUT_CHANGE, type Maker, type PendingChange, type RepoInfo, WORKING_MS, formatAgo, inlineToPlain } from '@inklog/core';
 import { ArrowLeftRight, ArrowUpDown, Check, ChevronRight, ChevronsRight, Copy, Eye, FileText, ExternalLink, FolderTree, type LucideIcon, Minus, PenLine, Plus, Search, Settings2, Sparkles, Undo2, X } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { api } from '../api';
+import { api, untilAnswered } from '../api';
 import { cn } from '../lib/cn';
 import { aisIn, creditOf, listed, madeBy, othersThan, ownerOf } from '../makers';
 import { plural } from '../news';
@@ -500,15 +500,13 @@ function SectionChanges({ notebook, section, owner, changes, busy, onInclude }: 
   const keys = changes.map((change) => change.key).join(' ');
 
   useEffect(() => {
-    let current = true;
-    void api.section(section).then((data) => {
-      if (!current) return;
+    const stop = new AbortController();
+    untilAnswered((signal) => api.section(section, signal), stop.signal).then(
       // A removed block is only in the last commit's text.
-      setBlocks(new Map([...data.head, ...data.blocks].map((block) => [block.id, block])));
-    });
-    return () => {
-      current = false;
-    };
+      (data) => setBlocks(new Map([...data.head, ...data.blocks].map((block) => [block.id, block]))),
+      () => {},
+    );
+    return () => stop.abort();
   }, [section, keys]);
 
   const show = (change: PendingChange) => {

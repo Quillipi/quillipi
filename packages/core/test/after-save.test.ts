@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type Sent, afterSave, rebase } from '../src/after-save.js';
+import { type KeptDraft, type Sent, afterSave, rebase, takeBack } from '../src/after-save.js';
 import type { Block } from '../src/blocks.js';
 import { mergeBlock, mergeBlocks } from '../src/merge.js';
 import { seeded } from './random.js';
@@ -202,6 +202,104 @@ describe('rebase: a change from elsewhere into the editor', () => {
     }
     // Both kinds happened, many times over.
     expect(merged).toBeGreaterThan(50);
+    expect(pinned).toBeGreaterThan(50);
+  });
+});
+
+describe('takeBack: words kept on the device, merged into Quillipi\'s text when the section opens again', () => {
+  const draft = (base: Block[], blocks: Block[], pins: Block[] = []): KeptDraft => ({ base, blocks, pins });
+
+  it('brings back words typed offline when Quillipi has nothing new', () => {
+    const base = [p('a', 'Quillipi is rapid.'), p('b', 'Two.')];
+    const kept = draft(base, [p('a', 'Quillipi is quick.'), p('b', 'Two.'), p('n', 'New, offline.')]);
+    expect(takeBack(base, [kept])).toEqual({ blocks: kept.blocks, pins: new Map() });
+  });
+
+  it("merges the words with Quillipi's changes since, word by word and block by block", () => {
+    const base = [p('a', 'Quillipi is fast and cheap for small teams.'), p('b', 'Two.')];
+    const quillipi = [p('a', 'Quillipi is fast and cheap for solo founders.'), p('b', 'Two, by ChatGPT.')];
+    const { blocks, pins } = takeBack(quillipi, [draft(base, [p('a', 'Quillipi is quick and cheap for small teams.'), p('b', 'Two.')])]);
+    expect(texts(blocks)).toEqual(['Quillipi is quick and cheap for solo founders.', 'Two, by ChatGPT.']);
+    expect(pins.size).toBe(0);
+  });
+
+  it('keeps the kept words over the same words changed since, pinned with the version they started from', () => {
+    const base = [p('a', 'Quillipi is rapid.')];
+    const { blocks, pins } = takeBack([p('a', 'Quillipi is swift.')], [draft(base, [p('a', 'Quillipi is quick.')])]);
+    expect(texts(blocks)).toEqual(['Quillipi is quick.']);
+    expect(pins).toEqual(new Map([['a', base[0]]]));
+  });
+
+  it('brings back nothing when the words reached Quillipi before the page went', () => {
+    const base = [p('a', 'Quillipi is rapid.')];
+    const quillipi = [p('a', 'Quillipi is quick.'), p('n', 'New.')];
+    expect(takeBack(quillipi, [draft(base, [p('a', 'Quillipi is quick.'), p('n', 'New.')])])).toEqual({ blocks: quillipi, pins: new Map() });
+  });
+
+  it("carries the page's own pins, so Quillipi still keeps the version the page had kept the words over", () => {
+    // In the page, Karan's quick had already stayed over Claude's swift: the block was pinned with rapid.
+    const rapid = p('a', 'Quillipi is rapid.');
+    const kept = draft([p('a', 'Quillipi is swift.')], [p('a', 'Quillipi is quick.')], [rapid]);
+    expect(takeBack([p('a', 'Quillipi is swift.')], [kept]).pins).toEqual(new Map([['a', rapid]]));
+  });
+
+  it('keeps a deleted block deleted and a changed one Quillipi deleted, pinning both', () => {
+    const base = [p('a', 'One.'), p('b', 'Two.'), p('c', 'Three.')];
+    const quillipi = [p('a', 'One, by Claude.'), p('c', 'Three.')]; // Claude changed a and deleted b meanwhile
+    const { blocks, pins } = takeBack(quillipi, [draft(base, [p('b', 'Two, by Karan.'), p('c', 'Three.')])]);
+    expect(texts(blocks)).toEqual(['Two, by Karan.', 'Three.']);
+    expect(pins).toEqual(new Map([['a', base[0]], ['b', base[1]]]));
+  });
+
+  it("merges two windows' drafts oldest first: both kept, the newer over the same words, with the older pin", () => {
+    const base = [p('a', 'Quillipi is fast.'), p('b', 'Two.'), p('c', 'Three.')];
+    const older = draft(base, [p('a', 'Quillipi is quick.'), p('b', 'Two, in the first window.'), p('c', 'Three.')]);
+    const newer = draft(base, [p('a', 'Quillipi is nimble.'), p('b', 'Two.'), p('c', 'Three, in the second window.')]);
+    const { blocks, pins } = takeBack(base, [older, newer]);
+    expect(texts(blocks)).toEqual(['Quillipi is nimble.', 'Two, in the first window.', 'Three, in the second window.']);
+    // The newer window's words won ^a, pinned with where both started; Quillipi's own text there is unchanged.
+    expect(pins).toEqual(new Map([['a', base[0]]]));
+  });
+
+  it('keeps the older pin when two drafts pinned one block, and lets a pin go once Quillipi has the words', () => {
+    const v0 = p('a', 'Quillipi is fast.');
+    const older = draft([p('a', 'Quillipi is rapid.')], [p('a', 'Quillipi is quick.')], [v0]);
+    const newer = draft([p('a', 'Quillipi is swift.')], [p('a', 'Quillipi is nimble.')], [p('a', 'Quillipi is rapid.')]);
+    expect(takeBack([p('a', 'Quillipi is swift.')], [older, newer]).pins).toEqual(new Map([['a', v0]]));
+    // The words reached Quillipi before the page went: nothing of anyone's is replaced, so no pin.
+    expect(takeBack([p('a', 'Quillipi is quick.')], [older]).pins.size).toBe(0);
+    // An older window pinned ^a, and a newer one wrote what Quillipi has there now: nothing is replaced.
+    const first = draft([p('a', 'Quillipi is rapid.')], [p('a', 'Quillipi is quick.')]);
+    const second = draft([p('a', 'Quillipi is rapid.')], [p('a', 'Quillipi is swift.')]);
+    expect(takeBack([p('a', 'Quillipi is swift.')], [first, second])).toEqual({ blocks: [p('a', 'Quillipi is swift.')], pins: new Map() });
+  });
+
+  it("never loses Quillipi's words or the kept words without a pin (randomized)", () => {
+    const random = seeded(78);
+    const words = ['fast', 'quick', 'cheap', 'teams', 'founders', 'notes', 'AI', 'docs', 'plan', 'today'];
+    const sentence = () => Array.from({ length: 3 + random.int(6) }, () => words[random.int(words.length)]).join(' ');
+    const reword = (text: string) => text.split(' ').map((word) => (random.next() < 0.25 ? words[random.int(words.length)] : word)).join(' ');
+    let pinned = 0;
+    for (let round = 0; round < 500; round++) {
+      const base = Array.from({ length: 1 + random.int(4) }, (_, index) => p(`k${round}x${index}`, sentence()));
+      const edit = () => base.map((block) => (random.next() < 0.5 ? p(block.id, reword(block.text)) : block));
+      const quillipi = edit();
+      const kept = edit();
+      const { blocks, pins } = takeBack(quillipi, [draft(base, kept)]);
+      blocks.forEach((block, index) => {
+        const [was, theirs, mine] = [base[index]!, quillipi[index]!, kept[index]!];
+        if (mine.text === was.text) expect(block).toEqual(theirs);
+        else if (theirs.text === was.text || theirs.text === mine.text) expect(block).toEqual(mine);
+        else {
+          const both = mergeBlock(was, theirs, mine);
+          expect(block).toEqual('block' in both ? both.block : mine);
+          if (!('block' in both)) {
+            expect(pins.get(block.id)).toEqual(was);
+            pinned++;
+          }
+        }
+      });
+    }
     expect(pinned).toBeGreaterThan(50);
   });
 });

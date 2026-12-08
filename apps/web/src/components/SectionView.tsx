@@ -1,10 +1,11 @@
 /** One open section: the live editor with its margin, or the File, AI or past-commit view of it. */
-import { type Block, type SectionData, removalKey, stagedBlocks } from '@inklog/core';
+import { type Block, type SectionData, removalKey, sameBlocks, stagedBlocks, takeBack } from '@inklog/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { type Live, api, snapshot } from '../api';
+import { type Live, api, snapshot, untilAnswered } from '../api';
 import type { Editor } from '@tiptap/core';
 import { FROM_ELSEWHERE, blocksToDoc, docToBlocks, showBlocks, touchedBlocks } from '../editor/convert';
+import { type SectionDraft, drafts } from '../editor/drafts';
 import { Margin } from '../editor/Margin';
 import { editorExtensions } from '../editor/schema';
 import { SectionSync } from '../editor/sync';
@@ -19,20 +20,15 @@ import { SelectionMenu } from './SelectionMenu';
 import { Toolbar } from './Toolbar';
 
 export function SectionView({ id, live }: { id: string; live: Live }) {
-  const [data, setData] = useState<SectionData>();
+  const [opened, setOpened] = useState<Opened>();
   const [error, setError] = useState<string>();
   useEffect(() => {
-    let current = true;
-    api.section(id).then(
-      (loaded) => current && setData(loaded),
-      (failure: Error) => current && setError(failure.message),
-    );
-    return () => {
-      current = false;
-    };
+    const stop = new AbortController();
+    openSection(id, stop.signal).then(setOpened, (failure: Error) => !stop.signal.aborted && setError(failure.message));
+    return () => stop.abort();
   }, [id]);
   if (error) return <Notice title="This section couldn’t be opened">{error}</Notice>;
-  if (!data) {
+  if (!opened) {
     return (
       <>
         <Toolbar onError={() => {}} />
@@ -40,10 +36,38 @@ export function SectionView({ id, live }: { id: string; live: Live }) {
       </>
     );
   }
-  return <LiveSection id={id} initial={data} live={live} />;
+  return <LiveSection id={id} opened={opened} live={live} />;
 }
 
-function LiveSection({ id, initial, live }: { id: string; initial: SectionData; live: Live }) {
+/** A section as it opens: Quillipi's text, and words this device kept for it, if any. */
+interface Opened {
+  initial: SectionData;
+  /** What the page starts with: Quillipi's text, with the kept words taken back. */
+  shown: Block[];
+  pins: Map<string, Block>;
+  /** This window's draft of the section, which keeps the words from now on. */
+  draft?: SectionDraft;
+  /** The drafts taken back, which go once this window keeps their words. */
+  taken: string[];
+}
+
+/** Opens a section, tried until Quillipi answers, with any words kept on this device merged in (since 0.7.2). */
+async function openSection(id: string, signal: AbortSignal): Promise<Opened> {
+  const initial = await untilAnswered((attempt) => api.section(id, attempt), signal);
+  const notebook = useApp.getState().notebook ?? '';
+  const kept = await drafts;
+  const found = (await kept?.toTakeBack(notebook, id)) ?? [];
+  const { blocks, pins } = takeBack(initial.blocks, found);
+  if (!sameBlocks(blocks, initial.blocks)) {
+    // For the phone's inspector (chrome://inspect): whether the browser had thrown the page away.
+    const discarded = (document as Document & { wasDiscarded?: boolean }).wasDiscarded;
+    console.info(`Quillipi: took back unsaved words kept on this device for ${id}${discarded ? ', after the browser discarded the page' : ''}.`);
+  }
+  return { initial, shown: blocks, pins, draft: kept?.of(notebook, id), taken: found.map((draft) => draft.key) };
+}
+
+function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: Live }) {
+  const { initial } = opened;
   const view = useApp((state) => state.view);
   const viewing = useApp((state) => state.viewing);
   const compareWith = useApp((state) => state.compareWith);
@@ -54,13 +78,14 @@ function LiveSection({ id, initial, live }: { id: string; initial: SectionData; 
   const [head, setHead] = useState(initial.head);
   const [compareBase, setCompareBase] = useState<Block[]>();
   const [toolError, setToolError] = useState<string>();
+  const [tookBack, setTookBack] = useState(() => !sameBlocks(opened.shown, initial.blocks));
   const sync = useRef<SectionSync>(undefined);
   const scrollerRef = useRef<HTMLElement>(null);
 
   const extensions = useMemo(editorExtensions, []);
   const editor = useEditor({
     extensions,
-    content: blocksToDoc(initial.blocks),
+    content: blocksToDoc(opened.shown),
     shouldRerenderOnTransaction: false,
     onUpdate: ({ editor: current, transaction }) => {
       if (!transaction.getMeta(FROM_ELSEWHERE)) {
@@ -93,16 +118,15 @@ function LiveSection({ id, initial, live }: { id: string; initial: SectionData; 
 
   useEffect(() => {
     if (!editor) return;
-    const current = new SectionSync(id, editor, initial, live, useApp.getState().setSaveState);
+    const current = new SectionSync(id, editor, initial, live, useApp.getState().setSaveState, { draft: opened.draft, pins: opened.pins });
     sync.current = current;
+    // This window keeps the words taken back now, so the drafts they came from can go; then they are saved.
+    void drafts.then((kept) => kept?.forget(opened.taken.filter((key) => key !== opened.draft?.key)));
+    if (!sameBlocks(opened.shown, initial.blocks)) void current.save();
     const stop = live.subscribe((event) => {
       if (event.type === 'section' && event.section === id) current.receive(event.version, event.blocks);
-      if (event.type === 'connected') {
-        void api.section(id).then((latest) => {
-          current.receive(latest.version, latest.blocks);
-          setHead(latest.head);
-        });
-      }
+      // Back after the connection dropped, or after a while away: what changed meanwhile comes as a save's answer.
+      if (event.type === 'connected' || event.type === 'back') void current.catchUp();
     });
     const saveNow = () => void current.save();
     // A drawing open in the drawing editor is being worked on too (FigureView).
@@ -147,7 +171,13 @@ function LiveSection({ id, initial, live }: { id: string; initial: SectionData; 
 
   // After a commit, the margin compares against the new last commit.
   useEffect(() => {
-    if (headCommit) void api.section(id).then((latest) => setHead(latest.head));
+    if (!headCommit) return;
+    const stop = new AbortController();
+    untilAnswered((signal) => api.section(id, signal), stop.signal).then(
+      (latest) => setHead(latest.head),
+      () => {},
+    );
+    return () => stop.abort();
   }, [headCommit, id]);
 
   useEffect(() => {
@@ -180,6 +210,14 @@ function LiveSection({ id, initial, live }: { id: string; initial: SectionData; 
           <div className="banner" role="alert">
             <span>{toolError}</span>
             <button type="button" onClick={() => setToolError(undefined)}>
+              Dismiss
+            </button>
+          </div>
+        )}
+        {tookBack && showingDocument && (
+          <div className="banner" role="status">
+            <span>Your unsaved words were kept on this device, and they’re back.</span>
+            <button type="button" onClick={() => setTookBack(false)}>
               Dismiss
             </button>
           </div>
