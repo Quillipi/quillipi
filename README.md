@@ -70,8 +70,8 @@ GitHub repo by itself.
 
 The same address opens the app in a browser, on the laptop or the phone: Home with every notebook,
 New notebook, each notebook's overview, the editor and the History panel, and Agents, where you
-see the AI apps connected, each by its name, and can rename or disconnect one, and make access
-keys (below). Install it as an app so it opens in one
+see the AI apps connected, each by its name, choose what each may do, rename or disconnect one, and
+make access keys (below). Install it as an app so it opens in one
 tap, even without a connection: on Android and computers (Chrome, Edge), the menu under your
 picture has **Install Quillipi**; on an iPhone or iPad, tap Share, then **Add to Home Screen**.
 After an update it is the new version the next time you open it or leave a notebook; Update,
@@ -81,8 +81,8 @@ beside the bell, does it at once. What you typed is saved first.
 
 Some AIs can't open a browser to sign in: an agent built on OpenAI's or Anthropic's API, n8n, a
 GitHub Action. Give them an access key instead. In your Quillipi, open **Agents**, then **New key**:
-name it, since its changes and commits carry that name, and choose **Read and write** or **Read
-only**. The key is shown once, with these examples filled in; Quillipi keeps only its fingerprint.
+name it, since its changes and commits carry that name, and choose what it may do (**Read and
+write**, **Commits wait for you** or **Read only**, as for any AI). The key is shown once, with these examples filled in; Quillipi keeps only its fingerprint.
 **Delete**, in the key's ··· menu, stops it at once.
 
 Send the key in a header to your Quillipi's address followed by `/mcp`:
@@ -168,6 +168,14 @@ credentials or an environment variable, never in a notebook or a chat.
   undoing each other's change to a paragraph, it is held for AIs for 10 minutes, with a ⏸ beside it
   and a note in the bell; you can still edit it. One AI app may make at most 60 writing calls a
   minute and change 2,000 blocks an hour in a notebook, so a runaway agent can't flood it.
+- **What each AI may do:** every AI app and access key has a mode, **Read and write** (the
+  default), **Commits wait for you** (it edits, and every commit it makes waits for your review in
+  History) or **Read only** (it gets only the tools that read), and the notebooks it may use: all
+  of them, new ones too, or only those you tick, the only ones it is told of. You choose the mode
+  when an app connects, and both on the Agents page, from the chip on its row; it applies from the
+  AI's next call, and no AI tool can change it. The Agents page lists every change, and the bell
+  rings when an AI connects or a key is made. On Cloudflare's free plan, Connected AIs warns when
+  your AIs' sign-ins near the day's Workers KV limits.
 - **AI instructions:** press AI instructions on a notebook's overview and write how AIs should
   work there, such as "Write completely and correctly. Say what you didn't check." Every agent
   gets them at the top of `map`, the first call of every chat, and again after 30 minutes. No

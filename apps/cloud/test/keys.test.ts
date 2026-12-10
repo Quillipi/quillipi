@@ -37,25 +37,25 @@ function library(clock = { now: Date.UTC(2026, 11, 1) }, sql = nodeSql()): { lib
 describe('access keys in the library', () => {
   it('are connections the owner named, kept only by their fingerprint, and listed apart from the apps', () => {
     const { library: shelf, clock } = library();
-    const key = shelf.makeKey(OWNER, 'n8n', false, SECRET, ['The Octocat', 'OctoCat']);
-    expect(key).toEqual({ id: expect.stringMatching(/^[a-z2-9]{8}$/), name: 'n8n', readOnly: false, made: clock.now });
-    expect(shelf.connection(OWNER, key.id)).toMatchObject({ client: `key:${key.id}`, app: 'n8n', label: 'n8n', via: 'key', readOnly: false, live: true });
+    const key = shelf.makeKey(OWNER, 'n8n', 'edit', SECRET, ['The Octocat', 'OctoCat']);
+    expect(key).toEqual({ id: expect.stringMatching(/^[a-z2-9]{8}$/), name: 'n8n', mode: 'edit', made: clock.now });
+    expect(shelf.connection(OWNER, key.id)).toMatchObject({ client: `key:${key.id}`, app: 'n8n', label: 'n8n', via: 'key', mode: 'edit', live: true });
     expect(shelf.keys(OWNER)).toEqual([key]);
-    expect(shelf.keyCaller(SECRET)).toEqual({ person: OWNER, client: `key:${key.id}`, app: 'n8n', readOnly: false });
+    expect(shelf.keyCaller(SECRET)).toEqual({ person: OWNER, client: `key:${key.id}`, app: 'n8n' });
     expect(shelf.keyCaller(OTHER_SECRET)).toBeUndefined();
     // Connected AIs lists the apps; a key has its own card.
     expect(shelf.agents(OWNER, [])).toEqual([]);
     // Its calls are made as its connection, by its name.
     expect(shelf.actorFor({ person: OWNER, client: `key:${key.id}`, app: 'n8n' })).toEqual({ kind: 'agent', agent: 'n8n', connection: key.id });
     // Only a fingerprint is taken: the key itself never reaches the library.
-    expect(() => shelf.makeKey(OWNER, 'Leaky', false, 'qpk_not-a-fingerprint', [])).toThrow('kept as its SHA-256');
+    expect(() => shelf.makeKey(OWNER, 'Leaky', 'edit', 'qpk_not-a-fingerprint', [])).toThrow('kept as its SHA-256');
   });
 
   it('are named by Rename’s rules: tidied, never empty or long, never a person’s name or another AI’s', () => {
     const { library: shelf } = library();
     shelf.actorFor({ person: OWNER, client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' });
     const people = ['The Octocat', 'OctoCat'];
-    const make = (name: string, secret: string) => () => shelf.makeKey(OWNER, name, false, secret, people);
+    const make = (name: string, secret: string) => () => shelf.makeKey(OWNER, name, 'edit', secret, people);
     expect(make('   ', SECRET)).toThrow('Give it a name.');
     expect(make('x'.repeat(61), SECRET)).toThrow('at most 60 characters');
     expect(make('octocat', SECRET)).toThrow('is a person’s name');
@@ -63,7 +63,7 @@ describe('access keys in the library', () => {
     expect(make('  Support \n bot ', SECRET)()).toMatchObject({ name: 'Support bot' });
     expect(make('SUPPORT BOT', OTHER_SECRET)).toThrow('Another AI is already called “Support bot”.');
     // An app that signs in later with a key's name gets " (2)", and can never take the key's connection over.
-    const cursorKey = shelf.makeKey(OWNER, 'Cursor', false, OTHER_SECRET, people);
+    const cursorKey = shelf.makeKey(OWNER, 'Cursor', 'edit', OTHER_SECRET, people);
     const cursor = shelf.signedIn({ person: OWNER, client: 'cursor-1', app: 'Cursor' }, 'computer', ['cursor-1']);
     expect(cursor).toMatchObject({ label: 'Cursor (2)' });
     expect(cursor.id).not.toBe(cursorKey.id);
@@ -72,16 +72,16 @@ describe('access keys in the library', () => {
 
   it(`are at most ${MAX_ACCESS_KEYS} at once, until one is deleted`, () => {
     const { library: shelf } = library();
-    const keys = Array.from({ length: MAX_ACCESS_KEYS }, (_, n) => shelf.makeKey(OWNER, `Script ${n + 1}`, n % 2 === 0, n.toString(16).padStart(64, '0'), []));
-    expect(() => shelf.makeKey(OWNER, 'One more', false, SECRET, [])).toThrow(`You can have at most ${MAX_ACCESS_KEYS} access keys.`);
+    const keys = Array.from({ length: MAX_ACCESS_KEYS }, (_, n) => shelf.makeKey(OWNER, `Script ${n + 1}`, n % 2 === 0 ? 'read' : 'edit', n.toString(16).padStart(64, '0'), []));
+    expect(() => shelf.makeKey(OWNER, 'One more', 'edit', SECRET, [])).toThrow(`You can have at most ${MAX_ACCESS_KEYS} access keys.`);
     shelf.deleteKey(OWNER, keys[0]!.id);
-    expect(shelf.makeKey(OWNER, 'One more', false, SECRET, [])).toMatchObject({ name: 'One more' });
+    expect(shelf.makeKey(OWNER, 'One more', 'edit', SECRET, [])).toMatchObject({ name: 'One more' });
     expect(shelf.keys(OWNER)).toHaveLength(MAX_ACCESS_KEYS);
   });
 
   it('stop at once when deleted, keep their connection for its work, and free their name for a new key', () => {
     const { library: shelf } = library();
-    const key = shelf.makeKey(OWNER, 'n8n', false, SECRET, []);
+    const key = shelf.makeKey(OWNER, 'n8n', 'edit', SECRET, []);
     shelf.deleteKey(OWNER, key.id);
     expect(shelf.keyCaller(SECRET)).toBeUndefined();
     expect(shelf.keys(OWNER)).toEqual([]);
@@ -91,7 +91,7 @@ describe('access keys in the library', () => {
     expect(() => shelf.deleteKey(OWNER, key.id)).toThrow('That key is already deleted.');
     expect(() => shelf.renameConnection(OWNER, key.id, 'Revived', [])).toThrow('That key was deleted.');
     // A new key with the same name is a new connection, so the old key's work stays the old key's.
-    const next = shelf.makeKey(OWNER, 'n8n', false, OTHER_SECRET, []);
+    const next = shelf.makeKey(OWNER, 'n8n', 'edit', OTHER_SECRET, []);
     expect(next.id).not.toBe(key.id);
     // Never another person's key, nor an app's connection.
     expect(() => shelf.deleteKey('9001', next.id)).toThrow('That key is already deleted.');
@@ -101,7 +101,7 @@ describe('access keys in the library', () => {
 
   it('are marked used at most once a minute, and the first use says an AI connected', () => {
     const { library: shelf, clock } = library();
-    const key = shelf.makeKey(OWNER, 'n8n', true, SECRET, []);
+    const key = shelf.makeKey(OWNER, 'n8n', 'read', SECRET, []);
     expect(shelf.aiConnected()).toBe(false);
     shelf.keyCaller(SECRET);
     expect(shelf.aiConnected()).toBe(true);
@@ -117,8 +117,8 @@ describe('access keys in the library', () => {
 
   it('are never forgotten while they can be used; a deleted one is, after 100 days unused', () => {
     const { library: shelf, clock } = library();
-    const kept = shelf.makeKey(OWNER, 'Quarterly report', true, SECRET, []);
-    const gone = shelf.makeKey(OWNER, 'Old script', false, OTHER_SECRET, []);
+    const kept = shelf.makeKey(OWNER, 'Quarterly report', 'read', SECRET, []);
+    const gone = shelf.makeKey(OWNER, 'Old script', 'edit', OTHER_SECRET, []);
     shelf.deleteKey(OWNER, gone.id);
     clock.now += 101 * DAY;
     // Forgetting runs when a new connection is made.
@@ -139,7 +139,7 @@ describe('access keys in the library', () => {
     sql.exec("INSERT INTO connections (id, person, client, app, label, via, made) VALUES ('chatgpt2', ?, 'https://chatgpt.com/oauth/client.json', 'ChatGPT', 'ChatGPT', 'web', 1)", OWNER);
     const { library: shelf } = library(undefined, sql);
     expect(shelf.agents(OWNER, [{ client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' }])).toEqual([expect.objectContaining({ id: 'chatgpt2', app: 'ChatGPT', signedIn: true })]);
-    const key = shelf.makeKey(OWNER, 'n8n', true, SECRET, []);
+    const key = shelf.makeKey(OWNER, 'n8n', 'read', SECRET, []);
     expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '2' }]);
     // Opening it again adds nothing twice, and 0.6.2's own way of adding a connection still works.
     expect(library(undefined, sql).library.keys(OWNER)).toEqual([key]);
@@ -149,7 +149,7 @@ describe('access keys in the library', () => {
 });
 
 /** Makes a key on the Agents page, as the owner does. */
-async function makeKey(browser: Browser, body: { name: string; readOnly?: boolean }): Promise<{ key: AccessKey; secret: string }> {
+async function makeKey(browser: Browser, body: { name: string; mode?: string; readOnly?: boolean }): Promise<{ key: AccessKey; secret: string }> {
   const response = await post(browser, '/api/keys', body);
   expect(response.status, await response.clone().text()).toBe(200);
   return (await response.json()) as { key: AccessKey; secret: string };
@@ -182,15 +182,15 @@ describe('an access key at the door', () => {
     const asked = vi.spyOn(c.notebooks.library, 'makeKey');
     const { key, secret } = await makeKey(browser, { name: 'n8n' });
     expect(secret).toMatch(KEY_SHAPE);
-    expect(key).toEqual({ id: expect.stringMatching(/^[a-z2-9]{8}$/), name: 'n8n', readOnly: false, made: expect.any(Number) });
+    expect(key).toEqual({ id: expect.stringMatching(/^[a-z2-9]{8}$/), name: 'n8n', mode: 'edit', made: expect.any(Number) });
     // The library got the key's fingerprint only.
-    expect(asked).toHaveBeenCalledWith(OWNER, 'n8n', false, await fingerprint(secret), ['The Octocat', 'OctoCat']);
+    expect(asked).toHaveBeenCalledWith(OWNER, 'n8n', 'edit', await fingerprint(secret), ['The Octocat', 'OctoCat']);
 
     const kv = { gets: c.kv.gets, puts: c.kv.puts, lists: c.kv.lists };
     const n8n = await keyClient(c, secret);
     expect((await n8n.listTools()).tools.map((tool) => tool.name)).toEqual(['map', 'read', 'search', 'changes', 'patch', 'commit', 'compare', 'history', 'organize', 'create_notebook']);
     const map = text(await n8n.callTool({ name: 'map', arguments: { notebook: NOTEBOOK } }));
-    const visit = /^you: n8n · visit (v[0-9a-z]{4}) \(pass visit/m.exec(map)?.[1];
+    const visit = /^you: n8n · visit (v[0-9a-z]{4}) · read and write \(pass visit/m.exec(map)?.[1];
     expect(visit, map).toBeDefined();
     const about = text(await n8n.callTool({ name: 'read', arguments: { notebook: NOTEBOOK, path: ['about'], visit } }));
     const ops = [{ op: 'insert', after: block(about, 'About').id, text: 'n8n was here.' }];
@@ -202,31 +202,40 @@ describe('an access key at the door', () => {
     // The Agents page lists it as a key, used, and never shows the key again.
     const page = await browser.open(new URL('/api/agents', ORIGIN));
     const data = (await page.clone().json()) as AgentsData;
-    expect(data).toEqual({ connections: [], keys: [{ ...key, used: expect.any(Number) }] });
+    expect(data).toEqual({
+      connections: [],
+      keys: [{ ...key, used: expect.any(Number) }],
+      rights: [{ id: 1, at: expect.any(Number), connection: key.id, ai: 'n8n', key: true, what: 'key made', mode: 'edit' }],
+      kv: expect.objectContaining({ day: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) }),
+    });
     expect(await page.text()).not.toContain('qpk_');
   });
 
   it('that may only read sees only the tools that read, is told so, and is refused any other by the door and the room', async () => {
     const c = await cloud({}, { rooms: 'real' });
     const browser = await owner(c);
+    // As an app opened before 0.7.4 asks for one; since, it sends the mode.
     const { key, secret } = await makeKey(browser, { name: 'Support bot', readOnly: true });
+    expect(key).toMatchObject({ mode: 'read' });
     const bot = await keyClient(c, secret, 'support-bot');
     expect((await bot.listTools()).tools.map((tool) => tool.name)).toEqual(['map', 'read', 'search', 'changes', 'compare', 'history']);
-    expect(bot.getInstructions()).toMatch(/\n\nNotebooks here: inklog-notebook-test \("Inklog notebook test"\), other-notebook \("Other notebook"\)\. Tools work in inklog-notebook-test unless you pass `notebook`\.\n\nThis access key may only read: it has the tools that read, and none that edit, commit, organize or make notebooks\.$/);
+    expect(bot.getInstructions()).toMatch(/\n\nNotebooks here: inklog-notebook-test \("Inklog notebook test"\), other-notebook \("Other notebook"\)\. Tools work in inklog-notebook-test unless you pass `notebook`\.\n\nYou may only read here: you have the tools that read, and none that edit, commit, organize or make notebooks\. Only people change what an AI may do, on the Agents page\.$/);
     expect(bot.getInstructions()).not.toContain('create_notebook');
     expect(text(await bot.callTool({ name: 'map', arguments: { notebook: NOTEBOOK } }))).toMatch(/^you: Support bot · visit v[0-9a-z]{4} · read only \(pass visit/m);
     expect(text(await bot.callTool({ name: 'read', arguments: { notebook: NOTEBOOK, path: ['about'] } }))).toMatch(/^about "About"/);
 
-    // A tool it wasn't given doesn't exist for it.
+    // A tool it wasn't given is answered with why, so it asks the owner rather than trying another way (0.7.4).
     const patch = await bot.callTool({ name: 'patch', arguments: { notebook: NOTEBOOK, path: 'about', ops: [] } });
     expect(patch.isError).toBe(true);
-    expect(text(patch)).toBe('MCP error -32602: Tool patch not found');
+    expect(text(patch)).toBe('✗ Support bot may only read here, so it can’t use patch. Only people change what an AI may do, on the Agents page.');
+    // A tool nobody has is still unknown.
+    expect(text(await bot.callTool({ name: 'delete_everything', arguments: {} }))).toBe('MCP error -32602: Tool delete_everything not found');
     // The door refuses it even when asked directly, and so does the room.
     const caller = { person: OWNER, client: `key:${key.id}`, app: 'Support bot' };
-    await expect(callTool(c.env, caller, 'commit', { notebook: NOTEBOOK, message: 'Sneaky' }, true)).rejects.toThrow('This access key may only read, so it can’t use commit.');
-    await expect(callTool(c.env, caller, 'create_notebook', { title: 'Sneaky' }, true)).rejects.toThrow('so it can’t use create_notebook.');
+    await expect(callTool(c.env, caller, 'commit', { notebook: NOTEBOOK, message: 'Sneaky' })).rejects.toThrow('Support bot may only read here, so it can’t use commit. Only people change what an AI may do, on the Agents page.');
+    await expect(callTool(c.env, caller, 'create_notebook', { title: 'Sneaky' })).rejects.toThrow('Support bot can’t make notebooks: it may only read here. Only people change what an AI may do, on the Agents page.');
     const actor = { kind: 'agent' as const, agent: 'Support bot', connection: key.id };
-    await expect(c.notebooks.room(NOTEBOOK).host.runTool(actor, 'organize', { ops: [] }, { readOnly: true })).rejects.toThrow('You may only read here, so you can’t use organize.');
+    await expect(c.notebooks.room(NOTEBOOK).host.runTool(actor, 'organize', { ops: [] }, { mode: 'read' })).rejects.toThrow('You may only read here, so you can’t use organize.');
     const engine = await c.notebooks.room(NOTEBOOK).host.open();
     expect(engine.pending()).toEqual([]);
     expect(c.notebooks.library.cards().map((card) => card.id).sort()).toEqual(['inklog-notebook-test', 'other-notebook']);
@@ -276,7 +285,7 @@ describe('an access key at the door', () => {
     const response = await mcpRequest(c, `Bearer ${secret}`, 'tools/call', { name: 'map', arguments: { notebook: NOTEBOOK } });
     expect(response.status).toBe(200);
     const reply = (await response.json()) as { result: { content: { text: string }[] } };
-    expect(reply.result.content[0]!.text).toMatch(/^you: curl · visit v[0-9a-z]{4} \(pass visit/m);
+    expect(reply.result.content[0]!.text).toMatch(/^you: curl · visit v[0-9a-z]{4} · read and write \(pass visit/m);
   });
 });
 

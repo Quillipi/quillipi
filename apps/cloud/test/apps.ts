@@ -6,6 +6,7 @@
  * owner's browser, signed in to the app. sign-in.test.ts, any-ai.test.ts, connections.test.ts and
  * keys.test.ts use them.
  */
+import { getOAuthApi } from '@cloudflare/workers-oauth-provider';
 import { UnauthorizedError, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -121,6 +122,18 @@ export async function cloud(overrides: Partial<Env> = {}, { rooms = 'answering' 
   return { env, github, kv, notebooks, calls, fetch: (input, init) => worker.fetch(new Request(input, init) as Parameters<typeof worker.fetch>[0], env, context()) };
 }
 
+/**
+ * workers-oauth-provider's helpers on the cloud's Workers KV, for reading what sign-in keeps. The
+ * Worker makes its own for each request (index.ts), on a copy of its env, so they aren't on `env`.
+ */
+export function oauthHelpers(c: Cloud) {
+  const none = { fetch: async () => new Response(null, { status: 404 }) };
+  return getOAuthApi(
+    { apiRoute: '/mcp', apiHandler: none, defaultHandler: none, authorizeEndpoint: '/authorize', tokenEndpoint: '/token', clientRegistrationEndpoint: '/register', resourceMetadata: { resource: MCP.href } },
+    c.env,
+  );
+}
+
 /** The person's browser: it keeps cookies per site and never follows redirects by itself. */
 export class Browser {
   private cookies = new Map<string, string>();
@@ -141,13 +154,14 @@ export class Browser {
     return response;
   }
 
-  /** Clicks Continue or Cancel on a consent page. */
-  submit(html: string, decision: 'approve' | 'deny'): Promise<Response> {
+  /** Clicks Continue or Cancel on a consent page, with a mode picked when one is given, or the one picked first (0.7.4). */
+  submit(html: string, decision: 'approve' | 'deny', mode?: string): Promise<Response> {
     const handle = /name="handle" value="([^"]+)"/.exec(html)![1]!;
+    const picked = mode ?? /name="mode" value="([^"]+)" checked/.exec(html)?.[1];
     return this.open(new URL('/authorize', ORIGIN), {
       method: 'POST',
       headers: { origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ handle, decision }),
+      body: new URLSearchParams({ handle, decision, ...(picked ? { mode: picked } : {}) }),
     });
   }
 }
@@ -165,9 +179,9 @@ export async function startConnecting(c: Cloud, app: TestApp, { scope }: { scope
   return { transport, browser, page, html: await page.text() };
 }
 
-/** Clicks Continue and passes through GitHub, returning where the browser is sent back to. */
-export async function continueToGitHub(c: Cloud, browser: Browser, html: string): Promise<{ github: URL; back: Response }> {
-  const toGitHub = await browser.submit(html, 'approve');
+/** Clicks Continue, with a mode picked when one is given, and passes through GitHub, returning where the browser is sent back to. */
+export async function continueToGitHub(c: Cloud, browser: Browser, html: string, mode?: string): Promise<{ github: URL; back: Response }> {
+  const toGitHub = await browser.submit(html, 'approve', mode);
   expect(toGitHub.status).toBe(302);
   const github = new URL(toGitHub.headers.get('location')!);
   return { github, back: await browser.open(c.github.authorize(github)) };
@@ -180,10 +194,10 @@ export interface ClientInfo {
   title?: string;
 }
 
-/** Connects all the way, and returns a connected MCP client that introduces itself as `client`. */
-export async function connect(c: Cloud, app = new TestApp(), client: ClientInfo = { name: 'claude-ai', version: '1.0.0' }): Promise<Client> {
+/** Connects all the way, with a mode picked on the consent page when one is given, and returns a connected MCP client that introduces itself as `client`. */
+export async function connect(c: Cloud, app = new TestApp(), client: ClientInfo = { name: 'claude-ai', version: '1.0.0' }, mode?: string): Promise<Client> {
   const { transport, browser, html } = await startConnecting(c, app);
-  const { back } = await continueToGitHub(c, browser, html);
+  const { back } = await continueToGitHub(c, browser, html, mode);
   expect(back.status).toBe(302);
   await transport.finishAuth(new URL(back.headers.get('location')!).searchParams.get('code')!);
   return signedIn(c, app, client);

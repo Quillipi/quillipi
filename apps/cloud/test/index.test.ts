@@ -131,12 +131,12 @@ describe('the cloud front door', () => {
   });
 
   it('makes an access key for the owner only under wrangler dev, for trying keys with curl', async () => {
-    const body = JSON.stringify({ name: 'curl', readOnly: true });
+    const body = JSON.stringify({ name: 'curl', mode: 'read' });
     expect((await get('/dev/key', 'POST', env, body)).status).toBe(405);
     expect((await get('/dev/key')).status).toBe(404);
     const { env: dev, cloud } = await withNotebooks();
-    const made = (await (await get('/dev/key', 'POST', dev, body)).json()) as { key: { id: string; name: string; readOnly: boolean }; secret: string };
-    expect(made).toEqual({ key: { id: expect.any(String), name: 'curl', readOnly: true, made: expect.any(Number) }, secret: expect.stringMatching(/^qpk_[A-Za-z0-9_-]{43}$/) });
+    const made = (await (await get('/dev/key', 'POST', dev, body)).json()) as { key: { id: string; name: string; mode: string }; secret: string };
+    expect(made).toEqual({ key: { id: expect.any(String), name: 'curl', mode: 'read', made: expect.any(Number) }, secret: expect.stringMatching(/^qpk_[A-Za-z0-9_-]{43}$/) });
     expect(cloud.library.keys('583231')).toEqual([made.key]);
     expect((await get('/dev/key', 'GET', dev)).status).toBe(405);
   });

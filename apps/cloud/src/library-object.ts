@@ -10,11 +10,12 @@
  * It also keeps Quillipi's settings (settings.ts). It sees the same variables and secrets as the
  * Worker, so whenever it opens it keeps a copy of the non-secret ones.
  */
-import type { AccessKey, AgentActor, AgentConnection, NotebookCard, NotebookSummary } from '@inklog/core';
+import type { AccessKey, AgentActor, AgentConnection, AiMode, KvUsage, NotebookCard, NotebookSummary, RightsChange } from '@inklog/core';
 import { DurableObject } from 'cloudflare:workers';
 import { durableSql } from './durable-store.js';
 import type { Env } from './env.js';
 import {
+  type Access,
   type AddedNotebook,
   type Caller,
   type Connection,
@@ -23,6 +24,7 @@ import {
   Library,
   type LibraryChange,
   type NewNotebook,
+  type Rights,
   type Route,
   type Via,
 } from './library.js';
@@ -33,8 +35,8 @@ import type { Admission } from './sign-in-limits.js';
 export class LibraryObject extends DurableObject<Env> {
   private library?: Library;
 
-  directory(): Directory {
-    return this.open().directory();
+  directory(only?: readonly string[]): Directory {
+    return this.open().directory(only);
   }
 
   route(name?: string, withDirectory = false, caller?: Caller): Route {
@@ -46,8 +48,39 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().actorFor(caller);
   }
 
-  signedIn(caller: Caller, via: Via, live: readonly string[]): Connection {
-    return this.open().signedIn(caller, via, live);
+  /** What the caller may do, which the door asks on every request (since 0.7.4). */
+  access(caller: Caller): Access {
+    return this.open().access(caller);
+  }
+
+  signedIn(caller: Caller, via: Via, live: readonly string[], mode?: AiMode): Connection {
+    return this.open().signedIn(caller, via, live, mode);
+  }
+
+  /** What each AI may do (since 0.7.4): the Agents page changes it, and reads the log of changes; a disconnect is logged. */
+  setRights(person: string, id: string, rights: Rights): Connection {
+    return this.open().setRights(person, id, rights);
+  }
+
+  rights(limit?: number): RightsChange[] {
+    return this.open().rights(limit);
+  }
+
+  rightsSince(since: number | undefined): RightsChange[] {
+    return this.open().rightsSince(since);
+  }
+
+  disconnected(person: string, id: string): void {
+    this.open().disconnected(person, id);
+  }
+
+  /** Workers KV's operations by day (since 0.7.4): the Worker adds each request's, and the Agents page shows today's. */
+  countKv(used: Partial<Omit<KvUsage, 'day'>>): void {
+    this.open().countKv(used);
+  }
+
+  kvToday(): KvUsage {
+    return this.open().kvToday();
   }
 
   agents(person: string, grants: readonly { client: string; app: string }[]): AgentConnection[] {
@@ -67,8 +100,8 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().keys(person);
   }
 
-  makeKey(person: string, name: string, readOnly: boolean, secret: string, people: readonly (string | undefined)[]): AccessKey {
-    return this.open().makeKey(person, name, readOnly, secret, people);
+  makeKey(person: string, name: string, mode: AiMode, secret: string, people: readonly (string | undefined)[]): AccessKey {
+    return this.open().makeKey(person, name, mode, secret, people);
   }
 
   deleteKey(person: string, id: string): void {

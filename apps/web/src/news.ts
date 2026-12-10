@@ -6,10 +6,12 @@
  * The bell shows a dot only for what happened while you were away: an AI committed, a change
  * waits for your review, a version is kept for you (since 0.7.1), when your edit and another's
  * couldn't both stay, or two AIs kept undoing each other, so a paragraph is held for AIs (since
- * 0.7.3). Uncommitted work is listed, as it always was, but it is yours, so it doesn't ring the bell.
+ * 0.7.3), or an AI app connected or an access key was made (since 0.7.4). Uncommitted work is
+ * listed, as it always was, but it is yours, so it doesn't ring the bell.
  */
-import { type Hold, type NotebookCard, type RepoInfo, type Updates, formatAgo } from '@inklog/core';
+import { type Hold, type NotebookCard, type RepoInfo, type RightsChange, type Updates, formatAgo } from '@inklog/core';
 import { aisIn, listed } from './makers';
+import { rightsNews } from './rights';
 import type { Route } from './router';
 
 export interface NewsItem {
@@ -53,8 +55,11 @@ export function holdSentence(hold: Pick<Hold, 'ais' | 'until'>, clock: Clock = l
   return `${title}: ${line}`;
 }
 
-/** Home's news, across every notebook not archived. `lastVisit` is missing on the first visit. */
-export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, now: number, clock: Clock = localClock): News {
+/**
+ * Home's news, across every notebook not archived. `lastVisit` is missing on the first visit.
+ * `rights` are the AIs that connected and the keys made since then, newest first (since 0.7.4).
+ */
+export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, now: number, clock: Clock = localClock, rights: readonly RightsChange[] = []): News {
   const live = cards.filter((card) => !card.archived);
   const commits = live
     .flatMap((card) => (card.summary?.agentCommits ?? []).filter((commit) => lastVisit === undefined || commit.at > lastVisit).map((commit) => ({ card, commit })))
@@ -66,6 +71,8 @@ export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, n
   const holds = live.flatMap((card) => (card.summary?.holds ?? []).filter((hold) => hold.until > now).map((hold) => ({ card, hold })));
   const items: NewsItem[] = [];
 
+  const titleOf = (id: string) => cards.find((card) => card.id === id)?.title ?? id;
+  for (const change of rights) items.push({ key: `rights:${change.id}`, agent: true, ring: true, text: rightsNews(change, titleOf) });
   if (commits.length) {
     const agents = [...new Set(commits.map(({ commit }) => commit.agent))].join(', ');
     const notebooks = new Set(commits.map(({ card }) => card.id)).size;
@@ -96,6 +103,7 @@ export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, n
   }
   const changed = commits[0]?.card ?? keeping[0] ?? uncommitted[0];
   if (changed) actions.push({ label: `Open ${changed.title}`, to: { page: 'notebook', id: changed.id, folder: '' } });
+  if (rights.length && actions.length < 2) actions.push({ label: 'Open Agents', to: { page: 'agents' } });
   return { items, actions };
 }
 

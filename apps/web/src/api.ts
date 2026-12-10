@@ -2,6 +2,7 @@
 import type {
   AccessKey,
   AgentsData,
+  AiMode,
   Block,
   CommitDetails,
   CommitSummary,
@@ -143,7 +144,9 @@ export const api = {
   /** Renames an AI app's connection or an access key: both are connections. */
   renameAgent: (id: string, name: string) => post('/api/agents/rename', { id, name }),
   /** A new access key: the answer's `secret` is the key itself, sent this once and never again. */
-  makeKey: (name: string, readOnly: boolean) => post<{ key: AccessKey; secret: string }>('/api/keys', { name, readOnly }),
+  makeKey: (name: string, mode: AiMode) => post<{ key: AccessKey; secret: string }>('/api/keys', { name, mode }),
+  /** What an AI or a key may do (since 0.7.4): its mode, its notebooks (null for every one), or both. */
+  setRights: (id: string, rights: { mode?: AiMode; notebooks?: string[] | null }) => post('/api/agents/rights', { id, ...rights }),
   deleteKey: (id: string) => post('/api/keys/delete', { id }),
   /** The AI instructions for every notebook, which the cloud's library keeps. */
   sharedInstructions: () => request<{ text: string; tokens: number }>('/api/instructions'),

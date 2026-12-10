@@ -4,6 +4,47 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.7.4 (2026-12-10)
+
+**What each AI may do, and where**: every AI app and access key has a mode and the notebooks it may
+use, which only you choose, and every change to them is listed.
+
+- **Three modes.** **Read and write**, as every AI could until now; **Commits wait for you**: it
+  edits, and every commit it makes (with `commit`, or `commit` on `patch` or `organize`), the
+  folders and order included, waits for your review in History, "It is set to Commits wait for
+  you", with Approve and commit or Undo; and **Read only**: it gets only the six tools that read, and
+  anything else is refused with why: `✗ ChatGPT may only read here, so it can’t use patch. Only
+  people change what an AI may do, on the Agents page.` Access keys get the same three in place of
+  Read and write or Read only.
+- **Notebooks per AI.** All notebooks, new ones too, or only the ones you tick. An AI is told of
+  its notebooks alone, in its instructions and in `map`, reaches no other (`✗ ChatGPT may use only
+  these notebooks: kimet-docs. …`), and its default is yours when it may use it, else the first of
+  its own. Only an AI that may read and write every notebook can make one.
+- **On the Agents page**, each AI's row has a chip with its mode and, under its name, its
+  notebooks. The chip, or **What it may do…** in its ··· menu, opens one dialog for both. It
+  applies from the AI's next call, since Quillipi asks on every request. Some apps, such as
+  claude.ai, keep the tools they listed first: after switching an AI from Read only, if it still
+  can't write, remove the connector in that app, add it again and start a new chat. The dialog
+  says so.
+- **When an app connects**, the page it shows has the three modes, with Read and write picked. It
+  names no notebook, since it is shown before GitHub says it is you; choose them on the Agents
+  page. An app connected before keeps what you chose for it.
+- **Every change is listed**, in a new card at the end of the Agents page, **Changes to what AIs
+  may do**: an AI connecting (or again after you disconnected it), a mode or notebooks change with
+  what it was, a disconnect, a key made or deleted. The bell rings when an AI connects or a key is
+  made; your own changes don't ring it. No AI tool can change any of this.
+- **Each AI's mode in its `you:` line**: `you: ChatGPT · visit v7k2 · read only`.
+- **Workers KV, counted.** Quillipi counts its own Workers KV operations each day, and **Connected
+  AIs** warns once one kind passes 80% of what Cloudflare's free plan allows a day (1,000 writes,
+  deletes or lists, 100,000 reads), saying when the limits end and what to do.
+- **Also:** if Quillipi's library can't be asked when an app signs in, the sign-in now stops with
+  "Quillipi couldn’t note this app" rather than going ahead, so a mode you chose there is never
+  lost. A change held for review to the folders and order says so in History, and Undo puts them
+  back as last committed.
+- Nothing to set up, and the storage versions don't change. Going back to 0.7.3 still works, but
+  there every app may read and write every notebook again, and a key keeps only Read only, until
+  you update.
+
 ## 0.7.3 (2026-12-09)
 
 **Who's here, who wrote what, and undo one AI**: with several AIs in one notebook, each sees who

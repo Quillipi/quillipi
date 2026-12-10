@@ -3,9 +3,10 @@
  * agent on OpenAI's or Claude's API. First its name and what it may do; then, in the same dialog,
  * the key itself, shown this once, with examples that have it and this Quillipi's address filled
  * in (keys.ts). Only that step's own buttons close it, so a stray press can't lose the key. Its
- * look was chosen from previews in step W3.
+ * look was chosen from previews in step W3. Since 0.7.4 a key has the modes every connection has,
+ * and its notebooks are chosen afterwards on its row, as an app's are.
  */
-import type { AccessKey } from '@inklog/core';
+import { AI_MODES, type AccessKey, type AiMode, MODE_WORDS } from '@inklog/core';
 import { Tabs } from 'radix-ui';
 import { useState } from 'react';
 import { api } from '../api';
@@ -15,15 +16,10 @@ import { CopyButton, CopyLine } from '../pages/Overview';
 import { Button } from '../ui/Button';
 import { Dialog, DialogActions, Field, inputStyles } from '../ui/Dialog';
 
-const ACCESS = [
-  { readOnly: false, title: 'Read and write', text: 'Reads, edits and commits, as a connected AI does.' },
-  { readOnly: true, title: 'Read only', text: 'Only reads: it can’t edit, commit or make notebooks.' },
-];
-
 /** `onMade` runs as soon as the key exists, so the list behind the dialog shows it. */
 export function NewKey({ onClose, onMade }: { onClose(): void; onMade(): void }) {
   const [name, setName] = useState('');
-  const [readOnly, setReadOnly] = useState(false);
+  const [mode, setMode] = useState<AiMode>('edit');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [made, setMade] = useState<{ key: AccessKey; secret: string }>();
@@ -33,7 +29,7 @@ export function NewKey({ onClose, onMade }: { onClose(): void; onMade(): void })
     setBusy(true);
     setError(undefined);
     try {
-      setMade(await api.makeKey(name.trim(), readOnly));
+      setMade(await api.makeKey(name.trim(), mode));
       onMade();
     } catch (failure) {
       setError((failure as Error).message);
@@ -49,17 +45,17 @@ export function NewKey({ onClose, onMade }: { onClose(): void; onMade(): void })
           <input autoFocus required maxLength={60} value={name} placeholder="Such as n8n" onChange={(event) => setName(event.target.value)} className={inputStyles} />
         </Field>
         <fieldset className="mt-4">
-          <legend className="mb-2 text-[13px] font-medium">Access</legend>
+          <legend className="mb-2 text-[13px] font-medium">What it may do</legend>
           <div className="flex flex-col gap-2">
-            {ACCESS.map((option) => (
+            {AI_MODES.map((option) => (
               <label
-                key={option.title}
+                key={option}
                 className="flex cursor-pointer items-start gap-3 rounded-xl border border-border px-3.5 py-2.5 transition-colors hover:bg-muted has-checked:border-brand/45 has-checked:bg-brand-soft has-focus-visible:ring-2 has-focus-visible:ring-ring"
               >
-                <input type="radio" name="access" checked={readOnly === option.readOnly} onChange={() => setReadOnly(option.readOnly)} className="mt-1 size-4 shrink-0 accent-brand" />
+                <input type="radio" name="access" checked={mode === option} onChange={() => setMode(option)} className="mt-1 size-4 shrink-0 accent-brand" />
                 <span className="min-w-0">
-                  <span className="block text-[14px] font-medium">{option.title}</span>
-                  <span className="block text-[12.5px] leading-snug text-muted-foreground">{option.text}</span>
+                  <span className="block text-[14px] font-medium">{MODE_WORDS[option].name}</span>
+                  <span className="block text-[12.5px] leading-snug text-muted-foreground">{MODE_WORDS[option].text}</span>
                 </span>
               </label>
             ))}
@@ -87,14 +83,14 @@ function ShowKey({ made: { key, secret }, onClose }: { made: { key: AccessKey; s
   return (
     <Dialog
       title="Copy your key now"
-      description={`You won’t see it again. Anyone who has it can ${key.readOnly ? 'read' : 'read and write'} your notebooks.`}
+      description={`You won’t see it again. Anyone who has it can ${key.mode === 'read' ? 'read' : 'read and write'} your notebooks.`}
       onClose={onClose}
       dismissable={false}
       className="w-[min(600px,calc(100vw-32px))]"
     >
       <CopyLine text={secret} />
       <p className="mt-2 text-[12.5px] leading-relaxed text-muted-foreground">
-        <span className="font-medium text-agent">{key.name}</span> · {key.readOnly ? 'Read only' : 'Read and write'}. Keep it as you would a password: in your tool’s credentials or an environment variable, never in a
+        <span className="font-medium text-agent">{key.name}</span> · {MODE_WORDS[key.mode].name}. Keep it as you would a password: in your tool’s credentials or an environment variable, never in a
         notebook or a chat.
       </p>
       <Tabs.Root defaultValue={examples[0]!.id} className="mt-5">

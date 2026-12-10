@@ -263,7 +263,7 @@ function Waiting({ info }: { info: RepoInfo }) {
             <p className="flex items-start gap-2 text-[13px] leading-snug">
               <Face name={held.agent} agent size={22} className="mt-px ring-0" />
               <span>
-                <strong className="font-semibold text-agent">{held.agent}</strong> wants to commit “{held.message}” in {title(held.section)}
+                <strong className="font-semibold text-agent">{held.agent}</strong> wants to commit “{held.message}” {held.section ? `in ${title(held.section)}` : 'to the folders and order'}
                 {heldWith(held.agent, held.makers)}.
               </span>
             </p>

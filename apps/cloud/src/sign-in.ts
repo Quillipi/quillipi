@@ -3,8 +3,10 @@
  * authorization server that apps talk to (discovery, registration, tokens); this module is its
  * /authorize page and GitHub's callback:
  *
- * 1. GET /authorize shows which app asks and where access will be sent, with Continue and Cancel.
- * 2. POST /authorize: on Continue, the browser goes to GitHub, with PKCE.
+ * 1. GET /authorize shows which app asks and where access will be sent, and what it may do (since
+ *    0.7.4), with Continue and Cancel.
+ * 2. POST /authorize: on Continue, the browser goes to GitHub, with PKCE, and the mode chosen rides
+ *    along in the sign-in's own sealed record, so nothing outside this browser's sign-in can set it.
  * 3. GET /callback: GitHub sends the browser back with a code. The code becomes a GitHub token,
  *    used once to ask who signed in and then dropped. Only GITHUB_USER_ID is let in, and the app
  *    gets its own code. The app's sign-in becomes its connection in the library (library.ts), which
@@ -15,6 +17,7 @@
  * library's consent and upstream helpers bind the page and GitHub's state to this browser.
  */
 import { AuthorizationError, CimdFetchError, type ConsentDescription, type GrantSummary, authorizationErrorRedirect } from '@cloudflare/workers-oauth-provider';
+import { type AiMode, isAiMode } from '@inklog/core';
 import { type DoorProps, library } from './door.js';
 import type { Env, Served } from './env.js';
 import { type Caller, MAX_AI_NAME, type Via, aiName, isPersonName } from './library.js';
@@ -88,7 +91,7 @@ export function callback(request: Request, env: Served): Promise<Response> {
     if (request.method !== 'GET') return new Response(null, { status: 405, headers: { allow: 'GET' } });
     const github = githubSignIn(env);
     const oauth = env.OAUTH_PROVIDER;
-    const { request: original, data, headers } = await oauth.finishUpstream<{ verifier: string }>(request);
+    const { request: original, data, headers } = await oauth.finishUpstream<{ verifier: string; mode?: AiMode }>(request);
     const code = new URL(request.url).searchParams.get('code');
     if (!code) {
       headers.set('location', authorizationErrorRedirect(original, 'access_denied', 'The sign-in was cancelled at GitHub.'));
@@ -103,14 +106,19 @@ export function callback(request: Request, env: Served): Promise<Response> {
     const agent = agentName(app, [env.OWNER_NAME, github.login, user.login, user.name]);
     const props: DoorProps = { agent };
     const scope = original.scope.includes(OFFLINE) ? [SCOPE, OFFLINE] : [SCOPE];
+    // The app's connection, with where it signs in from and, if it is new, what it may do; and for
+    // Home's Get started card, that an AI connected. Noted before the app gets its code (since
+    // 0.7.4), so a mode chosen here is never lost: an app signed in without its connection would get
+    // one that may read and write at its first call.
+    const mode = isAiMode(data.mode) ? data.mode : 'edit';
+    try {
+      await noteSignIn(env, { person: String(user.id), client: original.clientId, app: agent }, viaOf(app), mode);
+    } catch (error) {
+      console.error('Could not note the app’s connection:', error);
+      throw new SignInError(503, 'Quillipi couldn’t note this app', 'Its library didn’t answer, so the app wasn’t signed in. Connect again from the app in a minute.');
+    }
     // The app's name is kept in the grant's readable metadata too, so the Agents page can list it.
     const { redirectTo } = await oauth.completeAuthorization({ request: original, userId: String(user.id), metadata: { login: user.login, agent }, scope, props });
-    // The app's connection, with where it signs in from; and for Home's Get started card, that an AI
-    // connected. The app is signed in either way, so a failure here waits for its first call, which
-    // finds or makes its connection too (door.ts).
-    await noteSignIn(env, { person: String(user.id), client: original.clientId, app: agent }, viaOf(app)).catch((error: unknown) =>
-      console.error('Could not note the app’s connection:', error),
-    );
     headers.set('location', redirectTo);
     return new Response(null, { status: 302, headers });
   });
@@ -135,7 +143,10 @@ async function decide(request: Request, env: Served, github: GitHubSignIn): Prom
   }
   const approved = await oauth.approveConsent(request, handle);
   const verifier = randomToken();
-  const { state, headers } = await oauth.beginUpstream(approved.request, { data: { verifier }, headers: approved.headers });
+  // What it may do, if it is new here: anything but a mode the page offers is read as Read and write, the page's first choice.
+  const chosen = form.get('mode');
+  const mode: AiMode = isAiMode(chosen) ? chosen : 'edit';
+  const { state, headers } = await oauth.beginUpstream(approved.request, { data: { verifier, mode }, headers: approved.headers });
   const authorizeAt = new URL('/login/oauth/authorize', githubWeb(env));
   authorizeAt.search = new URLSearchParams({
     client_id: github.clientId,
@@ -247,10 +258,13 @@ function viaOf({ redirectUri, redirectIsLoopback }: ConsentDescription): Via {
   return redirectIsLoopback || isAppLink(new URL(redirectUri)) ? 'computer' : 'web';
 }
 
-/** Records an app's sign-in as its connection, with the apps that can still sign in, for one that registers anew (library.ts, signedIn). */
-async function noteSignIn(env: Served, caller: Caller, via: Via): Promise<void> {
+/**
+ * Records an app's sign-in as its connection, with the apps that can still sign in, for one that
+ * registers anew, and the mode chosen on the consent page, for a new one (library.ts, signedIn).
+ */
+async function noteSignIn(env: Served, caller: Caller, via: Via, mode: AiMode): Promise<void> {
   const live = (await grantsOf(env, caller.person)).map((grant) => grant.clientId);
-  await library(env).signedIn(caller, via, live);
+  await library(env).signedIn(caller, via, live, mode);
 }
 
 /** Every sign-in of the person's apps that can still be used (a grant each), as workers-oauth-provider keeps them. */

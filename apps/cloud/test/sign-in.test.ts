@@ -11,7 +11,7 @@ import type { Env } from '../src/index.js';
 import { sessionCookie } from '../src/session.js';
 import { SECRETS, SETTINGS } from '../src/settings.js';
 import { PER_VISITOR } from '../src/sign-in-limits.js';
-import { Browser, CLAUDE_AI, MCP, ORIGIN, TestApp, cloud, connect, continueToGitHub, startConnecting, text } from './apps.js';
+import { Browser, CLAUDE_AI, MCP, ORIGIN, TestApp, cloud, connect, continueToGitHub, oauthHelpers, startConnecting, text } from './apps.js';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -24,7 +24,14 @@ describe('connecting Claude with GitHub sign-in', () => {
     const { transport, browser, page, html } = await startConnecting(c, claude);
 
     expect(page.status).toBe(200);
-    expect(html).toContain('<strong>Claude</strong> wants to read and edit your Quillipi notebooks');
+    expect(html).toContain('<strong>Claude</strong> wants to use your Quillipi notebooks.');
+    // What it may do, Read and write picked first (0.7.4); no notebook is named before GitHub says who this is.
+    expect([...html.matchAll(/<input type="radio" name="mode" value="(\w+)"( checked)?>/g)].map(([, mode, checked]) => `${mode}${checked ? ' checked' : ''}`)).toEqual(['edit checked', 'review', 'read']);
+    expect(html).toContain('<strong>Read and write</strong> <span>Reads, edits and commits.</span>');
+    expect(html).toContain('<strong>Commits wait for you</strong> <span>Edits; every commit waits for your review in History.</span>');
+    expect(html).toContain('<strong>Read only</strong> <span>Only reads. Can’t edit or commit.</span>');
+    expect(html).toContain('It can use every notebook; choose which on the Agents page. Already connected? It keeps what you chose for it there.');
+    expect(html).not.toContain('Inklog notebook test');
     expect(html).toContain('Access will be sent to <strong>claude.ai</strong>.');
     expect(html).toContain('GitHub then checks that you are OctoCat.');
     const policy = page.headers.get('content-security-policy')!;
@@ -68,7 +75,7 @@ describe('connecting Claude with GitHub sign-in', () => {
     // GitHub's token was used once, to ask who signed in, and is kept nowhere: the grant holds
     // only how the app's work is credited.
     expect(c.github.requests).toEqual(['POST /login/oauth/access_token', 'GET /user']);
-    const grant = (await c.env.OAUTH_PROVIDER.unwrapToken(claude.saved!.access_token))!.grant;
+    const grant = (await oauthHelpers(c).unwrapToken(claude.saved!.access_token))!.grant;
     expect(grant.props).toEqual({ agent: 'Claude via claude.ai' });
     expect(grant.scope).toEqual(['notebook']);
     expect(c.kv.values().join('\n')).not.toContain('ghu_');
@@ -221,7 +228,7 @@ describe('connecting Claude with GitHub sign-in', () => {
     ]);
     // Its token no longer opens the door.
     await expect(client.callTool({ name: 'map', arguments: {} })).rejects.toThrow();
-    expect(await c.env.OAUTH_PROVIDER.unwrapToken(claude.saved!.access_token)).toBeNull();
+    expect(await oauthHelpers(c).unwrapToken(claude.saved!.access_token)).toBeNull();
   });
 
   it('notes the first connection for Home’s Get started card, and finds a connection made before the note existed', async () => {

@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Library, SIGNED_OUT_SHOWN_MS } from '../src/library.js';
-import { type Browser, CLAUDE_AI, ORIGIN, TestApp, block, cloud, connect, owner, post, text } from './apps.js';
+import { type Browser, CLAUDE_AI, ORIGIN, TestApp, block, cloud, connect, continueToGitHub, owner, post, startConnecting, text } from './apps.js';
 import { nodeSql } from './node-sql.js';
 
 afterEach(() => {
@@ -94,9 +94,9 @@ describe('connections in the library', () => {
       { client: 'https://claude.ai/oauth/claude-code-client-metadata', app: 'Claude via Claude Code' },
     ];
     expect(shelf.agents(OWNER, grants)).toEqual([
-      { id: expect.any(String), app: 'ChatGPT', via: 'web', since: clock.now - 60_000, used: clock.now, signedIn: true },
-      { id: expect.any(String), app: 'Claude via Claude Code', since: clock.now, signedIn: true },
-      { id: codex.id, app: 'Codex · laptop', original: 'Codex', via: 'computer', since: clock.now - 60_000, signedIn: false },
+      { id: expect.any(String), app: 'ChatGPT', via: 'web', since: clock.now - 60_000, used: clock.now, signedIn: true, mode: 'edit' },
+      { id: expect.any(String), app: 'Claude via Claude Code', since: clock.now, signedIn: true, mode: 'edit' },
+      { id: codex.id, app: 'Codex · laptop', original: 'Codex', via: 'computer', since: clock.now - 60_000, signedIn: false, mode: 'edit' },
     ]);
     clock.now += SIGNED_OUT_SHOWN_MS;
     expect(shelf.agents(OWNER, grants).map((agent) => agent.app)).toEqual(['ChatGPT', 'Claude via Claude Code']);
@@ -173,14 +173,26 @@ describe('two AI apps in one notebook', () => {
 
   it('gives an app whose sign-in found no connection one on its first call, as one that signed in before 0.6.0', async () => {
     const c = await cloud({}, { rooms: 'real' });
+    // As before 0.6.0, when a sign-in noted nothing in the library.
+    vi.spyOn(c.notebooks.library, 'signedIn').mockImplementation((caller) => ({ id: 'none', ...caller, label: caller.app, made: 0, mode: 'edit' }));
+    // Its first request makes one, as the door asks what it may do (0.7.4); before, its first call did.
+    const gpt = await connect(c, new TestApp('ChatGPT', CHATGPT));
+    await gpt.callTool({ name: 'map', arguments: {} });
+    expect(c.notebooks.library.agents(OWNER, [])).toEqual([expect.objectContaining({ app: 'ChatGPT', used: expect.any(Number) })]);
+  });
+
+  it('stops a sign-in the library can’t note, so what the owner chose on the consent page is never lost (0.7.4)', async () => {
+    const c = await cloud({}, { rooms: 'real' });
     vi.spyOn(c.notebooks.library, 'signedIn').mockImplementation(() => {
       throw new Error('The library is busy.');
     });
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const gpt = await connect(c, new TestApp('ChatGPT', CHATGPT));
+    const { browser, html } = await startConnecting(c, new TestApp('ChatGPT', CHATGPT));
+    const { back } = await continueToGitHub(c, browser, html, 'read');
+    expect(back.status).toBe(503);
+    expect(await back.text()).toContain('Its library didn’t answer, so the app wasn’t signed in. Connect again from the app in a minute.');
     expect(c.notebooks.library.agents(OWNER, [])).toEqual([]);
-    await gpt.callTool({ name: 'map', arguments: {} });
-    expect(c.notebooks.library.agents(OWNER, [])).toEqual([expect.objectContaining({ app: 'ChatGPT', used: expect.any(Number) })]);
+    expect(new URL(back.headers.get('location') ?? 'https://nowhere.example/').searchParams.get('code')).toBeNull();
   });
 
   it('credits an app that names itself after the owner by its site, or as an app', async () => {
@@ -250,7 +262,7 @@ describe('two chats of one app (M2, visits)', () => {
   it('are told apart through the door by the visit map hands out: each keeps its own commits, and hears of the other’s changes', async () => {
     const c = await cloud({}, { rooms: 'real' });
     const claude = await connect(c, new TestApp('Claude', CLAUDE_AI));
-    const visitIn = (map: string) => /^you: Claude via claude\.ai · visit (v[0-9a-z]{4}) \(pass visit/m.exec(map)![1]!;
+    const visitIn = (map: string) => /^you: Claude via claude\.ai · visit (v[0-9a-z]{4}) · read and write \(pass visit/m.exec(map)![1]!;
     const one = visitIn(text(await claude.callTool({ name: 'map', arguments: { notebook: NOTEBOOK, read: ['about'] } })));
     const two = visitIn(text(await claude.callTool({ name: 'map', arguments: { notebook: NOTEBOOK } })));
     expect(one).not.toBe(two);
@@ -273,8 +285,8 @@ describe('two chats of one app (M2, visits)', () => {
     const c = await cloud({}, { rooms: 'real' });
     const claude = await connect(c, new TestApp('Claude', CLAUDE_AI));
     const made = text(await claude.callTool({ name: 'create_notebook', arguments: { title: 'Gym rollup', visit: 'v7k2a' } }));
-    expect(made).toMatch(/\nyou: Claude via claude\.ai · visit v7k2a\n/);
+    expect(made).toMatch(/\nyou: Claude via claude\.ai · visit v7k2a · read and write\n/);
     // Without one, the new notebook's map hands one out.
-    expect(text(await claude.callTool({ name: 'create_notebook', arguments: { title: 'Gym plan' } }))).toMatch(/\nyou: Claude via claude\.ai · visit v[0-9a-z]{4} \(pass visit/);
+    expect(text(await claude.callTool({ name: 'create_notebook', arguments: { title: 'Gym plan' } }))).toMatch(/\nyou: Claude via claude\.ai · visit v[0-9a-z]{4} · read and write \(pass visit/);
   });
 });

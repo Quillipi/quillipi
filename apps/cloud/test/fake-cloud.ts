@@ -145,10 +145,17 @@ export class FakeCloud {
 /** The library as the Worker reaches it: every call answered later, as a call to another object is. */
 function libraryStub(library: Library) {
   return {
-    directory: async () => library.directory(),
+    directory: async (only?: readonly string[]) => library.directory(only),
     route: async (name?: string, withDirectory?: boolean, caller?: Parameters<Library['route']>[2]) => library.route(name, withDirectory, caller),
     actorFor: async (caller: Parameters<Library['actorFor']>[0]) => library.actorFor(caller),
+    access: async (caller: Parameters<Library['access']>[0]) => library.access(caller),
     signedIn: async (...args: Parameters<Library['signedIn']>) => library.signedIn(...args),
+    setRights: async (...args: Parameters<Library['setRights']>) => library.setRights(...args),
+    rights: async (limit?: number) => library.rights(limit),
+    rightsSince: async (since: number | undefined) => library.rightsSince(since),
+    disconnected: async (person: string, id: string) => library.disconnected(person, id),
+    countKv: async (used: Parameters<Library['countKv']>[0]) => library.countKv(used),
+    kvToday: async () => library.kvToday(),
     agents: async (...args: Parameters<Library['agents']>) => library.agents(...args),
     connection: async (person: string, id: string) => library.connection(person, id),
     renameConnection: async (...args: Parameters<Library['renameConnection']>) => library.renameConnection(...args),

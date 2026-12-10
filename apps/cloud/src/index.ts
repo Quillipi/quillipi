@@ -20,9 +20,11 @@
  * secrets, and from the library whatever they don't hold.
  *
  * The sign-in steps a stranger can start, which write to Workers KV, are limited per visitor and
- * per day (sign-in-limits.ts); the signed-in owner never is.
+ * per day (sign-in-limits.ts); the signed-in owner never is. Every Workers KV operation is counted
+ * (kv-usage.ts), so the Agents page can warn before the free plan's daily limits.
  */
 import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
+import { isAiMode } from '@inklog/core';
 import pkg from '../package.json';
 import { appApi } from './app-api.js';
 import { appSignIn } from './app-sign-in.js';
@@ -32,6 +34,7 @@ import { importAppKey } from './github.js';
 import { fingerprint, newKey, resolveKey } from './keys.js';
 import { messagePage, pageHeaders } from './pages.js';
 import { readSession, sessionStatus } from './session.js';
+import { countedKv, kvCounts, noteKv } from './kv-usage.js';
 import { isSetUp, withSettings } from './settings.js';
 import { setup } from './setup.js';
 import { type Admission, visitorOf } from './sign-in-limits.js';
@@ -56,18 +59,33 @@ let signIn: { origin: string; provider: OAuthProvider<Served> } | undefined;
 export default {
   async fetch(request, raw, ctx) {
     const reached = new URL(request.url).origin;
-    const env = await served(raw, reached);
-    const origin = new URL(env.PUBLIC_URL).origin;
-    // Tokens are bound to one address, and the provider keeps its helpers on `env`, which
-    // Cloudflare reuses between requests. So there is one address, and others are refused.
-    if (reached !== origin) return json({ error: `This address is not served here. Quillipi's address is ${origin}.` }, 421);
-    if (signIn?.origin !== origin) signIn = { origin, provider: signInFor(origin) };
-    const refused = await limitSignIn(request, env);
-    if (refused) return refused;
-    const registering = request.method === 'POST' && new URL(request.url).pathname === '/register';
-    return signIn.provider.fetch(registering ? await supportedRegistration(request) : request, env, ctx);
+    // Sign-in's records are all Quillipi keeps in Workers KV, so counting its operations here counts them all.
+    // A new env each request, without helpers an earlier request left, so the provider makes its
+    // helpers on the counted namespace too.
+    const counts = kvCounts();
+    const { OAUTH_PROVIDER: _earlier, ...settled } = await served(raw, reached);
+    const env = { ...settled, OAUTH_KV: countedKv(raw.OAUTH_KV, counts) } as Served;
+    try {
+      return await answer(request, env, ctx);
+    } finally {
+      noteKv(counts, ctx, (used) => library(env).countKv(used));
+    }
   },
 } satisfies ExportedHandler<Env>;
+
+/** Every request, once its settings are known: one address, the sign-in limits, then sign-in, the door or the rest. */
+async function answer(request: Request, env: Served, ctx: ExecutionContext): Promise<Response> {
+  const reached = new URL(request.url).origin;
+  const origin = new URL(env.PUBLIC_URL).origin;
+  // Tokens are bound to one address, and the provider keeps its helpers on `env`, which
+  // Cloudflare reuses between requests. So there is one address, and others are refused.
+  if (reached !== origin) return json({ error: `This address is not served here. Quillipi's address is ${origin}.` }, 421);
+  if (signIn?.origin !== origin) signIn = { origin, provider: signInFor(origin) };
+  const refused = await limitSignIn(request, env);
+  if (refused) return refused;
+  const registering = request.method === 'POST' && new URL(request.url).pathname === '/register';
+  return signIn.provider.fetch(registering ? await supportedRegistration(request) : request, env, ctx);
+}
 
 /**
  * Registering an app and the consent page write to Workers KV, so a stranger may start only so
@@ -217,14 +235,14 @@ async function githubHealth(env: Env): Promise<string> {
  * Routes for trying the cloud by hand under `wrangler dev`, without signing in:
  * POST /dev/tool runs a tool as the door would, create_notebook included; GET /dev/status?notebook=
  * shows a notebook and its mirror; POST /dev/mirror {"action": "retry"} lets a stopped or waiting
- * mirror carry on; GET /dev/library shows every card; POST /dev/key {"name": "n8n", "readOnly":
- * true} makes an access key for the owner and shows it, for trying keys at /mcp with curl.
+ * mirror carry on; GET /dev/library shows every card; POST /dev/key {"name": "n8n", "mode":
+ * "read"} makes an access key for the owner and shows it, for trying keys at /mcp with curl.
  */
 async function dev(request: Request, url: URL, env: Env): Promise<Response> {
   const route = url.pathname.slice('/dev/'.length);
   if (route === 'library') return json(await library(env).cards());
   if (!['tool', 'status', 'mirror', 'key'].includes(route)) return json({ error: 'Not found.' }, 404);
-  let body: { notebook?: string; agent?: string; tool?: string; args?: unknown; action?: string; name?: string; readOnly?: boolean } = {};
+  let body: { notebook?: string; agent?: string; tool?: string; args?: unknown; action?: string; name?: string; mode?: unknown; readOnly?: boolean } = {};
   if (route !== 'status') {
     if (request.method !== 'POST') return json({ error: 'POST a JSON body, such as {"tool": "map", "args": {}}.' }, 405, { allow: 'POST' });
     try {
@@ -236,7 +254,8 @@ async function dev(request: Request, url: URL, env: Env): Promise<Response> {
   try {
     if (route === 'key') {
       const key = newKey();
-      const made = await library(env).makeKey(env.GITHUB_USER_ID ?? 'owner', body.name ?? 'By hand', body.readOnly === true, await fingerprint(key), []);
+      const mode = isAiMode(body.mode) ? body.mode : body.readOnly === true ? 'read' : 'edit';
+      const made = await library(env).makeKey(env.GITHUB_USER_ID ?? 'owner', body.name ?? 'By hand', mode, await fingerprint(key), []);
       return json({ key: made, secret: key });
     }
     if (route === 'tool') {

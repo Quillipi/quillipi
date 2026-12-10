@@ -192,6 +192,8 @@ const MAX_CHANGES_COMMITS = 50;
  * `ai:<connection>`. Teams will add a person's ID after `person`.
  */
 const PERSON_KEY = 'person';
+/** Why an AI's change is held when its commits wait for the person (since 0.7.4), as the History panel says it: "It is set to …". */
+const REVIEW_REASON = 'is set to Commits wait for you';
 /**
  * An AI from before 0.6.0, when local state kept only 'person' or 'agent' for each block: which AI
  * isn't known, so any AI may commit its changes, as then.
@@ -471,6 +473,11 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   private commitDetailsKept = new Map<string, CommitDetails>();
   private state: LocalState = { makers: {}, excluded: [], held: [], seen: {} };
   private person = { name: 'You', email: 'you@localhost' };
+
+  /** The person's name, as replies to AIs give it. */
+  get personName(): string {
+    return this.person.name;
+  }
   /** Every block ID in use, now or at HEAD, so new IDs never collide. */
   private taken = new Set<string>();
   /** Content Quillipi last wrote to each file, to tell its own writes from outside edits. */
@@ -1490,8 +1497,12 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    * without it. Risky changes (long deletions, big cuts) are held until the person approves them,
    * each AI's apart. Changes from before 0.6.0, whose AI isn't known, go with any AI's commit, as
    * they did then. The reply says what went in, what was held, and what was left for whom.
+   *
+   * `review` is for an AI whose commits wait for the person (Commits wait for you, since 0.7.4):
+   * every change it would commit is held for review, the folders and order included, so nothing it
+   * does reaches the history until the person approves it.
    */
-  async agentCommit(message: string, agent: AgentRef, options: { adopt?: readonly string[]; sections?: readonly string[] } = {}): Promise<string> {
+  async agentCommit(message: string, agent: AgentRef, options: { adopt?: readonly string[]; sections?: readonly string[]; review?: boolean } = {}): Promise<string> {
     const actor = agentActor(agent);
     const me = this.seeAgent(actor);
     const notes: string[] = [];
@@ -1516,17 +1527,24 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
     for (const section of new Set(mine.map((change) => change.section))) {
       const items = mine.filter((change) => change.section === section);
-      if (section === LAYOUT_CHANGE.section) {
+      const layout = section === LAYOUT_CHANGE.section;
+      if (layout && !options.review) {
         for (const change of items) included.add(`${section} ${change.key}`);
         continue;
       }
       const ids = new Set(items.map((change) => blockIdOf(change.key)));
-      const reasons = reviewReasons(this.blocksAtHead(section), this.sections.get(section)?.blocks ?? [], ids);
+      const reasons = layout ? [] : reviewReasons(this.blocksAtHead(section), this.sections.get(section)?.blocks ?? [], ids);
+      if (options.review) reasons.unshift(REVIEW_REASON);
       if (reasons.length) {
         // Only this AI's changes are held, with everyone who made them.
         const { makers } = this.made(this.firstMakers(items.map((change) => slotOf(section, change.key))));
         this.state.held.push({ section, keys: items.map((change) => change.key), reasons, message, agent: actor.agent, at: Date.now(), makers });
-        lines.push(`⏸ held the changes to ${section} for ${this.person.name} to review: ${reasons.join('; ')}`);
+        const place = layout ? 'the folders and order' : section;
+        lines.push(
+          options.review
+            ? `⏸ held the changes to ${place} for ${this.person.name} to review: every commit of yours here waits for ${this.person.name}'s review${reasons.length > 1 ? `, and it ${reasons.slice(1).join('; ')}` : ''}`
+            : `⏸ held the changes to ${section} for ${this.person.name} to review: ${reasons.join('; ')}`,
+        );
       } else {
         for (const change of items) included.add(`${section} ${change.key}`);
       }
@@ -2735,11 +2753,21 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     return this.commitKeys(new Set(held.keys.map((key) => `${held.section} ${key}`)), held.message, { key: PERSON_KEY, agent: held.agent });
   }
 
-  /** Undoes the agent changes in a held review, putting those blocks back as they are at HEAD. */
-  rejectHeld(index: number): void {
+  /**
+   * Undoes the agent changes in a held review, putting those blocks back as they are at HEAD. A held
+   * arrangement (an AI whose commits wait, since 0.7.4) puts the folders and order back as the last
+   * commit has them.
+   */
+  async rejectHeld(index: number): Promise<void> {
     const held = this.state.held[index];
     if (!held) throw new UserError('That review is no longer pending.');
     this.state.held.splice(index, 1);
+    if (held.section === LAYOUT_CHANGE.section) {
+      const by = new Set(this.makerKeys(LAYOUT_CHANGE.section, LAYOUT_CHANGE.key));
+      for (const key of by) if (isAi(key)) this.tell(key, { what: 'rejected', section: LAYOUT_CHANGE.section, blocks: [] });
+      await this.undoLayout(by);
+      return this.repoChanged();
+    }
     const section = this.sections.get(held.section);
     if (!section) return this.repoChanged();
     const head = this.blocksAtHead(held.section);

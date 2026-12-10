@@ -6,7 +6,7 @@
  * After every change the room tells the library (library.ts) how it stands: a short summary for
  * the notebook's card on Home, sent at most every few seconds.
  */
-import type { Actor, AgentRef, BackupState, NotebookSummary, PendingChange, Person, RecentEdit, SectionMark, ServerMessage, TreeItem } from '@inklog/core';
+import type { Actor, AgentRef, AiMode, BackupState, NotebookSummary, PendingChange, Person, RecentEdit, SectionMark, ServerMessage, TreeItem } from '@inklog/core';
 import { EditorApi, type EditorCall, type EditorReply, Engine, LAYOUT, UserError, initNotebook, runTool } from '@inklog/engine';
 import type { DurableStore } from './durable-store.js';
 import type { Directory } from './library.js';
@@ -23,13 +23,14 @@ export interface NotebookStatus {
 
 /**
  * What the door adds to a tool call: from the library (library.ts, route) the owner's instructions
- * for every notebook, and for map the notebooks there are; and whether the caller may only read, as
- * an access key may (keys.ts), so the room refuses any tool that writes itself.
+ * for every notebook, and for map the notebooks there are; and what the caller may do (since 0.7.4;
+ * before, only whether an access key may only read), so the room refuses any tool that writes itself
+ * for Read only, and holds every commit for the owner's review for Commits wait for you.
  */
 export interface RoomContext {
   shared?: string;
   directory?: Directory;
-  readOnly?: boolean;
+  mode?: AiMode;
 }
 
 /** What New notebook gives a room to start with. */
@@ -112,13 +113,13 @@ export class NotebookHost {
    * Runs an agent's tool call. Everything it changed is saved before the reply goes back, and any
    * new commit is then pushed to GitHub. With a mirror, the first call imports the notebook.
    */
-  async runTool(agent: AgentRef, tool: string, args: unknown, { shared, directory, readOnly }: RoomContext = {}): Promise<string> {
+  async runTool(agent: AgentRef, tool: string, args: unknown, { shared, directory, mode }: RoomContext = {}): Promise<string> {
     await this.mirror?.ready();
     const engine = await this.open();
     const notebooks = directory && { ids: directory.notebooks.map((notebook) => notebook.id), fallback: directory.default, here: this.name };
     try {
       // map shows how the mirror stands when it needs a person, and names the notebooks.
-      return await runTool(engine, agent, tool, args, { sharedInstructions: shared, notice: tool === 'map' ? this.mirror?.notice() : undefined, notebooks, ...(readOnly ? { readOnly } : {}) });
+      return await runTool(engine, agent, tool, args, { sharedInstructions: shared, notice: tool === 'map' ? this.mirror?.notice() : undefined, notebooks, ...(mode ? { mode } : {}) });
     } finally {
       await this.settle();
     }

@@ -161,7 +161,7 @@ export class EditorApi<Connection = unknown> {
       case 'POST held': {
         const { index, approve } = await readJson<{ index?: unknown; approve?: unknown }>(call);
         if (approve) return { commit: (await engine.approveHeld(Number(index))) ?? null };
-        engine.rejectHeld(Number(index));
+        await engine.rejectHeld(Number(index));
         return { ok: true };
       }
       case 'GET undo-ai':

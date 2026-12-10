@@ -8,8 +8,10 @@
  *   live connection to the library.
  * - Agents: the AI apps connected to the door, each a connection with its name (library.ts),
  *   renaming and disconnecting one; the access keys (keys.ts), making one, which is the only time
- *   the key itself is ever sent, and deleting one; and the owner's AI instructions for every
- *   notebook (GET and POST /api/instructions), which no agent tool can change.
+ *   the key itself is ever sent, and deleting one; what each may do, its mode and notebooks, with
+ *   the log of every change to them, and today's Workers KV operations (since 0.7.4); and the
+ *   owner's AI instructions for every notebook (GET and POST /api/instructions). No agent tool can
+ *   change any of these.
  * - Quillipi's settings, as the owner may see them (GET /api/settings): where each comes from, and
  *   no secret's value.
  * - A notebook's own calls, files and live editor connection, /api/n/<id>/…, which go to its room
@@ -18,7 +20,7 @@
  * Calls that change something, and live connections, must come from Quillipi's own address: the
  * cookie alone would let another site's form or script act for the owner.
  */
-import { type AccessKey, type AgentConnection, type AgentsData, type HomeData, type Me, type Updates, estimateTokens } from '@inklog/core';
+import { type AccessKey, type AgentConnection, type AgentsData, type HomeData, type Me, type Updates, estimateTokens, isAiMode } from '@inklog/core';
 import { library } from './door.js';
 import type { Env, Served } from './env.js';
 import { fingerprint, newKey } from './keys.js';
@@ -69,10 +71,13 @@ async function route(request: Request, url: URL, env: Env, { user, login }: Sess
       // Opening Home is a visit; its answer says when the one before was, for "since your last visit".
       const [cards, lastVisit, directory, aiConnected, firstAi] = await Promise.all([shelf.cards(), shelf.visit(login), shelf.directory(), connected(env, user), shelf.firstAi()]);
       const turnOn = updates(env);
+      // An AI connected or a key made while the owner was away rings the bell (since 0.7.4).
+      const rights = await shelf.rightsSince(lastVisit);
       return json({
         me,
         cards,
         ...(lastVisit ? { lastVisit } : {}),
+        ...(rights.length ? { rights } : {}),
         ...(directory.default ? { default: directory.default } : {}),
         aiConnected,
         ...(firstAi ? { firstAi } : {}),
@@ -117,15 +122,28 @@ async function route(request: Request, url: URL, env: Env, { user, login }: Sess
       return json({ ok: true });
     }
     case 'GET /api/agents': {
-      const [apps, keys] = await Promise.all([connections(env, user), library(env).keys(user)]);
-      return json({ connections: apps, keys } satisfies AgentsData);
+      const shelf = library(env);
+      const [apps, keys, rights, kv] = await Promise.all([connections(env, user), shelf.keys(user), shelf.rights(), shelf.kvToday()]);
+      return json({ connections: apps, keys, rights, kv } satisfies AgentsData);
+    }
+    // What an AI or a key may do (since 0.7.4): its mode, its notebooks (a list of IDs, or null for every one), or both.
+    case 'POST /api/agents/rights': {
+      const { id, mode, notebooks } = await body<{ id?: unknown; mode?: unknown; notebooks?: unknown }>(request);
+      if (mode !== undefined && !isAiMode(mode)) throw new Error('Send the mode as edit, review or read.');
+      if (notebooks !== undefined && notebooks !== null && !(Array.isArray(notebooks) && notebooks.every((notebook) => typeof notebook === 'string'))) {
+        throw new Error('Send the notebooks as a list of IDs, or null for every notebook.');
+      }
+      await library(env).setRights(user, String(id ?? ''), { ...(mode !== undefined ? { mode } : {}), ...(notebooks !== undefined ? { notebooks: notebooks as string[] | null } : {}) });
+      return json({ ok: true });
     }
     // A new access key: made here, kept by the library only as its fingerprint, and sent this once.
+    // Its mode, or, from an app opened before 0.7.4, whether it may only read.
     case 'POST /api/keys': {
-      const { name, readOnly } = await body<{ name?: unknown; readOnly?: unknown }>(request);
+      const { name, mode, readOnly } = await body<{ name?: unknown; mode?: unknown; readOnly?: unknown }>(request);
       if (typeof name !== 'string') throw new Error('Send the key’s name as text.');
       const key = newKey();
-      const made: AccessKey = await library(env).makeKey(user, name, readOnly === true, await fingerprint(key), [me.name, me.login]);
+      const chosen = isAiMode(mode) ? mode : readOnly === true ? 'read' : 'edit';
+      const made: AccessKey = await library(env).makeKey(user, name, chosen, await fingerprint(key), [me.name, me.login]);
       return json({ key: made, secret: key });
     }
     case 'POST /api/keys/delete': {
@@ -221,6 +239,7 @@ async function disconnect(env: Env, user: string, id: string): Promise<void> {
   for (const grant of await grantsOf(env, user)) {
     if (grant.clientId === connection.client) await env.OAUTH_PROVIDER.revokeGrant(grant.id, user);
   }
+  await library(env).disconnected(user, id);
 }
 
 async function appName(env: Env, clientId: string): Promise<string> {

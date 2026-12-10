@@ -5,28 +5,30 @@
  * kept between requests. One address serves every notebook: each tool takes `notebook`, the library
  * (library.ts) says which room that is and which connection is calling, and the call goes to that
  * notebook's Durable Object as that connection. The door has one tool of its own, create_notebook.
- * A key that may only read gets only the tools that read, and a call to any other is refused here
- * and again in the room.
+ *
+ * What each connection may do (since 0.7.4; before, only an access key could be read only) is
+ * asked of the library on every request, so a change on the Agents page applies from the AI's very
+ * next call: Read only gets only the tools that read, and a call to any other is refused here and
+ * again in the room; Commits wait for you has every commit held for the owner's review in the room;
+ * an AI limited to some notebooks is told of those alone and reaches no other. Only an AI that may
+ * read and write every notebook can make one, since a new notebook would widen what it may use.
  */
 import type { OAuthResourceContext } from '@cloudflare/workers-oauth-provider';
-import { type AgentRef, agentActor } from '@inklog/core';
+import { type AgentRef, type AiMode, agentActor } from '@inklog/core';
 import { TOOLS, type ToolName, UserError, VISIT_ARG, createMcpServer, instructions } from '@inklog/engine';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { z } from 'zod';
 import pkg from '../package.json';
 import type { Env } from './env.js';
-import { type Caller, type Directory, LIBRARY_NAME, MAX_TITLE } from './library.js';
+import { type Access, type Caller, type Directory, LIBRARY_NAME, MAX_TITLE } from './library.js';
 
 /** What sign-in stores with an app's grant, and the door gets with each of its requests; or what an access key's check gives (keys.ts). */
 export interface DoorProps {
   /** The app's name, as its sign-in credits it, such as "Claude via claude.ai" or "ChatGPT": its connection's first name. For a key, the name it has now. */
   agent: string;
-  /** For an access key: the person who made it, its connection's client ID (`key:` and its ID), and whether it may only read. */
-  key?: { person: string; client: string; readOnly: boolean };
+  /** For an access key: the person who made it, and its connection's client ID (`key:` and its ID). */
+  key?: { person: string; client: string };
 }
-
-/** What a key that may only read is told when it connects, after the instructions every app gets. */
-const READ_ONLY = 'This access key may only read: it has the tools that read, and none that edit, commit, organize or make notebooks.';
 
 /**
  * Making a notebook from a chat. Kept short: tool definitions ride along in every step of a chat.
@@ -54,22 +56,36 @@ interface Opening {
 export const door = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (request.method !== 'POST') return Response.json({ error: 'Use POST.' }, { status: 405, headers: { allow: 'POST' } });
-    const { caller, byKey, readOnly } = callerOf(ctx as OAuthResourceContext<DoorProps>);
+    const { caller, byKey } = callerOf(ctx as OAuthResourceContext<DoorProps>);
+    // What it may do, asked on every request: the tools it is shown depend on it.
+    let access: Access | undefined;
+    try {
+      access = typeof caller === 'string' ? undefined : await library(env).access(caller);
+    } catch (error) {
+      // A key deleted after its check let this request in.
+      if (error instanceof UserError) return Response.json({ error: 'invalid_token', error_description: error.message }, { status: 401 });
+      throw error;
+    }
+    const mode = access?.mode ?? 'edit';
+    // A call to a tool this connection isn't given, as from an app that kept the tools it listed
+    // before its mode changed, is answered here with why, not with "Tool not found".
+    const refused = access && (await refusedCall(request, access));
+    if (refused) return Response.json(refused);
     const opening = await openingOf(request);
     // The list of notebooks goes in the instructions, which an app reads once, when it connects.
     let text = instructions();
     if (opening) {
-      text = await instructionsFor(env, readOnly);
+      text = await instructionsFor(env, access);
       // One line per connection, so Cloudflare's logs show which app came, as what, and how.
       const who = typeof caller === 'string' ? caller : caller.app;
-      console.log(`Connected: ${who}${byKey ? ' (access key)' : ''}, as ${describeApp(opening)}.`);
+      console.log(`Connected: ${who}${byKey ? ' (access key)' : ''}${mode === 'edit' ? '' : `, ${mode}`}, as ${describeApp(opening)}.`);
     }
     // Calls are made as the caller's connection, which the library names (callTool).
-    const server = createMcpServer({ call: (tool, args) => callTool(env, caller, tool, args, readOnly) }, pkg.version, {
+    const server = createMcpServer({ call: (tool, args) => callTool(env, caller, tool, args) }, pkg.version, {
       instructions: text,
       extraArgs: { notebook: z.string().optional() },
-      tools: readOnly ? {} : { create_notebook: CREATE_NOTEBOOK },
-      readOnly,
+      tools: canMakeNotebooks(access) ? { create_notebook: CREATE_NOTEBOOK } : {},
+      readOnly: mode === 'read',
       // Each copy's own icon, from the app's files, which Cloudflare serves to anyone.
       icon: new URL('/icons/icon-192.png', request.url).href,
     });
@@ -86,16 +102,54 @@ export function library(env: Env) {
 /**
  * Runs a tool: create_notebook in the library, any other in its notebook's room. `notebook` belongs
  * to the door, not to the tool. A caller from the door is made an actor by the library, in the same
- * call that finds the notebook; the dev routes name an agent themselves. A caller that may only read
- * runs only the tools that read, and the room is told too, so it refuses the others itself.
+ * call that finds the notebook and says what the caller may do now; the dev routes name an agent
+ * themselves. A caller that may only read runs only the tools that read, and the room is told its
+ * mode too, so it refuses the others itself and holds every commit of one whose commits wait.
  */
-export async function callTool(env: Env, who: Caller | AgentRef, tool: string, args: unknown, readOnly = false): Promise<string> {
-  if (readOnly && !TOOLS[tool as ToolName]?.readOnly) throw new UserError(`This access key may only read, so it can’t use ${tool}.`);
+export async function callTool(env: Env, who: Caller | AgentRef, tool: string, args: unknown): Promise<string> {
   if (tool === 'create_notebook') return createNotebook(env, who, (args ?? {}) as NewNotebook);
   const { notebook, ...toolArgs } = (args ?? {}) as { notebook?: string };
   // map names the notebooks, so an app that kept the instructions from when it connected still learns of new ones.
-  const { id, shared, directory, actor } = await library(env).route(notebook, tool === 'map', isCaller(who) ? who : undefined);
-  return room(env, id).runTool(id, actor ?? agentActor(who as AgentRef), tool, toolArgs, { shared, directory, ...(readOnly ? { readOnly } : {}) });
+  const { id, shared, directory, actor, mode } = await library(env).route(notebook, tool === 'map', isCaller(who) ? who : undefined);
+  const agent = actor ?? agentActor(who as AgentRef);
+  const refusal = mode && refusalFor(tool, { actor: agent, mode });
+  if (refusal) throw new UserError(refusal);
+  return room(env, id).runTool(id, agent, tool, toolArgs, { shared, directory, ...(mode ? { mode } : {}) });
+}
+
+/** Why this connection may not use a tool, or undefined when it may. */
+function refusalFor(tool: string, access: Access): string | undefined {
+  const name = access.actor.agent;
+  if (tool === 'create_notebook') return canMakeNotebooks(access) ? undefined : `${name} can’t make notebooks: ${whyNoNewNotebooks(access.mode)} ${CHOSEN_BY_PEOPLE}`;
+  const known = TOOLS[tool as ToolName];
+  if (known && !known.readOnly && access.mode === 'read') return `${name} may only read here, so it can’t use ${tool}. ${CHOSEN_BY_PEOPLE}`;
+  return undefined;
+}
+
+/**
+ * The answer to a request that calls a tool this connection isn't given, as a tool's own refusal
+ * is answered (createMcpServer), or undefined for any other request.
+ */
+async function refusedCall(request: Request, access: Access): Promise<object | undefined> {
+  let body: unknown;
+  try {
+    body = await request.clone().json();
+  } catch {
+    return undefined;
+  }
+  const call = body as { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: { name?: unknown } } | null;
+  if (!call || Array.isArray(call) || call.method !== 'tools/call' || typeof call.params?.name !== 'string') return undefined;
+  const refusal = refusalFor(call.params.name, access);
+  if (!refusal) return undefined;
+  return { jsonrpc: '2.0', id: call.id ?? null, result: { content: [{ type: 'text', text: `✗ ${refusal}` }], isError: true } };
+}
+
+/** Said whenever an AI is refused for what it may do, so it asks the person rather than trying another way. */
+const CHOSEN_BY_PEOPLE = 'Only people change what an AI may do, on the Agents page.';
+
+/** Only an AI that may read and write every notebook can make one: a new notebook would widen what it may use, and its first commit can't wait for review. */
+function canMakeNotebooks(access: Access | undefined): boolean {
+  return !access || (access.mode === 'edit' && !access.notebooks);
 }
 
 interface NewNotebook {
@@ -106,7 +160,10 @@ interface NewNotebook {
 }
 
 async function createNotebook(env: Env, who: Caller | AgentRef, { title, about, github, visit }: NewNotebook): Promise<string> {
-  const actor = isCaller(who) ? await library(env).actorFor(who) : agentActor(who);
+  const access = isCaller(who) ? await library(env).access(who) : undefined;
+  const actor = access?.actor ?? agentActor(who as AgentRef);
+  const refusal = access && refusalFor('create_notebook', access);
+  if (refusal) throw new UserError(refusal);
   if (github !== undefined) {
     const { card, status } = await library(env).add({ repo: github, by: actor.agent, byAgent: true });
     return `Added notebook ${card.id} from GitHub. ${status} Tools wait until the import is done; pass notebook: "${card.id}".`;
@@ -116,7 +173,7 @@ async function createNotebook(env: Env, who: Caller | AgentRef, { title, about, 
   const { shared, directory } = await library(env).route(card.id, true);
   // Its map and its About section come with the reply, so the AI can write at once without another
   // call, as the chat's visit when it passed one, which carries on in the new notebook.
-  const map = await room(env, card.id).runTool(card.id, actor, 'map', { read: ['about'], ...(visit ? { visit } : {}) }, { shared, directory });
+  const map = await room(env, card.id).runTool(card.id, actor, 'map', { read: ['about'], ...(visit ? { visit } : {}) }, { shared, directory, ...(access ? { mode: access.mode } : {}) });
   // The room has a GitHub mirror only with the App, its key and the organization (notebook-object.ts).
   const backup =
     env.GITHUB_APP_ID && env.GITHUB_APP_PRIVATE_KEY && env.GITHUB_OWNER
@@ -135,11 +192,17 @@ function room(env: Env, id: string) {
  * sign-in; or an access key's connection, which its check gives (keys.ts), with whether it may only
  * read. Without either, the app is known by its name alone.
  */
-function callerOf(ctx: OAuthResourceContext<DoorProps>): { caller: Caller | string; byKey: boolean; readOnly: boolean } {
+function callerOf(ctx: OAuthResourceContext<DoorProps>): { caller: Caller | string; byKey: boolean } {
   const { agent, key } = ctx.props;
-  if (key) return { caller: { person: key.person, client: key.client, app: agent }, byKey: true, readOnly: key.readOnly };
+  if (key) return { caller: { person: key.person, client: key.client, app: agent }, byKey: true };
   const { userId, clientId } = ctx.auth ?? {};
-  return { caller: userId && clientId ? { person: userId, client: clientId, app: agent } : agent, byKey: false, readOnly: false };
+  return { caller: userId && clientId ? { person: userId, client: clientId, app: agent } : agent, byKey: false };
+}
+
+function whyNoNewNotebooks(mode: AiMode): string {
+  if (mode === 'read') return 'it may only read here.';
+  if (mode === 'review') return 'its commits wait for review, and a new notebook’s first commit couldn’t.';
+  return 'it may use only some notebooks, and a new one would add to them.';
 }
 
 function isCaller(who: Caller | AgentRef): who is Caller {
@@ -148,16 +211,29 @@ function isCaller(who: Caller | AgentRef): who is Caller {
 
 /**
  * The instructions with the notebooks there are: their IDs in the first paragraph, which some apps
- * read alone, and their titles at the end. A key that may only read is told so last, and not how to
- * make a notebook.
+ * read alone, and their titles at the end; for an AI limited to some notebooks, only those. An AI
+ * that may do less than read and write every notebook is told so last, and not how to make a
+ * notebook.
  */
-async function instructionsFor(env: Env, readOnly: boolean): Promise<string> {
-  const directory = await library(env).directory();
+async function instructionsFor(env: Env, access: Access | undefined): Promise<string> {
+  const directory = await library(env).directory(access?.notebooks);
   const text = instructions(notebooksOf(directory));
   const list = directory.notebooks.map((notebook) => `${notebook.id} ("${notebook.title}")`).join(', ');
   const here = list ? `Notebooks here: ${list}. Tools work in ${directory.default} unless you pass \`notebook\`.` : '';
-  if (readOnly) return [text, here, READ_ONLY].filter(Boolean).join('\n\n');
-  return `${text}\n\n${here ? `${here} To make a new one, use create_notebook.` : 'Make a notebook with create_notebook.'}`;
+  if (canMakeNotebooks(access)) return `${text}\n\n${here ? `${here} To make a new one, use create_notebook.` : 'Make a notebook with create_notebook.'}`;
+  return [text, here, limits(access!)].filter(Boolean).join('\n\n');
+}
+
+/** What an AI that may do less than read and write every notebook is told when it connects. */
+function limits({ mode, notebooks }: Access): string {
+  const what =
+    mode === 'read'
+      ? 'You may only read here: you have the tools that read, and none that edit, commit, organize or make notebooks.'
+      : mode === 'review'
+        ? 'Every commit you make here waits for the owner’s review before it goes into the history: patch and commit as usual, and the reply says what is held. You can’t make notebooks.'
+        : 'You can’t make notebooks.';
+  const only = notebooks ? ' You may use only the notebooks listed above.' : '';
+  return `${what}${only} ${CHOSEN_BY_PEOPLE}`;
 }
 
 function notebooksOf({ notebooks, default: fallback }: Directory) {

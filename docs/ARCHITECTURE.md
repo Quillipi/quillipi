@@ -69,6 +69,8 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
   editor/blockIds.ts, convert.ts, sync.ts, Margin.tsx, FigureView.tsx, CanvasEditor.tsx
   kept.ts           the words on a version kept for the person, beside the margin's clip
   undo.ts           the words on the card that undoes one AI's changes (History's Now)
+  rights.ts         what each AI may do, as the Agents page and the bell say it: modes, notebooks,
+                    the log's lines, and the Workers KV warning
   index.css         the look: colours and type as tokens for Tailwind, and a few base rules
   editor/editor.css the document's own styles: the page, figures, the margin, the drawing editor
   frame/            the rail, the panel, the switcher, the notebook's tree (NotebookTree), the
@@ -83,13 +85,15 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
                     header rules Cloudflare applies to the app's files (_headers)
   ui/               the primitives, on Radix: Button, Menu, Dialog, Tooltip; the marks; the
                     notebook's tile and folder (NotebookFolder)
-  dialogs/          New notebook, naming, moving and deleting, and the AI instructions editor
+  dialogs/          New notebook, naming, moving and deleting, the AI instructions editor, New
+                    key, and what an AI may do (Rights)
   pages/            Home, a notebook's overview, a section, Agents
   components/       the tabs, the toolbar, the breadcrumb and the views
 
 apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner's own account
   src/index.ts           the Worker: workers-oauth-provider in front, /status, and the /dev/
                          routes under `wrangler dev` only
+  src/kv-usage.ts        counts the Worker's Workers KV operations, for the free plan's daily limits
   src/door.ts            the door, /mcp, for every AI app: the tools for every notebook, and
                          create_notebook, behind sign-in, each call made as the app's connection
   src/sign-in.ts         sign-in with GitHub, letting in one account: consent, GitHub, callback,
@@ -98,7 +102,8 @@ apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner'
   src/sign-in-limits.ts  how many sign-in steps strangers may start, per visitor and per day
   src/library.ts         the library: a card for every notebook, permanent IDs, New notebook,
                          adding from GitHub, the instructions for every notebook, last visits,
-                         and the AI apps' connections
+                         the AI apps' connections, what each may do with the log of changes to
+                         it, and Workers KV's operations by day
   src/library-object.ts  the library's Durable Object, one in the cloud, with Home's live news
   src/notebook-object.ts the Durable Object that owns one notebook, one instance per notebook
   src/notebook-host.ts   the notebook's store, engine and mirror, opened on first use, and its
@@ -958,9 +963,10 @@ rules; they differ in small ways, each handled once in the door, for every app (
   Its records live in the KV namespace `OAUTH_KV`: tokens only as hashes, and each grant's props
   encrypted with a key that only the token can unwrap.
 - **One address.** `PUBLIC_URL` is Quillipi's address; requests sent to any other are refused with
-  421. Tokens are bound to one address, and the provider keeps its helpers on `env`, which
-  Cloudflare reuses between requests, so a second address would quietly use the first one's
-  settings. Before the setup, with no address set anywhere, Quillipi serves the one it is reached
+  421. Tokens are bound to one address, so a second address would quietly use the first one's
+  settings. The provider keeps its helpers on the `env` it is given; since 0.7.4 that is a new
+  object for each request, with `OAUTH_KV` counted (below), so the helpers are made on the counted
+  namespace too. Before the setup, with no address set anywhere, Quillipi serves the one it is reached
   at (Quillipi's settings, below).
 - **Sign-in lets in one person** (`sign-in.ts`). `/authorize` shows which app asks and where
   access will be sent; Continue sends the browser to GitHub through the GitHub App's OAuth client,
@@ -984,6 +990,17 @@ rules; they differ in small ways, each handled once in the door, for every app (
   sign-in goes ahead. The library is one Durable Object, so the counts are exact everywhere, on
   every plan, with nothing for a newcomer to set up; Cloudflare's rate-limiting binding counts per
   location, and its docs don't say it is on the Free plan.
+- **Workers KV, counted** (since 0.7.4, `kv-usage.ts`). The free plan allows 100,000 reads and
+  1,000 each of writes, deletes and lists a day, and past one of them operations of that kind fail
+  until 00:00 UTC, so apps can't sign in or renew. The Worker hands the provider `OAUTH_KV` wrapped
+  in a `Proxy` that counts each `get` (each key of a get of several), `getWithMetadata`, `put`,
+  `delete` and `list` as it starts, as Cloudflare counts them, and after the answer
+  (`ctx.waitUntil`) adds a request's counts to the day's in the library (the `kv` table, by UTC
+  day, kept 7 days). Sign-in's records are all Quillipi keeps in KV, so this counts everything it
+  does there; other Workers in the account share the limits. `GET /api/agents` gives today's
+  (`kv`), and the Agents page's Connected AIs warns once a kind passes 80% of its limit (`kvWarning`
+  in `apps/web/src/rights.ts`), saying when the limits end in the device's time and what to do. A
+  failure to count is only logged.
 - **Tokens:** access tokens last an hour; refresh tokens rotate on every use, and a grant ends
   after 90 days without use, as on the laptop. Every app gets a refresh token; one that asks for
   `offline_access`, as ChatGPT may, is granted it too, and the authorization server's metadata
@@ -1026,9 +1043,9 @@ rules; they differ in small ways, each handled once in the door, for every app (
   one on the Agents page (`POST /api/keys`): the Worker makes `qpk_` and 32 random bytes in
   base64url (47 characters), sends it to the browser once, with `no-store`, and gives the library
   only its SHA-256 in hex. A key is a connection (`via` is `key`, the client ID `key:` and the
-  connection's ID, which no app's can be), with two columns of its own in `connections`: `secret`,
-  the fingerprint, unique, until the key is deleted, and `mode`, `read` or `edit` (M6 will give
-  modes to every connection). So a key's work carries the name the owner gave it, its chats get
+  connection's ID, which no app's can be), with a column of its own in `connections`: `secret`,
+  the fingerprint, unique, until the key is deleted; its `mode` was `read` or `edit` until 0.7.4,
+  when every connection got the three modes (below). So a key's work carries the name the owner gave it, its chats get
   visits, it commits only its own changes, and it is renamed like any AI; its name follows
   Rename's rules (never a person's, never another live connection's), and at most 20 keys exist
   at once (`MAX_ACCESS_KEYS`). An app sends it as `Authorization: Bearer qpk_…` to `/mcp`.
@@ -1039,19 +1056,47 @@ rules; they differ in small ways, each handled once in the door, for every app (
   (`keyCaller`, by its fingerprint, which marks it used at most once a minute and, the first time,
   notes that an AI connected), and refuses an unknown one with an `ExternalTokenError`: `401`,
   `invalid_token`, 'This access key isn’t known here: it was deleted, or it is mistyped. …'. A
-  known key gives the door props `{ agent, key: { person, client, readOnly } }`, from which the
-  door builds the caller as it does from `ctx.auth` for an app. Deleting a key (`POST
+  known key gives the door props `{ agent, key: { person, client } }`, from which the
+  door builds the caller as it does from `ctx.auth` for an app; what it may do is asked of the
+  library on every request, as for an app (since 0.7.4; before, the props said whether it may only read). Deleting a key (`POST
   /api/keys/delete`) clears its fingerprint, so its next request is refused, with nothing cached;
   the connection stays, so its uncommitted work keeps its name, but its name is free for a new key,
   which is a new connection, so a leaked key's leftovers are never committed by its replacement. A
   call the door let in just before the delete is refused when it reaches the library (`actorFor`).
   The Agents page lists keys apart from the apps (`GET /api/agents` gives `{ connections, keys }`),
   and an app that registers anew never takes over a key's connection.
-- **Read only** (a key with `mode` `read`): the door registers only the six tools that read
-  (`createMcpServer`'s `readOnly`) and no `create_notebook`, adds 'This access key may only read'
-  to the instructions in place of how to make a notebook, refuses any other tool itself
-  (`callTool`), and tells the room (`RoomContext.readOnly`), whose engine refuses a tool that
-  writes too (`ToolContext.readOnly`) and says `read only` in map's `you:` line.
+- **What each AI may do** (since 0.7.4; before, only a key could be read only). Every connection,
+  an app's or a key's, has a `mode` in `connections` (`edit`, Read and write, the default and what
+  a connection with no mode has; `review`, Commits wait for you; `read`, Read only) and `notebooks`,
+  a JSON list of IDs, or `NULL` for every notebook, new ones too (one it can't read gives none,
+  never every one). The consent page (`consentPage`) offers the three modes, Read and write picked;
+  the choice rides through GitHub in the sign-in's own sealed record (`beginUpstream`'s data) and
+  applies to a connection made then (`signedIn`'s `mode`); one already connected keeps its own,
+  since the page can't show it before GitHub says who is signing in, and it names no notebook for
+  the same reason. The sign-in is noted in the library before the app gets its code, so a mode
+  chosen there is never lost: if the library can't be asked, the sign-in stops with 503. The owner
+  changes either on the Agents page (`POST /api/agents/rights {id, mode?, notebooks?}`,
+  `setRights`), and no AI tool can. **Every request** asks the library what the caller may do
+  (`access`), so a change applies from the next call: Read only registers only the six tools that
+  read (`createMcpServer`'s `readOnly`); only Read and write with every notebook gets
+  `create_notebook` (`canMakeNotebooks`: a new notebook would widen what a limited AI may use, and
+  its first commit couldn't wait for review); and a call to a tool the request didn't register, as
+  from an app that kept the tools it listed before its mode changed, is answered by the door with
+  why (`refusedCall`), not the SDK's 'Tool not found'. The instructions list only an AI's notebooks
+  and end with what it may not do (`limits`). `route` reaches only its notebooks, names only those
+  when a name is unknown, and gives its default: the owner's when it may use it, else the first of
+  its own by title (`defaultFor`); it returns the mode, which `callTool` checks again and passes to
+  the room (`RoomContext.mode`), whose engine refuses a tool that writes for `read`
+  (`ToolContext.mode`), holds every commit for `review`, by any tool (`agentCommit`'s `review`:
+  every change it would commit is held, the folders and order included, with the reason 'is set
+  to Commits wait for you' first), and names the mode in map's `you:` line ('read and write',
+  'read and write, commits wait for Karan's review', 'read only'; the laptop says none). Undoing a
+  held arrangement puts the folders and order back as the last commit has them (`rejectHeld`).
+- **The rights log** (since 0.7.4, the `rights` table, the latest 200): an app connecting, or
+  connecting again after a disconnect (`out` in `connections`, set by `disconnected`), with its mode
+  and notebooks; a mode or notebooks change, with what it was; a disconnect; a key made or deleted.
+  `GET /api/agents` gives the latest 20 (`rights`), and `GET /api/home` the AIs that connected and
+  the keys made since the last visit, which ring the bell; the owner's own changes don't.
 - **What apps send**: the door answers only in plain JSON, so a request whose `Accept` doesn't
   also offer `text/event-stream`, which the MCP SDK refuses with 406, is let in. The server
   introduces itself with its title, its website and each copy's own icon (`/icons/icon-192.png`).
@@ -1071,7 +1116,7 @@ rules; they differ in small ways, each handled once in the door, for every app (
   Every failed sign-in is logged in plain words, so Cloudflare's logs show why.
 - Trying it locally: `npx wrangler dev --var PUBLIC_URL:http://localhost:8787`, since only
   `PUBLIC_URL` is served; `GITHUB_WEB` and `GITHUB_API` point sign-in and the mirror at a
-  stand-in GitHub. With `--var DEV_ROUTES:on`, `POST /dev/key {"name": "curl", "readOnly": true}`
+  stand-in GitHub. With `--var DEV_ROUTES:on`, `POST /dev/key {"name": "curl", "mode": "read"}`
   makes an access key for the owner (`GITHUB_USER_ID`), to try `/mcp` with curl.
 
 ## The app in the cloud
@@ -1369,7 +1414,10 @@ before versions were recorded. Since 0.6.0 both are 2: the library has the table
 and a room's engine keeps makers in its local state (`makers`, which was `touches`). A change an
 older release would simply not read doesn't raise them: 0.6.3 added the access keys' two columns
 to `connections` (`addColumns`, on every open, as new tables are made), which 0.6.2 never reads,
-so 0.6.2 still opens a library 0.6.3 saved, where keys don't work.
+so 0.6.2 still opens a library 0.6.3 saved, where keys don't work. 0.7.4 added two more columns
+(`notebooks`, `out`) and two tables (`rights`, `kv`) the same way, so 0.7.3 still opens its
+library; there every app may read and write every notebook again, and a key keeps only Read only
+(it reads `review` as read and write), until Quillipi is updated again.
 `claimStorage` checks it before anything else is written: a database saved by a newer Quillipi is
 refused (`StorageTooNew`) and left exactly as it was, so going back to an older release can never
 damage a notebook; that room or library stays closed, saying why in `/status`, until Quillipi is
@@ -1611,6 +1659,15 @@ are remembered per notebook in local storage.
   connection with a stand-in WebSocket and fake time (a save with no answer in 10 seconds, offline
   and online, back on the screen, closed for good) and `untilAnswered`; `after-save.test.ts`
   `takeBack`, with a randomized check that nobody's words are replaced without a pin.
+- What each AI may do (0.7.4): `apps/cloud/test/rights.test.ts` has the library's modes (the
+  consent page's choice for a new connection only), `setRights` and its checks, notebooks per AI
+  (what it is told, reaches and defaults to), disconnects and connecting again, the log and the
+  bell's share of it, Workers KV counted and its days, a library from 0.7.3, the `Proxy`'s counts,
+  and at the door: Read only from the consent page, a change on the Agents page applying from the
+  next call (commits held, then read only, then read and write), an AI limited to one notebook,
+  the API's checks, and Home's bell. `packages/engine/test/modes.test.ts` has the `you:` line and
+  Commits wait for you (held with its reason, risky reasons after it, the folders and order held,
+  undone and approved); `apps/web/test/rights.test.ts` the words, the KV warning and the bell.
 - `apps/web/test/service-worker.test.ts` runs the service worker against a stand-in for its
   scope: which requests it takes (the app's pages as the router reads them, never a route in
   `wrangler.jsonc`'s `run_worker_first`), the page from the network, the preloaded one, the kept

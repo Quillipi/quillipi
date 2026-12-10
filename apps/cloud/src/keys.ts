@@ -3,7 +3,7 @@
  * an agent on OpenAI's or Anthropic's API, or a GitHub Action. They send a key in a header,
  * `Authorization: Bearer qpk_…`, to the door every app uses (door.ts), and work as a connection
  * the owner named (library.ts): credited by that name, with visits and commits of their own, and
- * with only the tools that read when the key may only read.
+ * with a mode and notebooks like any connection's (since 0.7.4; before, read only or read and write).
  *
  * - The owner makes a key on the Agents page (app-api.ts): `qpk_` and 43 characters, 32 random
  *   bytes, which can't be guessed. It is shown once; the library keeps only its SHA-256.
@@ -48,6 +48,7 @@ export async function resolveKey(token: string, env: Env, resource: string): Pro
       statusCode: 401,
     });
   }
-  const props: DoorProps = { agent: key.app, key: { person: key.person, client: key.client, readOnly: key.readOnly } };
+  // What the key may do is asked of the library by the door on every request, as for an app (door.ts).
+  const props: DoorProps = { agent: key.app, key: { person: key.person, client: key.client } };
   return { props, audience: resource };
 }

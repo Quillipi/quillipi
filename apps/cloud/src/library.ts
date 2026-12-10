@@ -18,12 +18,21 @@
  *   app's client ID, with the name its work is credited by, which the person can change.
  * - And the access keys (since 0.6.3), each a connection too, for a script or an agent that can't
  *   sign in: only its fingerprint (SHA-256) is kept, never the key.
+ * - And what each connection may do (since 0.7.4): its mode, Read and write, Commits wait for you
+ *   or Read only, and the notebooks it may use, with a log of every change to them, which only
+ *   people make; and how many Workers KV operations Quillipi made each day, for the free plan's
+ *   daily limits.
  */
 import {
   type AccessKey,
   type AgentActor,
   type AgentConnection,
+  type AiMode,
+  type KvUsage,
   MAX_ACCESS_KEYS,
+  MAX_RIGHTS_KEPT,
+  type RightsChange,
+  isAiMode,
   MAX_INSTRUCTIONS,
   MAX_NOTEBOOK_TITLE,
   type LibraryMessage,
@@ -77,7 +86,8 @@ const FIRST_AI_KEY = 'first_ai';
  * table of connections. A release that changes the shape so that an older Quillipi would misread
  * it raises this, and moves an older library forward when it opens (durable-store.ts). The access
  * keys of 0.6.3 only add columns that 0.6.2 never reads, so it stays 2: 0.6.2 still opens the
- * library, where keys simply don't work.
+ * library, where keys simply don't work. The modes and notebooks of 0.7.4 only add columns and
+ * tables too: 0.7.3 still opens the library, and there every AI may read and write everything.
  */
 export const LIBRARY_STORAGE = 2;
 
@@ -91,6 +101,8 @@ const USED_EVERY_MS = 60_000;
  * (index.ts), and the history keeps the name its work was committed under.
  */
 const CONNECTION_KEPT_MS = 100 * DAY_MS;
+/** Days of Workers KV counts kept; the Agents page shows today's. */
+const KV_DAYS_KEPT = 7;
 /** The Agents page leaves out a connection that can't sign in and hasn't been used for this long. */
 export const SIGNED_OUT_SHOWN_MS = 30 * DAY_MS;
 /** An access key's connection has the client ID `key:` and its own ID, which no app's client ID can be. */
@@ -119,6 +131,23 @@ export interface Route {
   directory?: Directory;
   /** Who is calling, when the door said: the app's connection, with the name its work is credited by. */
   actor?: AgentActor;
+  /** What the caller may do, when the door said who it is (since 0.7.4). */
+  mode?: AiMode;
+}
+
+/** What a caller may do, as the door asks on every request, so a change applies from its very next call (since 0.7.4). */
+export interface Access {
+  actor: AgentActor;
+  mode: AiMode;
+  /** The notebooks it may use, by ID; missing for every notebook, new ones too. */
+  notebooks?: string[];
+}
+
+/** A change to what a connection may do, from the Agents page: either part, or both. */
+export interface Rights {
+  mode?: AiMode;
+  /** The notebooks it may use, by ID, or null for every notebook, new ones too. */
+  notebooks?: string[] | null;
 }
 
 /** Who is calling through the door: the person an app works for, and the app's sign-in or access key. */
@@ -138,10 +167,7 @@ export interface Caller {
 export type Via = 'web' | 'computer' | 'key';
 
 /** An access key's connection, as the door needs it on every request that sends the key (keys.ts). */
-export interface KeyCaller extends Caller {
-  /** Whether it may only read. */
-  readOnly: boolean;
-}
+export type KeyCaller = Caller;
 
 /**
  * One app's sign-in for one person. Signing in again from the same app keeps it, so its name, its
@@ -158,9 +184,13 @@ export interface Connection {
   via?: Via;
   made: number;
   used?: number;
-  /** For an access key: whether it may only read, and whether it can still be used (until it is deleted). */
-  readOnly?: boolean;
+  /** For an access key: whether it can still be used (until it is deleted). */
   live?: boolean;
+  /** What it may do, and the notebooks it may use, by ID (missing for every notebook, new ones too) (since 0.7.4). */
+  mode: AiMode;
+  notebooks?: string[];
+  /** When it was disconnected, until it signs in again (since 0.7.4). */
+  out?: number;
 }
 
 /** A new notebook: from the app's New notebook, or from a chat (`byAgent`), credited `by` the owner or the AI. */
@@ -215,10 +245,16 @@ export class Library {
       mode TEXT,
       UNIQUE (person, client)
     )`);
-    // An access key's fingerprint, until it is deleted, and whether it may write ('read' or 'edit').
-    // A library from 0.6.0 to 0.6.2 gets the columns here; those releases never read them.
-    addColumns(sql, 'connections', { secret: 'TEXT', mode: 'TEXT' });
+    // An access key's fingerprint, until it is deleted, and what a connection may do: 'edit', 'review'
+    // or 'read' (an app's since 0.7.4, a key's since 0.6.3, when it was 'read' or 'edit'); the notebooks
+    // it may use, as a JSON list of IDs, or NULL for every notebook (0.7.4); and when it was
+    // disconnected, until it signs in again (0.7.4). A library from 0.6.0 gets the columns here;
+    // releases before a column never read it.
+    addColumns(sql, 'connections', { secret: 'TEXT', mode: 'TEXT', notebooks: 'TEXT', out: 'INTEGER' });
     sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS connection_secrets ON connections (secret)');
+    // Every change to what an AI may do (0.7.4), and Workers KV's operations by day (0.7.4).
+    sql.exec('CREATE TABLE IF NOT EXISTS rights (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, entry TEXT NOT NULL)');
+    sql.exec('CREATE TABLE IF NOT EXISTS kv (day TEXT PRIMARY KEY, reads INTEGER NOT NULL, writes INTEGER NOT NULL, deletes INTEGER NOT NULL, lists INTEGER NOT NULL)');
     this.signIns = new SignInLimits(sql, this.now);
   }
 
@@ -235,29 +271,48 @@ export class Library {
     return row ? (JSON.parse(String(row.card)) as NotebookCard) : undefined;
   }
 
-  /** The notebooks that aren't archived, for the instructions an AI reads when it connects. */
-  directory(): Directory {
+  /**
+   * The notebooks that aren't archived, for the instructions an AI reads when it connects. With
+   * `only`, an AI's notebooks (since 0.7.4): just those, and its default is the owner's when it may
+   * use that one, else the first of its own by title.
+   */
+  directory(only?: readonly string[]): Directory {
     const notebooks = this.cards()
-      .filter((card) => !card.archived)
+      .filter((card) => !card.archived && (!only || only.includes(card.id)))
       .map((card) => ({ id: card.id, title: card.title }));
-    const fallback = this.defaultId();
+    const fallback = this.defaultFor(only);
     return { notebooks, ...(fallback ? { default: fallback } : {}) };
   }
 
   /**
    * The notebook a tool call is for: the one named, by its ID or by its title, or the default.
    * An unknown name is answered with the list, and touches no room. `withDirectory` adds the
-   * notebooks, for map, and `caller` the app's actor, in the same call (actorFor).
+   * notebooks, for map, and `caller` the app's actor and mode, in the same call (access). An AI
+   * limited to some notebooks (since 0.7.4) reaches only those, is told only of those, and its
+   * default is one of them.
    */
   route(name?: string, withDirectory = false, caller?: Caller): Route {
     const shared = this.instructions();
-    const id = name === undefined ? this.defaultId() : this.find(name);
-    if (!id) {
-      const known = this.directory().notebooks.map((notebook) => notebook.id);
-      if (name === undefined) throw new UserError('There are no notebooks yet. Make one with create_notebook.');
-      throw new UserError(`No notebook "${name}". ${known.length ? `The notebooks here are: ${known.join(', ')}.` : 'There are no notebooks yet. Make one with create_notebook.'}`);
+    const access = caller ? this.access(caller) : undefined;
+    const only = access?.notebooks;
+    const id = name === undefined ? this.defaultFor(only) : this.find(name);
+    const known = () => this.directory(only).notebooks.map((notebook) => notebook.id);
+    if (!id || (only && !only.includes(id))) {
+      if (name === undefined) {
+        throw new UserError(only ? `${access!.actor.agent} may use no notebook now. Only people choose which, on the Agents page.` : 'There are no notebooks yet. Make one with create_notebook.');
+      }
+      if (id && only) {
+        throw new UserError(`${access!.actor.agent} may use only these notebooks: ${known().join(', ')}. Only people choose which, on the Agents page.`);
+      }
+      const list = known();
+      throw new UserError(`No notebook "${name}". ${list.length ? `The notebooks here are: ${list.join(', ')}.` : 'There are no notebooks yet. Make one with create_notebook.'}`);
     }
-    return { id, ...(shared ? { shared } : {}), ...(withDirectory ? { directory: this.directory() } : {}), ...(caller ? { actor: this.actorFor(caller) } : {}) };
+    return {
+      id,
+      ...(shared ? { shared } : {}),
+      ...(withDirectory ? { directory: this.directory(only) } : {}),
+      ...(access ? { actor: access.actor, mode: access.mode } : {}),
+    };
   }
 
   // New notebooks -------------------------------------------------------------------
@@ -524,9 +579,21 @@ export class Library {
    * never made here, and one deleted since the door checked it is refused. The call marks it used.
    */
   actorFor(caller: Caller): AgentActor {
+    return this.access(caller).actor;
+  }
+
+  /**
+   * The caller's actor, as actorFor, with what it may do (since 0.7.4). The door asks on every
+   * request, so a change on the Agents page applies from the AI's very next call.
+   */
+  access(caller: Caller): Access {
     const connection = caller.client.startsWith(KEY_CLIENT) ? this.liveKey(caller) : this.connect(caller);
     this.markUsed(connection);
-    return { kind: 'agent', agent: connection.label, connection: connection.id };
+    return {
+      actor: { kind: 'agent', agent: connection.label, connection: connection.id },
+      mode: connection.mode,
+      ...(connection.notebooks ? { notebooks: connection.notebooks } : {}),
+    };
   }
 
   /**
@@ -536,8 +603,13 @@ export class Library {
    * connection of the same name once that one can no longer sign in, so its name and its
    * uncommitted work carry on. A published identity's client ID never changes, so it needs none.
    * Home's Get started card is told that an AI connected.
+   *
+   * `mode` is what the person chose on the consent page (since 0.7.4). It applies to a connection
+   * made now; one that was connected before keeps what was chosen for it on the Agents page, since
+   * the consent page can't show that before GitHub says who signed in. A new connection, or one
+   * coming back after it was disconnected, is logged, which rings the bell.
    */
-  signedIn(caller: Caller, via: Via, live: readonly string[]): Connection {
+  signedIn(caller: Caller, via: Via, live: readonly string[], mode: AiMode = 'edit'): Connection {
     let connection = this.byClient(caller.person, caller.client);
     if (!connection && registered(caller.client)) {
       connection = this.connectionsOf(caller.person)
@@ -545,10 +617,109 @@ export class Library {
         .sort((a, b) => (b.used ?? b.made) - (a.used ?? a.made))[0];
       if (connection) this.sql.exec('UPDATE connections SET client = ? WHERE id = ?', caller.client, connection.id);
     }
-    connection ??= this.connect(caller);
-    this.sql.exec('UPDATE connections SET app = ?, via = ? WHERE id = ?', caller.app, via, connection.id);
+    const isNew = !connection;
+    connection ??= this.connect(caller, mode);
+    this.sql.exec('UPDATE connections SET app = ?, via = ?, out = NULL WHERE id = ?', caller.app, via, connection.id);
+    if (isNew || connection.out !== undefined) {
+      this.logRights({
+        connection: connection.id,
+        ai: connection.label,
+        what: 'connected',
+        ...(isNew ? {} : { again: true }),
+        mode: connection.mode,
+        ...(connection.notebooks ? { notebooks: connection.notebooks } : {}),
+      });
+    }
     this.noteAiConnected(connection.label);
     return { ...connection, client: caller.client, app: caller.app, via };
+  }
+
+  /** Notes that the person disconnected an app (app-api.ts), for the log; it is listed as signed out already. */
+  disconnected(person: string, id: string): void {
+    const connection = this.connection(person, id);
+    if (!connection || connection.via === 'key' || connection.out !== undefined) return;
+    this.sql.exec('UPDATE connections SET out = ? WHERE id = ?', this.now(), id);
+    this.logRights({ connection: id, ai: connection.label, what: 'disconnected' });
+  }
+
+  /**
+   * Changes what a connection may do, an app's or an access key's (since 0.7.4): its mode, its
+   * notebooks, or both. Only the Agents page calls this, for the signed-in person; no AI tool can.
+   * Each part that changed is logged. A deleted key can't be changed.
+   */
+  setRights(person: string, id: string, rights: Rights): Connection {
+    const connection = this.connection(person, id);
+    if (!connection) throw new UserError('That AI isn’t connected any more.');
+    if (connection.via === 'key' && !connection.live) throw new UserError('That key was deleted.');
+    if (rights.mode !== undefined && !isAiMode(rights.mode)) throw new UserError('Choose Read and write, Commits wait for you, or Read only.');
+    const changed: Connection = { ...connection };
+    if (rights.mode !== undefined && rights.mode !== connection.mode) {
+      this.sql.exec('UPDATE connections SET mode = ? WHERE id = ?', rights.mode, id);
+      this.logRights({ connection: id, ai: connection.label, ...keyMark(connection), what: 'mode', mode: rights.mode, was: connection.mode });
+      changed.mode = rights.mode;
+    }
+    if (rights.notebooks !== undefined) {
+      const notebooks = rights.notebooks === null ? undefined : this.notebookList(rights.notebooks);
+      if (!sameList(notebooks, connection.notebooks)) {
+        this.sql.exec('UPDATE connections SET notebooks = ? WHERE id = ?', notebooks ? JSON.stringify(notebooks) : null, id);
+        this.logRights({
+          connection: id,
+          ai: connection.label,
+          ...keyMark(connection),
+          what: 'notebooks',
+          ...(notebooks ? { notebooks } : {}),
+          ...(connection.notebooks ? { wasNotebooks: connection.notebooks } : {}),
+        });
+        if (notebooks) changed.notebooks = notebooks;
+        else delete changed.notebooks;
+      }
+    }
+    return changed;
+  }
+
+  /** The latest changes to what AIs may do, newest first, for the Agents page. */
+  rights(limit = 20): RightsChange[] {
+    return this.sql
+      .exec('SELECT id, entry FROM rights ORDER BY id DESC LIMIT ?', limit)
+      .toArray()
+      .map((row) => ({ ...(JSON.parse(String(row.entry)) as Omit<RightsChange, 'id'>), id: Number(row.id) }));
+  }
+
+  /** The changes that ring the bell, an AI connected or a key made, after `since`, newest first, for Home. */
+  rightsSince(since: number | undefined): RightsChange[] {
+    if (since === undefined) return [];
+    return this.sql
+      .exec('SELECT id, entry FROM rights WHERE at > ? ORDER BY id DESC', since)
+      .toArray()
+      .map((row) => ({ ...(JSON.parse(String(row.entry)) as Omit<RightsChange, 'id'>), id: Number(row.id) }))
+      .filter((change) => change.what === 'connected' || change.what === 'key made')
+      .slice(0, 20);
+  }
+
+  // Workers KV's daily operations (since 0.7.4) ---------------------------------------------------
+
+  /** Adds a request's Workers KV operations to today's, UTC, as the Worker counted them (index.ts). */
+  countKv(used: Partial<Omit<KvUsage, 'day'>>): void {
+    const day = new Date(this.now()).toISOString().slice(0, 10);
+    const n = (value: number | undefined) => Math.max(0, Math.floor(value ?? 0));
+    this.sql.exec(
+      `INSERT INTO kv (day, reads, writes, deletes, lists) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (day) DO UPDATE SET reads = reads + excluded.reads, writes = writes + excluded.writes, deletes = deletes + excluded.deletes, lists = lists + excluded.lists`,
+      day,
+      n(used.reads),
+      n(used.writes),
+      n(used.deletes),
+      n(used.lists),
+    );
+    const oldest = new Date(this.now() - (KV_DAYS_KEPT - 1) * DAY_MS).toISOString().slice(0, 10);
+    this.sql.exec('DELETE FROM kv WHERE day < ?', oldest);
+  }
+
+  /** Today's Workers KV operations, UTC. */
+  kvToday(): KvUsage {
+    const day = new Date(this.now()).toISOString().slice(0, 10);
+    const row = this.sql.exec('SELECT * FROM kv WHERE day = ?', day).toArray()[0];
+    return { day, reads: Number(row?.reads ?? 0), writes: Number(row?.writes ?? 0), deletes: Number(row?.deletes ?? 0), lists: Number(row?.lists ?? 0) };
   }
 
   /**
@@ -571,6 +742,8 @@ export class Library {
         since: connection.made,
         ...(connection.used !== undefined ? { used: connection.used } : {}),
         signedIn: live.has(connection.client),
+        mode: connection.mode,
+        ...(connection.notebooks ? { notebooks: this.present(connection.notebooks) } : {}),
       }));
   }
 
@@ -600,15 +773,24 @@ export class Library {
     return this.connectionsOf(person)
       .filter((connection) => connection.via === 'key' && connection.live)
       .sort(byLastUse)
-      .map((key) => ({ id: key.id, name: key.label, readOnly: key.readOnly === true, made: key.made, ...(key.used !== undefined ? { used: key.used } : {}) }));
+      .map((key) => ({
+        id: key.id,
+        name: key.label,
+        mode: key.mode,
+        ...(key.notebooks ? { notebooks: this.present(key.notebooks) } : {}),
+        made: key.made,
+        ...(key.used !== undefined ? { used: key.used } : {}),
+      }));
   }
 
   /**
    * Makes an access key's connection, named by the same rules as Rename, from the key's fingerprint
    * (`secret`: its SHA-256, in hex). The key itself never reaches the library. At most 20 at once.
+   * Making one is logged, which rings the bell.
    */
-  makeKey(person: string, name: string, readOnly: boolean, secret: string, people: readonly (string | undefined)[]): AccessKey {
+  makeKey(person: string, name: string, mode: AiMode, secret: string, people: readonly (string | undefined)[]): AccessKey {
     if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error('An access key is kept as its SHA-256, in hex.');
+    if (!isAiMode(mode)) throw new UserError('Choose Read and write, Commits wait for you, or Read only.');
     if (this.keys(person).length >= MAX_ACCESS_KEYS) throw new UserError(`You can have at most ${MAX_ACCESS_KEYS} access keys. Delete one you no longer use, then make this one.`);
     const label = this.nameFor(person, name, people);
     const id = newId(this.takenIds());
@@ -623,9 +805,10 @@ export class Library {
       'key',
       made,
       secret,
-      readOnly ? 'read' : 'edit',
+      mode,
     );
-    return { id, name: label, readOnly, made };
+    this.logRights({ connection: id, ai: label, key: true, what: 'key made', mode });
+    return { id, name: label, mode, made };
   }
 
   /**
@@ -636,6 +819,7 @@ export class Library {
     const key = this.connection(person, id);
     if (key?.via !== 'key' || !key.live) throw new UserError('That key is already deleted.');
     this.sql.exec('UPDATE connections SET secret = NULL WHERE id = ?', id);
+    this.logRights({ connection: id, ai: key.label, key: true, what: 'key deleted' });
   }
 
   /**
@@ -649,7 +833,7 @@ export class Library {
     const key = connectionOf(row);
     if (key.used === undefined) this.noteAiConnected(key.label);
     this.markUsed(key);
-    return { person: key.person, client: key.client, app: key.label, readOnly: key.readOnly === true };
+    return { person: key.person, client: key.client, app: key.label };
   }
 
   // Inside the connections --------------------------------------------------------------------
@@ -658,16 +842,48 @@ export class Library {
    * The caller's connection, made the first time with a name no other of the person's connections
    * has. Making one forgets those unused for 100 days, but never a key that can still be used.
    */
-  private connect({ person, client, app }: Caller): Connection {
+  private connect({ person, client, app }: Caller, mode: AiMode = 'edit'): Connection {
     const found = this.byClient(person, client);
     if (found) return found;
     this.sql.exec('DELETE FROM connections WHERE COALESCE(used, made) < ? AND secret IS NULL', this.now() - CONNECTION_KEPT_MS);
     const labels = new Set(this.named(person).map((connection) => connection.label.toLowerCase()));
     let label = app;
     for (let n = 2; labels.has(label.toLowerCase()); n++) label = `${app} (${n})`;
-    const connection: Connection = { id: newId(this.takenIds()), person, client, app, label, made: this.now() };
-    this.sql.exec('INSERT INTO connections (id, person, client, app, label, made) VALUES (?, ?, ?, ?, ?, ?)', connection.id, person, client, app, label, connection.made);
+    const connection: Connection = { id: newId(this.takenIds()), person, client, app, label, made: this.now(), mode };
+    this.sql.exec(
+      'INSERT INTO connections (id, person, client, app, label, made, mode) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      connection.id,
+      person,
+      client,
+      app,
+      label,
+      connection.made,
+      mode,
+    );
     return connection;
+  }
+
+  /** Logs a change to what an AI may do, keeping the latest MAX_RIGHTS_KEPT. */
+  private logRights(entry: Omit<RightsChange, 'id' | 'at'>): void {
+    const at = this.now();
+    this.sql.exec('INSERT INTO rights (at, entry) VALUES (?, ?)', at, JSON.stringify({ at, ...entry }));
+    this.sql.exec('DELETE FROM rights WHERE id NOT IN (SELECT id FROM rights ORDER BY id DESC LIMIT ?)', MAX_RIGHTS_KEPT);
+  }
+
+  /** The notebooks the person chose, as IDs of notebooks here, each once, in the library's order; at least one. */
+  private notebookList(ids: readonly string[]): string[] {
+    if (!Array.isArray(ids)) throw new UserError('Send the notebooks as a list of IDs, or null for every notebook.');
+    const cards = this.cards();
+    const unknown = ids.find((id) => !cards.some((card) => card.id === id));
+    if (unknown !== undefined) throw new UserError(`No notebook "${String(unknown)}".`);
+    const chosen = cards.filter((card) => ids.includes(card.id)).map((card) => card.id);
+    if (!chosen.length) throw new UserError('Choose at least one notebook, or every notebook.');
+    return chosen.sort();
+  }
+
+  /** A connection's notebooks that are still here: a notebook is never deleted, but a list is checked anyway. */
+  private present(ids: readonly string[]): string[] {
+    return ids.filter((id) => this.card(id) !== undefined);
   }
 
   /**
@@ -728,6 +944,18 @@ export class Library {
 
   // Inside ----------------------------------------------------------------------------------
 
+  /**
+   * The notebook tools use when a call names none: the owner's default, or, for an AI limited to
+   * some notebooks (`only`) that can't use it, the first of its own by title (since 0.7.4).
+   */
+  private defaultFor(only?: readonly string[]): string | undefined {
+    const fallback = this.defaultId();
+    if (!only || (fallback !== undefined && only.includes(fallback))) return fallback;
+    return this.cards()
+      .filter((card) => only.includes(card.id))
+      .sort((a, b) => Number(a.archived) - Number(b.archived) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id))[0]?.id;
+  }
+
   /** The chosen default, or the notebook made first. */
   private defaultId(): string | undefined {
     const chosen = this.sql.exec("SELECT value FROM settings WHERE key = 'default'").toArray()[0]?.value;
@@ -773,8 +1001,31 @@ function connectionOf(row: Record<string, unknown>): Connection {
     ...(via ? { via } : {}),
     made: Number(row.made),
     ...(row.used === null || row.used === undefined ? {} : { used: Number(row.used) }),
-    ...(via === 'key' ? { readOnly: row.mode === 'read', live: row.secret !== null && row.secret !== undefined } : {}),
+    ...(via === 'key' ? { live: row.secret !== null && row.secret !== undefined } : {}),
+    // A connection made before 0.7.4, with no mode, may read and write, as it could then.
+    mode: isAiMode(row.mode) ? row.mode : 'edit',
+    ...(typeof row.notebooks === 'string' ? { notebooks: notebooksOf(row.notebooks) } : {}),
+    ...(row.out === null || row.out === undefined ? {} : { out: Number(row.out) }),
   };
+}
+
+/** A connection's notebooks as kept, a JSON list of IDs. Anything else would be a bug, and gives no notebook rather than every one. */
+function notebooksOf(text: string): string[] {
+  try {
+    const list: unknown = JSON.parse(text);
+    return Array.isArray(list) && list.every((id) => typeof id === 'string') ? (list as string[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function keyMark(connection: Connection): { key?: true } {
+  return connection.via === 'key' ? { key: true } : {};
+}
+
+function sameList(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (!a || !b) return a === b;
+  return a.length === b.length && a.every((id, index) => id === b[index]);
 }
 
 function lastUse(connection: Connection): number {

@@ -438,6 +438,8 @@ export interface HomeData {
   firstAi?: string;
   /** A copy's weekly update check, for Get started's Turn on updates; missing where there is no copy's repository to add it to. */
   updates?: Updates;
+  /** AIs that connected and access keys made since the last visit, which ring the bell (since 0.7.4). */
+  rights?: RightsChange[];
 }
 
 /** A copy's update check: its GitHub repository, and whether its last build found the workflow there. */
@@ -462,6 +464,10 @@ export interface AgentConnection {
   used?: number;
   /** Whether it can use the notebooks now: not once it is disconnected or its sign-in has lapsed. */
   signedIn: boolean;
+  /** What it may do (since 0.7.4). */
+  mode: AiMode;
+  /** The notebooks it may use, by ID; missing for every notebook, new ones too (since 0.7.4). */
+  notebooks?: string[];
 }
 
 /**
@@ -474,8 +480,10 @@ export interface AccessKey {
   id: string;
   /** The name its work is credited by, which the owner gave it and can change. */
   name: string;
-  /** Whether it may only read: then it sees only the tools that read. */
-  readOnly: boolean;
+  /** What it may do: with Read only it sees only the tools that read (a mode since 0.7.4; before, only read or edit). */
+  mode: AiMode;
+  /** The notebooks it may use, by ID; missing for every notebook, new ones too (since 0.7.4). */
+  notebooks?: string[];
   /** When it was made, and when it was last used, in milliseconds since 1970. */
   made: number;
   used?: number;
@@ -488,7 +496,73 @@ export const MAX_ACCESS_KEYS = 20;
 export interface AgentsData {
   connections: AgentConnection[];
   keys: AccessKey[];
+  /** The latest changes to what AIs may do, newest first (since 0.7.4). */
+  rights: RightsChange[];
+  /** This Quillipi's Workers KV operations today, UTC (since 0.7.4). */
+  kv: KvUsage;
 }
+
+// ---------------------------------------------------------------------------
+// What each AI may do (0.7.4)
+
+/**
+ * What a connection, an AI app's sign-in or an access key, may do: `edit` reads, edits and commits
+ * (Read and write); `review` edits, and every commit it makes waits for the person's review
+ * (Commits wait for you); `read` only reads (Read only). Only people choose, on the consent page
+ * when an app first connects and on the Agents page; no AI tool can change any.
+ */
+export type AiMode = 'edit' | 'review' | 'read';
+
+export const AI_MODES: readonly AiMode[] = ['edit', 'review', 'read'];
+
+export function isAiMode(value: unknown): value is AiMode {
+  return value === 'edit' || value === 'review' || value === 'read';
+}
+
+/** Each mode as the app and the consent page name it, and what it lets an AI do. */
+export const MODE_WORDS: Record<AiMode, { name: string; text: string }> = {
+  edit: { name: 'Read and write', text: 'Reads, edits and commits.' },
+  review: { name: 'Commits wait for you', text: 'Edits; every commit waits for your review in History.' },
+  read: { name: 'Read only', text: 'Only reads. Can’t edit or commit.' },
+};
+
+/** At most this many changes to what AIs may do are kept, the oldest going first. */
+export const MAX_RIGHTS_KEPT = 200;
+
+/** One change to what an AI may do, as the library logs it: who changed is always the owner, here or on the consent page. */
+export interface RightsChange {
+  id: number;
+  at: number;
+  /** The connection's ID, and its name when it changed. */
+  connection: string;
+  ai: string;
+  /** An access key's, rather than an app's. */
+  key?: boolean;
+  /**
+   * `connected`: an app connected for the first time, or again after it was disconnected (`again`);
+   * `mode` and `notebooks`: the owner changed them; `disconnected`; `key made` and `key deleted`.
+   */
+  what: 'connected' | 'mode' | 'notebooks' | 'disconnected' | 'key made' | 'key deleted';
+  again?: boolean;
+  /** The mode after the change, and before it for `mode`. */
+  mode?: AiMode;
+  was?: AiMode;
+  /** The notebooks after the change, and before it for `notebooks`: IDs, or missing for every notebook. */
+  notebooks?: string[];
+  wasNotebooks?: string[];
+}
+
+/** Workers KV operations on one day (UTC), as this Quillipi counted them, against the free plan's daily limits. */
+export interface KvUsage {
+  day: string;
+  reads: number;
+  writes: number;
+  deletes: number;
+  lists: number;
+}
+
+/** Workers KV's free plan, a day: Cloudflare stops operations of a kind past its limit until 00:00 UTC. */
+export const KV_FREE_A_DAY: Readonly<Record<Exclude<keyof KvUsage, 'day'>, number>> = { reads: 100_000, writes: 1_000, deletes: 1_000, lists: 1_000 };
 
 /**
  * What the library tells Home's live connection: every card when it connects, then each change,

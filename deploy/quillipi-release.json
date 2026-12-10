@@ -1,7 +1,7 @@
 {
   "source": "quillipi/quillipi",
-  "version": "0.7.3",
-  "sha256": "124c61dc3bd41dd092abdb945d2636afc395d0a72f19eb90964e7322cccb9933",
+  "version": "0.7.4",
+  "sha256": "a5fd89cc1affa6d8f873381f9f739f6f2aaf944af04e9da274642292c1556e6e",
   "storage": {
     "library": 2,
     "room": 2

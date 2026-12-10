@@ -14,7 +14,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { AddToHomeScreen } from '../dialogs/AddToHomeScreen';
 import { install, update, useInstall } from '../installable';
 import { cn } from '../lib/cn';
-import { homeNews, nextHoldEnd, notebookNews } from '../news';
+import { homeNews, localClock, nextHoldEnd, notebookNews } from '../news';
 import { navigate, notebookOf, useRoute } from '../router';
 import { useApp, useShelf } from '../store';
 import { Button } from '../ui/Button';
@@ -66,13 +66,14 @@ export function Bell() {
   const notebook = notebookOf(route);
   const cards = useShelf((state) => state.cards);
   const lastVisit = useShelf((state) => state.lastVisit);
+  const rights = useShelf((state) => state.rights);
   const info = useApp((state) => state.info);
   const open = useApp((state) => state.notebook);
   const before = useApp((state) => state.visitedBefore);
   const [shown, setShown] = useState(false);
   const [, setTick] = useState(0);
   const now = Date.now();
-  const { items, actions } = notebook ? (info && open === notebook ? notebookNews(info, notebook, before, now) : { items: [], actions: [] }) : homeNews(cards, lastVisit, now);
+  const { items, actions } = notebook ? (info && open === notebook ? notebookNews(info, notebook, before, now) : { items: [], actions: [] }) : homeNews(cards, lastVisit, now, localClock, rights);
   const rings = items.some((item) => item.ring);
   // A paragraph held for AIs stops being news when its hold ends, though nothing else changes then.
   const ends = nextHoldEnd(notebook ? info?.holds : cards.flatMap((card) => card.summary?.holds ?? []), now);

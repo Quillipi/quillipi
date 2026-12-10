@@ -1,7 +1,7 @@
 /**
- * A caller that may only read (0.6.3), as a read only access key may in the cloud: it is given only
- * the tools that read, map tells it, and every tool that writes is refused by the engine itself,
- * whichever door the call came in by.
+ * A caller that may only read (0.6.3 for access keys, 0.7.4 for any connection in the cloud, its
+ * mode Read only): it is given only the tools that read, map tells it, and every tool that writes is
+ * refused by the engine itself, whichever door the call came in by. modes.test.ts has the others.
  */
 import type { AgentActor } from '@inklog/core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -41,12 +41,12 @@ describe('a caller that may only read', () => {
 
   it('is told so in map’s you: line, and reads as anyone does', async () => {
     const engine = await notebook();
-    const map = await runTool(engine, BOT, 'map', {}, { readOnly: true });
+    const map = await runTool(engine, BOT, 'map', {}, { mode: 'read' });
     const visit = /^you: Support bot · visit (v[0-9a-z]{4}) · read only \(pass visit: "\1" with every call/m.exec(map)?.[1];
     expect(visit, map).toBeDefined();
-    expect(await runTool(engine, BOT, 'map', { visit }, { readOnly: true })).toMatch(new RegExp(`^you: Support bot · visit ${visit} · read only$`, 'm'));
-    expect(await runTool(engine, BOT, 'read', { path: ['overview'], visit }, { readOnly: true })).toMatch(/^overview "Gym Rollup"/);
-    // Without the host saying so, the same connection is told nothing of the kind.
+    expect(await runTool(engine, BOT, 'map', { visit }, { mode: 'read' })).toMatch(new RegExp(`^you: Support bot · visit ${visit} · read only$`, 'm'));
+    expect(await runTool(engine, BOT, 'read', { path: ['overview'], visit }, { mode: 'read' })).toMatch(/^overview "Gym Rollup"/);
+    // Without the host saying, as on the laptop, the same connection is told nothing of the kind.
     expect(await runTool(engine, BOT, 'map', { visit })).toMatch(new RegExp(`^you: Support bot · visit ${visit}$`, 'm'));
   });
 
@@ -59,7 +59,7 @@ describe('a caller that may only read', () => {
       ['organize', { ops: [{ op: 'section', name: 'Sneaky' }] }],
     ];
     for (const [name, args] of writes) {
-      await expect(runTool(engine, BOT, name, args, { readOnly: true }), name).rejects.toThrow(`You may only read here, so you can’t use ${name}.`);
+      await expect(runTool(engine, BOT, name, args, { mode: 'read' }), name).rejects.toThrow(`You may only read here, so you can’t use ${name}. Only people change what an AI may do, on the Agents page.`);
     }
     expect(engine.pending()).toEqual([]);
     expect(engine.commitList()).toHaveLength(1);

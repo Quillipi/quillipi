@@ -5,6 +5,7 @@
  * ink), so the first page a newcomer sees is already Quillipi.
  */
 import type { ConsentDescription } from '@cloudflare/workers-oauth-provider';
+import { AI_MODES, MODE_WORDS } from '@inklog/core';
 
 /**
  * Headers for every page. A form may submit only here, and the redirect after it may go only to
@@ -36,7 +37,12 @@ export function isAppLink(url: URL): boolean {
   return url.protocol !== 'https:' && url.protocol !== 'http:';
 }
 
-/** Asks whether this app may use the notebooks. Everything about the app comes from the app, so it is escaped. */
+/**
+ * Asks whether this app may use the notebooks, and what it may do (since 0.7.4): Read and write,
+ * picked first, Commits wait for you, or Read only. It names no notebook, since it is shown before
+ * GitHub says who is signing in; an app already connected keeps what was chosen for it. Everything
+ * about the app comes from the app, so it is escaped.
+ */
 export function consentPage(app: ConsentDescription, handle: string, owner: string): string {
   const name = escapeHtml(app.clientName);
   const origin = app.clientDomain
@@ -53,11 +59,18 @@ export function consentPage(app: ConsentDescription, handle: string, owner: stri
       : '';
   return page(
     `Connect ${name} to Quillipi`,
-    `<p><strong>${name}</strong> wants to read and edit your Quillipi notebooks and commit its changes. Large deletions will still wait for your review.</p>
+    `<p><strong>${name}</strong> wants to use your Quillipi notebooks.</p>
     <p>${origin} Access will be sent to <strong>${escapeHtml(target)}</strong>.</p>
     ${local}
     <form method="post" action="/authorize">
       <input type="hidden" name="handle" value="${escapeHtml(handle)}">
+      <fieldset class="choices">
+        <legend>What it may do</legend>
+        ${AI_MODES.map(
+          (mode, index) => `<label class="choice"><input type="radio" name="mode" value="${mode}"${index === 0 ? ' checked' : ''}><span><strong>${MODE_WORDS[mode].name}</strong> <span>${MODE_WORDS[mode].text}</span></span></label>`,
+        ).join('\n        ')}
+      </fieldset>
+      <p class="note">It can use every notebook; choose which on the Agents page. Already connected? It keeps what you chose for it there. Large deletions always wait for your review.</p>
       <div class="actions">
         <button type="submit" name="decision" value="approve" class="primary">Continue with GitHub</button>
         <button type="submit" name="decision" value="deny">Cancel</button>
@@ -302,6 +315,13 @@ function page(title: string, body: string, { wide = false } = {}): string {
   button.quiet { flex: none; white-space: nowrap; min-height: 36px; padding: 6px 10px; border-color: transparent; background: none; color: var(--muted); font-weight: 500; }
   button.quiet:hover { color: var(--ink); background: var(--surface); }
   .warning { color: var(--warning); }
+  .choices { margin: 16px 0 0; padding: 0; border: 0; display: grid; gap: 8px; }
+  .choices legend { padding: 0; margin-bottom: 8px; font-size: 0.875rem; font-weight: 600; }
+  .choice { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 12px; cursor: pointer; font-size: 0.9375rem; line-height: 1.4; }
+  .choice:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+  .choice input { flex: none; width: 18px; height: 18px; min-height: 0; margin: 1px 0 0; padding: 0; accent-color: var(--accent); }
+  .choice strong { font-weight: 600; }
+  .choice span span { color: var(--muted); }
   .note { color: var(--muted); font-size: 0.875rem; margin-top: 16px; }
   .steps { list-style: none; margin: 0; padding: 0; }
   .steps > li { position: relative; display: flex; gap: 14px; padding: 0 0 22px; }

@@ -74,8 +74,8 @@ describe('Cursor’s install link', () => {
 });
 
 describe('the tick on apps already connected', () => {
-  const connection = (app: string, more: Partial<AgentConnection> = {}): AgentConnection => ({ id: app, app, since: 0, signedIn: true, ...more });
-  const key: AccessKey = { id: 'k1', name: 'n8n', readOnly: false, made: 0 };
+  const connection = (app: string, more: Partial<AgentConnection> = {}): AgentConnection => ({ id: app, app, since: 0, signedIn: true, mode: 'edit', ...more });
+  const key: AccessKey = { id: 'k1', name: 'n8n', mode: 'edit', made: 0 };
 
   it('goes by the name each app is credited with, a second sign-in or a new name included', () => {
     const found = connectedApps([

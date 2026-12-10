@@ -4,11 +4,16 @@
  * is a connection (0.6.0) with the name its work is credited by: a row each, with when it was last
  * used, and a ··· menu to rename it or disconnect it, like the notebook tree's rows. An access key
  * (0.6.3) is a connection too, for a script or an agent that can't sign in: its own card, with
- * rows like those, a ··· menu to rename or delete one, and New key. Each AI's mode comes later.
- * Laid out like Home: the top bar says how many AIs are connected, and each part is a card.
+ * rows like those, a ··· menu to rename or delete one, and New key.
+ *
+ * What each may do (0.7.4): a chip on each row names its mode, its second line its notebooks, and
+ * the chip or "What it may do…" opens one dialog for both (dialogs/Rights.tsx); a card at the end
+ * lists the latest changes, which only the owner makes; and Connected AIs warns when Workers KV's
+ * free daily operations run low. Laid out like Home: the top bar says how many AIs are connected,
+ * and each part is a card.
  */
-import { type AccessKey, type AgentConnection, MAX_ACCESS_KEYS } from '@inklog/core';
-import { Ellipsis, KeyRound, PencilLine, Plus, ShieldCheck, Trash2, Unplug } from 'lucide-react';
+import { type AccessKey, type AgentConnection, type AiMode, MAX_ACCESS_KEYS, type AgentsData, type RightsChange } from '@inklog/core';
+import { ChevronDown, Ellipsis, Eye, Hourglass, KeyRound, PencilLine, Plus, ShieldCheck, SlidersHorizontal, Trash2, TriangleAlert, Unplug } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { Problem } from '../App';
 import { api } from '../api';
@@ -16,8 +21,10 @@ import { ConnectAi } from '../components/ConnectAi';
 import { connectedApps } from '../connect';
 import { Instructions } from '../dialogs/Instructions';
 import { NewKey } from '../dialogs/NewKey';
+import { RightsDialog, type RightsTarget } from '../dialogs/Rights';
 import { Band, TopBar } from '../frame/TopBar';
 import { cn } from '../lib/cn';
+import { byYou, kvWarning, modeName, notebooksText, rightsText } from '../rights';
 import { loadHome, useShelf } from '../store';
 import { Button } from '../ui/Button';
 import { Dialog, DialogActions, Field, inputStyles } from '../ui/Dialog';
@@ -28,6 +35,9 @@ import { Context } from './Home';
 export function Agents() {
   const [connections, setConnections] = useState<AgentConnection[]>();
   const [keys, setKeys] = useState<AccessKey[]>();
+  const [rights, setRights] = useState<RightsChange[]>();
+  const [kv, setKv] = useState<AgentsData['kv']>();
+  const [choosing, setChoosing] = useState<RightsTarget>();
   const [error, setError] = useState<Error>();
   const [failure, setFailure] = useState<string>();
   const [renaming, setRenaming] = useState<Renamed>();
@@ -42,6 +52,8 @@ export function Agents() {
     void api.agents().then((found) => {
       setConnections(found.connections);
       setKeys(found.keys);
+      setRights(found.rights);
+      setKv(found.kv);
     }, setError);
 
   useEffect(load, []);
@@ -57,6 +69,8 @@ export function Agents() {
   const notebooks = cards.filter((card) => !card.archived);
   const chosen = fallback ?? [...notebooks].sort((a, b) => a.createdAt - b.createdAt)[0]?.id;
   const signedIn = connections?.filter((connection) => connection.signedIn).length ?? 0;
+  const titleOf = (id: string) => cards.find((card) => card.id === id)?.title ?? id;
+  const warning = kvWarning(kv);
 
   return (
     <main className="flex min-h-0 flex-1 flex-col">
@@ -113,7 +127,13 @@ export function Agents() {
             </p>
           </Card>
 
-          <Card title="Connected AIs" text="Every AI’s changes and commits carry its name. Rename one to tell two apart, or disconnect one to sign it out.">
+          <Card title="Connected AIs" text="Every AI’s changes and commits carry its name. Choose what each may do, rename one to tell two apart, or disconnect one to sign it out.">
+            {warning && (
+              <p role="status" className="mb-3 flex gap-2.5 rounded-xl border border-[#b45309]/25 bg-[#fff7ed] px-3.5 py-3 text-[13px] leading-snug text-[#92400e]">
+                <TriangleAlert className="mt-px size-4 shrink-0" aria-hidden="true" />
+                <span>{warning.text}</span>
+              </p>
+            )}
             {!connections ? (
               <p className="text-muted-foreground">Loading…</p>
             ) : connections.length ? (
@@ -122,6 +142,8 @@ export function Agents() {
                   <AiRow
                     key={connection.id}
                     connection={connection}
+                    notebooks={notebooksText(connection.notebooks, titleOf)}
+                    onRights={() => setChoosing({ id: connection.id, name: connection.app, mode: connection.mode, ...(connection.notebooks ? { notebooks: connection.notebooks } : {}) })}
                     onRename={() => setRenaming({ id: connection.id, name: connection.app, ...(connection.original ? { original: connection.original } : {}) })}
                     onDisconnect={() => setDisconnecting(connection)}
                   />
@@ -152,7 +174,14 @@ export function Agents() {
               <>
                 <ul aria-label="Access keys" className="-mx-2 flex flex-col">
                   {keys.map((key) => (
-                    <KeyRow key={key.id} accessKey={key} onRename={() => setRenaming({ id: key.id, name: key.name })} onDelete={() => setDeleting(key)} />
+                    <KeyRow
+                      key={key.id}
+                      accessKey={key}
+                      notebooks={notebooksText(key.notebooks, titleOf)}
+                      onRights={() => setChoosing({ id: key.id, name: key.name, mode: key.mode, key: true, ...(key.notebooks ? { notebooks: key.notebooks } : {}) })}
+                      onRename={() => setRenaming({ id: key.id, name: key.name })}
+                      onDelete={() => setDeleting(key)}
+                    />
                   ))}
                 </ul>
                 <p className="mt-2 border-t border-border pt-3 text-[12.5px] text-muted-foreground">
@@ -183,8 +212,27 @@ export function Agents() {
               </select>
             </Card>
           )}
+
+          <Card title="Changes to what AIs may do" text="Every AI that connected, every change of mode or notebooks, every disconnect and every key, newest first.">
+            {!rights ? (
+              <p className="text-muted-foreground">Loading…</p>
+            ) : rights.length ? (
+              <ul aria-label="Changes to what AIs may do" className="-mx-2 flex flex-col">
+                {rights.map((change) => (
+                  <RightsRow key={change.id} change={change} text={rightsText(change, titleOf)} />
+                ))}
+              </ul>
+            ) : (
+              <p className="text-[13.5px] text-muted-foreground">No changes yet.</p>
+            )}
+            <p className="mt-2.5 flex items-center gap-1.5 border-t border-border pt-3 text-[12.5px] text-muted-foreground">
+              <ShieldCheck className="size-3.5 text-added" aria-hidden="true" />
+              Only you change these. No AI tool can.
+            </p>
+          </Card>
         </div>
       </div>
+      {choosing && <RightsDialog target={choosing} cards={cards} onClose={() => setChoosing(undefined)} onDone={load} />}
       {instructing && <Instructions scope="shared" onClose={() => setInstructing(false)} />}
       {renaming && <RenameDialog renamed={renaming} onClose={() => setRenaming(undefined)} onDone={load} />}
       {making && <NewKey onClose={() => setMaking(false)} onMade={load} />}
@@ -208,11 +256,11 @@ export function Agents() {
  * ··· menu. A signed-out one stays listed, greyed, for 30 days after its last use, because its
  * uncommitted changes still carry its name.
  */
-function AiRow({ connection, onRename, onDisconnect }: { connection: AgentConnection; onRename(): void; onDisconnect(): void }) {
-  const { app, original, via, signedIn } = connection;
+function AiRow({ connection, notebooks, onRights, onRename, onDisconnect }: { connection: AgentConnection; notebooks: string; onRights(): void; onRename(): void; onDisconnect(): void }) {
+  const { app, original, via, signedIn, mode } = connection;
   const where = via === 'web' ? 'on the web' : via === 'computer' ? 'on a computer' : undefined;
-  // What it is (the app's own name, when it was renamed) and where it signs in from.
-  const about = [original, where].filter(Boolean).join(' · ');
+  // What it is (the app's own name, when it was renamed), where it signs in from, and the notebooks it may use.
+  const about = [original, where, notebooks].filter(Boolean).join(' · ');
   return (
     <li className="flex min-h-[60px] items-center gap-3 rounded-xl px-2 py-2 transition-colors hover:bg-surface">
       <span className={cn('grid size-9 shrink-0 place-items-center rounded-[11px] bg-agent-soft text-[15px]', !signedIn && 'opacity-55 grayscale')}>
@@ -220,7 +268,7 @@ function AiRow({ connection, onRename, onDisconnect }: { connection: AgentConnec
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className={cn('truncate font-medium', signedIn ? 'text-agent' : 'text-muted-foreground')}>{app}</span>
-        <span className="truncate text-[12.5px] text-muted-foreground max-sm:hidden">
+        <span className="truncate text-[12.5px] text-muted-foreground max-md:hidden">
           {signedIn ? (
             sentence(about)
           ) : (
@@ -230,27 +278,27 @@ function AiRow({ connection, onRename, onDisconnect }: { connection: AgentConnec
             </>
           )}
         </span>
-        {/* On a phone there is no room beside it, so the time comes first on this line. */}
-        <span className="truncate text-[12.5px] text-muted-foreground sm:hidden">
+        {/* On a phone the chip shows only its mark, so this line says the mode and notebooks first, and the time if there is room. */}
+        <span className="truncate text-[12.5px] text-muted-foreground md:hidden">
+          {modeName(mode)} · {notebooks} ·{' '}
           {signedIn ? (
-            <>
-              <When connection={connection} start />
-              {about && ` · ${about}`}
-            </>
+            <When connection={connection} />
           ) : (
             <>
-              Signed out · last <When connection={connection} />
+              signed out, last <When connection={connection} />
             </>
           )}
         </span>
       </span>
-      <span className={cn('shrink-0 text-[12.5px] whitespace-nowrap max-sm:hidden', signedIn ? 'text-muted-foreground' : 'font-medium text-faint')}>
+      <ModeChip mode={mode} name={app} onClick={onRights} />
+      <span className={cn('w-[92px] shrink-0 text-right text-[12.5px] whitespace-nowrap max-md:hidden', signedIn ? 'text-muted-foreground' : 'font-medium text-faint')}>
         {signedIn ? <When connection={connection} start /> : 'Signed out'}
       </span>
       <MenuButton
         label={`More for ${app}`}
         align="end"
         items={[
+          { label: 'What it may do…', hint: 'Its mode and notebooks', icon: <SlidersHorizontal />, onSelect: onRights },
           { label: 'Rename…', hint: 'The name its changes and commits carry', icon: <PencilLine />, onSelect: onRename },
           ...(signedIn ? [{ label: 'Disconnect…', hint: 'Sign it out; it can sign in again', icon: <Unplug />, danger: true, onSelect: onDisconnect }] : []),
         ]}
@@ -326,9 +374,8 @@ function RenameDialog({ renamed, onClose, onDone }: { renamed: Renamed; onClose(
  * One access key: its name in an AI's orange, since its work shows as an AI's; what it may do and
  * when it was made; when it was last used; and its ··· menu.
  */
-function KeyRow({ accessKey, onRename, onDelete }: { accessKey: AccessKey; onRename(): void; onDelete(): void }) {
-  const { name, readOnly, made, used } = accessKey;
-  const access = readOnly ? 'Read only' : 'Read and write';
+function KeyRow({ accessKey, notebooks, onRights, onRename, onDelete }: { accessKey: AccessKey; notebooks: string; onRights(): void; onRename(): void; onDelete(): void }) {
+  const { name, mode, made, used } = accessKey;
   const lastUse = used === undefined ? 'Never used' : <>Used <Ago at={used} /></>;
   return (
     <li className="flex min-h-[60px] items-center gap-3 rounded-xl px-2 py-2 transition-colors hover:bg-surface">
@@ -337,19 +384,21 @@ function KeyRow({ accessKey, onRename, onDelete }: { accessKey: AccessKey; onRen
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate font-medium text-agent">{name}</span>
-        <span className="truncate text-[12.5px] text-muted-foreground max-sm:hidden">
-          {access} · made <Ago at={made} />
+        <span className="truncate text-[12.5px] text-muted-foreground max-md:hidden">
+          Made <Ago at={made} /> · {notebooks}
         </span>
-        {/* On a phone there is no room beside it, so the last use comes first on this line. */}
-        <span className="truncate text-[12.5px] text-muted-foreground sm:hidden">
-          {lastUse} · {access}
+        {/* On a phone the chip shows only its mark, so this line says the mode and notebooks first, and the last use if there is room. */}
+        <span className="truncate text-[12.5px] text-muted-foreground md:hidden">
+          {modeName(mode)} · {notebooks} · {used === undefined ? 'never used' : <>used <Ago at={used} /></>}
         </span>
       </span>
-      <span className="shrink-0 text-[12.5px] whitespace-nowrap text-muted-foreground max-sm:hidden">{lastUse}</span>
+      <ModeChip mode={mode} name={name} onClick={onRights} />
+      <span className="w-[92px] shrink-0 text-right text-[12.5px] whitespace-nowrap text-muted-foreground max-md:hidden">{lastUse}</span>
       <MenuButton
         label={`More for ${name}`}
         align="end"
         items={[
+          { label: 'What it may do…', hint: 'Its mode and notebooks', icon: <SlidersHorizontal />, onSelect: onRights },
           { label: 'Rename…', hint: 'The name its changes and commits carry', icon: <PencilLine />, onSelect: onRename },
           { label: 'Delete…', hint: 'It stops at once', icon: <Trash2 />, danger: true, onSelect: onDelete },
         ]}
@@ -357,6 +406,47 @@ function KeyRow({ accessKey, onRename, onDelete }: { accessKey: AccessKey; onRen
       >
         <Ellipsis className="size-4" aria-hidden="true" />
       </MenuButton>
+    </li>
+  );
+}
+
+const MODE_ICONS: Record<AiMode, typeof Eye> = { edit: PencilLine, review: Hourglass, read: Eye };
+
+/** An AI's mode on its row, which opens the dialog that changes it and its notebooks. */
+function ModeChip({ mode, name, onClick }: { mode: AiMode; name: string; onClick(): void }) {
+  const Icon = MODE_ICONS[mode];
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`${modeName(mode)}. Change what ${name} may do`}
+      className={cn(
+        'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12.5px] font-medium whitespace-nowrap outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring touch:h-9',
+        mode === 'edit' && 'border-border bg-background text-foreground hover:bg-accent',
+        mode === 'review' && 'border-agent-mark/30 bg-agent-soft text-agent hover:brightness-[0.98]',
+        mode === 'read' && 'border-border bg-muted text-muted-foreground hover:text-foreground',
+      )}
+    >
+      <Icon className="size-3.5" aria-hidden="true" />
+      <span className="max-sm:sr-only">{modeName(mode)}</span>
+      <ChevronDown className="size-3.5 opacity-60" aria-hidden="true" />
+    </button>
+  );
+}
+
+/** One change to what an AI may do: what it was, and when; "you" for the owner's own changes on this page. */
+function RightsRow({ change, text }: { change: RightsChange; text: string }) {
+  const Icon = change.what === 'connected' ? undefined : change.what === 'disconnected' ? Unplug : change.key ? KeyRound : ShieldCheck;
+  return (
+    <li className="flex min-h-10 items-center gap-3 rounded-xl px-2 py-1.5 text-[13.5px]">
+      <span className="grid size-7 shrink-0 place-items-center rounded-[9px] bg-surface text-muted-foreground">
+        {Icon ? <Icon className="size-3.5" aria-hidden="true" /> : <AgentMark label="" />}
+      </span>
+      <span className="min-w-0 flex-1">{text}</span>
+      <span className="shrink-0 text-[12.5px] whitespace-nowrap text-muted-foreground">
+        {byYou(change) ? 'you · ' : ''}
+        <Ago at={change.at} />
+      </span>
     </li>
   );
 }

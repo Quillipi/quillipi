@@ -3,7 +3,7 @@
  * what is shown; it starts afresh whenever another notebook opens. `useShelf` is everything around
  * the notebooks: who is signed in and, in the cloud, the library's cards, kept live.
  */
-import type { HomeData, Me, NotebookCard, RepoInfo, Updates } from '@inklog/core';
+import type { HomeData, Me, NotebookCard, RepoInfo, RightsChange, Updates } from '@inklog/core';
 import { create } from 'zustand';
 import { api } from './api';
 import type { SaveState } from './editor/sync';
@@ -201,6 +201,8 @@ interface ShelfState {
   firstAi?: string;
   /** A copy's update check, for Get started's Turn on updates; missing where there is no step. */
   updates?: Updates;
+  /** AIs that connected and keys made since the last visit, for the bell (since 0.7.4). */
+  rights: RightsChange[];
   /** The New notebook dialog, opened from the rail, Home, the switcher and the New tile. */
   creating: boolean;
   setHome(home: HomeData): void;
@@ -217,9 +219,10 @@ export const useShelf = create<ShelfState>()((set) => ({
   loaded: false,
   homeLoaded: false,
   aiConnected: false,
+  rights: [],
   creating: false,
-  setHome: ({ me, cards, lastVisit, default: fallback, aiConnected, firstAi, updates }) =>
-    set({ me, cards: sortCards(cards), loaded: true, homeLoaded: true, lastVisit, default: fallback, aiConnected, firstAi, updates }),
+  setHome: ({ me, cards, lastVisit, default: fallback, aiConnected, firstAi, updates, rights }) =>
+    set({ me, cards: sortCards(cards), loaded: true, homeLoaded: true, lastVisit, default: fallback, aiConnected, firstAi, updates, rights: rights ?? [] }),
   setCards: (cards) => set({ cards: sortCards(cards), loaded: true }),
   putCard: (card) => set((state) => ({ cards: sortCards([card, ...state.cards.filter((other) => other.id !== card.id)]) })),
   removeCard: (id) => set((state) => ({ cards: state.cards.filter((card) => card.id !== id) })),

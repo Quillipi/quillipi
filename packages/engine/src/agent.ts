@@ -6,6 +6,7 @@
 import {
   type AgentActor,
   type AgentRef,
+  type AiMode,
   type Block,
   type CommitSummary,
   type MapFolder,
@@ -254,7 +255,7 @@ export const TOOLS = {
       // A chat's first map here has no last visit, so it gets what happened recently instead.
       const heard = engine.heardBy(agent);
       const caller = [
-        youLine(agent, context.offer, context.readOnly),
+        youLine(agent, context.offer, modeWords(context.mode, engine.personName)),
         heard.line,
         engine.hereNow(agent),
         engine.sinceRead(agent, heard.blocks),
@@ -338,7 +339,7 @@ export const TOOLS = {
       const text = here ? `${result.text}\n${here}` : result.text;
       if (!commit) return text;
       if (!result.ok) return `${text}\nNothing was committed.`;
-      return `${text}\n\n${await engine.agentCommit(commit, agent)}`;
+      return `${text}\n\n${await engine.agentCommit(commit, agent, waits(context))}`;
     },
   }),
 
@@ -352,8 +353,8 @@ export const TOOLS = {
       adopt: z.array(z.string()).max(20).optional().describe('Other visits of your app whose changes to commit too, such as ["v0"], when the reply offers them'),
     },
     readOnly: false,
-    run(engine, agent, { message, sections, adopt }) {
-      return engine.agentCommit(message, agent, { adopt, sections });
+    run(engine, agent, { message, sections, adopt }, context) {
+      return engine.agentCommit(message, agent, { adopt, sections, ...waits(context) });
     },
   }),
 
@@ -386,11 +387,11 @@ export const TOOLS = {
       'Make sections (new documents; write in them with patch) and folders, move them, and rename folders. All ops apply or none. op section: name, in, after; folder: name, in, after; move: id, in (where to; left out, it reorders), after; rename: id, name. Pass commit to commit too. Deleting is for the person.',
     schema: { ops: ORGANIZE_OPS, commit: z.string().min(1).optional().describe('Commit your changes with this message once the ops apply') },
     readOnly: false,
-    async run(engine, agent, { ops, commit }) {
+    async run(engine, agent, { ops, commit }, context) {
       const { lines, created } = await engine.organize(organizeOps(ops), agent);
       engine.logActivity(agent.agent, `organized: ${lines.map((line) => line.replace(/^✓ /, '')).join('; ')}`);
       const reply = [...lines, ...created.map((id) => renderRead({ id, blocks: engine.section(id)!.blocks }))];
-      if (commit) reply.push('', await engine.agentCommit(commit, agent));
+      if (commit) reply.push('', await engine.agentCommit(commit, agent, waits(context)));
       return reply.join('\n');
     },
   }),
@@ -406,8 +407,13 @@ export interface ToolContext {
   notice?: string;
   /** The host's notebooks, which map names, so an AI learns of one made after it connected. */
   notebooks?: Notebooks;
-  /** The caller may only read, as an access key may (the cloud's keys.ts): a tool that writes is refused, and map's you: line says so. */
-  readOnly?: boolean;
+  /**
+   * What the caller may do, as the cloud's door says for each connection (since 0.7.4; before, only
+   * whether an access key may only read): with `read` a tool that writes is refused; with `review`
+   * every commit is held for the person's review; map's you: line names it. Missing on the laptop,
+   * where every app may read and write.
+   */
+  mode?: AiMode;
   /** Set by runTool, not hosts: the visit map hands a chat that called without one. */
   offer?: string;
   /** Set by runTool, not hosts: what a patch merged and refused, for the call log. */
@@ -421,7 +427,7 @@ export interface ToolContext {
 export async function runTool(engine: Engine, agent: AgentRef, name: string, args: unknown, context: ToolContext = {}): Promise<string> {
   const definition = TOOLS[name as ToolName];
   if (!definition) throw new UserError(`No tool "${name}".`);
-  if (context.readOnly && !definition.readOnly) throw new UserError(`You may only read here, so you can’t use ${name}.`);
+  if (context.mode === 'read' && !definition.readOnly) throw new UserError(`You may only read here, so you can’t use ${name}. Only people change what an AI may do, on the Agents page.`);
   const { visit, ...own } = isRecord(args) ? args : { visit: undefined };
   // Which chat calls: the visit it passed, or its app's shared visit, v0.
   const { actor, problem } = engine.visitCall(agent, visit);
@@ -506,11 +512,23 @@ function madeBy(commit: CommitSummary): string {
   return who ? ` (${who})` : '';
 }
 
-/** map's line about who calls: the AI's name and its visit, with how to pass one map just handed out, and "read only" when it may only read. */
-function youLine(agent: AgentActor, offer: string | undefined, readOnly = false): string {
-  const only = readOnly ? ' · read only' : '';
-  if (offer) return `you: ${agent.agent} · visit ${offer}${only} (pass visit: "${offer}" with every call, so this chat's changes, commits and notes stay its own)`;
-  return agent.visit ? `you: ${agent.agent} · visit ${agent.visit}${only}` : '';
+/** For an AI whose commits wait for the person (since 0.7.4): every commit it makes, by any tool, is held for review. */
+function waits(context: ToolContext): { review?: true } {
+  return context.mode === 'review' ? { review: true } : {};
+}
+
+/** map's line about who calls: the AI's name and its visit, with how to pass one map just handed out, and what it may do when the host says. */
+function youLine(agent: AgentActor, offer: string | undefined, mode: string): string {
+  const may = mode ? ` · ${mode}` : '';
+  if (offer) return `you: ${agent.agent} · visit ${offer}${may} (pass visit: "${offer}" with every call, so this chat's changes, commits and notes stay its own)`;
+  return agent.visit ? `you: ${agent.agent} · visit ${agent.visit}${may}` : '';
+}
+
+/** What an AI may do, as its you: line says it (since 0.7.4): "read and write", "commits wait for Karan's review" or "read only"; nothing on the laptop. */
+function modeWords(mode: AiMode | undefined, person: string): string {
+  if (mode === 'read') return 'read only';
+  if (mode === 'review') return `read and write, commits wait for ${person}'s review`;
+  return mode === 'edit' ? 'read and write' : '';
 }
 
 /**
