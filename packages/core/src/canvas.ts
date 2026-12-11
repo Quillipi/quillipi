@@ -324,7 +324,7 @@ export interface RenderOptions {
  * handles carry `data-handle="id"`, which the editor uses to find what was clicked.
  */
 export function renderCanvasSvg(elements: readonly CanvasElement[], options: RenderOptions): string {
-  const palette = options.palette ?? FILE_PALETTE;
+  const palette = escapedPalette(options.palette ?? FILE_PALETTE);
   const height = boardHeight(options.aspect);
   const shapes = new Map(elements.filter(isFramed).map((element) => [element.id, element]));
   const parts: string[] = [];
@@ -345,6 +345,21 @@ export function renderCanvasSvg(elements: readonly CanvasElement[], options: Ren
     ...parts,
     '</svg>',
   ].join('');
+}
+
+/**
+ * A palette as the SVG's attributes hold it: each colour escaped like everything else drawn, so
+ * a caller's colour, such as `red"/><script>…`, can't become markup (since 0.8.1). Colours such
+ * as `#0969da` or `var(--ink)` come out as they went in.
+ */
+function escapedPalette(palette: Palette): Palette {
+  return {
+    ink: escapeXml(palette.ink),
+    muted: escapeXml(palette.muted),
+    line: escapeXml(palette.line),
+    fill: escapeXml(palette.fill),
+    accent: escapeXml(palette.accent),
+  };
 }
 
 function drawShape(element: FramedElement, palette: Palette, options: RenderOptions): string {

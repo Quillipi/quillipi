@@ -65,6 +65,39 @@ describe('applyPatch', () => {
     expect(two.lines[0]).toContain('images are added by people');
   });
 
+  it('refuses a line break wherever the file keeps one line: a lone \\r in text, a table cell, a language (0.8.1)', () => {
+    // A section's file reads \r as a line break too, so "Intro\r# Injected" would come back as a
+    // paragraph and a heading that took its ID; a cell or a language would end the table or the fence.
+    const table: Block = { id: 'dddddddd', type: 'table', text: '', attrs: { rows: [['a', 'b']] } };
+    const code: Block = { id: 'eeeeeeee', type: 'code', text: 'npm test', attrs: { language: 'sh' } };
+    const base = [...blocks, table, code];
+    const refused = (op: Parameters<typeof applyPatch>[1][number]) => {
+      const result = applyPatch(base, [op], new Set());
+      expect(result.ok, JSON.stringify(op)).toBe(false);
+      expect(result.blocks).toEqual(base);
+      return result.lines[0];
+    };
+    expect(refused({ op: 'replace', id: 'bbbbbbbb', base: blockHash(blocks[1]), text: 'Intro\r# Injected' })).toContain('text blocks are one line');
+    expect(refused({ op: 'replace', id: 'bbbbbbbb', base: blockHash(blocks[1]), find: 'under a second', with: 'soon\r- injected' })).toContain('text blocks are one line');
+    expect(refused({ op: 'insert', after: null, type: 'h2', text: 'Title\r\nmore' })).toContain('text blocks are one line');
+    expect(refused({ op: 'replace', id: 'dddddddd', base: blockHash(table), rows: [['a', 'b\n\n# Injected']] })).toContain('table cells are one line');
+    expect(refused({ op: 'insert', after: null, type: 'table', rows: [['a\rb']] })).toContain('table cells are one line');
+    expect(refused({ op: 'replace', id: 'eeeeeeee', base: blockHash(code), language: 'sh\n```\n# Injected' })).toContain('language is one line');
+    expect(refused({ op: 'insert', after: null, type: 'code', text: 'x', language: 'ts\r' })).toContain('language is one line');
+    // Code keeps its lines, and one-line cells and languages are taken as before.
+    const fine = applyPatch(
+      base,
+      [
+        { op: 'replace', id: 'eeeeeeee', base: blockHash(code), text: 'npm ci\nnpm test', language: 'bash' },
+        { op: 'replace', id: 'dddddddd', base: blockHash(table), rows: [['a | b', 'c']] },
+      ],
+      new Set(),
+    );
+    expect(fine.ok).toBe(true);
+    expect(fine.blocks.find((block) => block.id === 'eeeeeeee')).toMatchObject({ text: 'npm ci\nnpm test', attrs: { language: 'bash' } });
+    expect(fine.blocks.find((block) => block.id === 'dddddddd')?.attrs?.rows).toEqual([['a | b', 'c']]);
+  });
+
   it('builds canvases from shapes and links', () => {
     const result = applyPatch(
       [],

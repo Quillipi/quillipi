@@ -313,6 +313,19 @@ function codeSpan(text: string): string {
 }
 
 /**
+ * A text split into the spaces at its start, what is between, and the spaces at its end, all
+ * spaces as `\s` counts them, which are the ones trim removes. Found with trimStart and trimEnd
+ * since 0.8.1: the pattern before, /^(\s*)(.*?)(\s*)$/, tried the end at every space inside the
+ * text, so a long run of spaces between two words kept it busy for a time growing with its square.
+ */
+function edgeSpaces(text: string): [lead: string, core: string, trail: string] {
+  const lead = text.length - text.trimStart().length;
+  const rest = text.slice(lead);
+  const core = rest.trimEnd();
+  return [text.slice(0, lead), core, rest.slice(core.length)];
+}
+
+/**
  * Moves spaces at the edges of formatted text outside the formatting, so `**word **`
  * becomes `**word** `. Other Markdown readers only recognise delimiters next to text.
  */
@@ -324,7 +337,7 @@ function tidyWhitespace(runs: Run[]): Run[] {
       parts.push({ run, space: false });
       continue;
     }
-    const [, lead, core, trail] = /^(\s*)(.*?)(\s*)$/s.exec(run.text)!;
+    const [lead, core, trail] = edgeSpaces(run.text);
     if (lead) parts.push({ run: { ...run, text: lead }, space: true });
     if (core) parts.push({ run: { ...run, text: core }, space: false });
     if (trail) parts.push({ run: { ...run, text: trail }, space: true });

@@ -339,6 +339,19 @@ describe("the app's calls", () => {
     expect(a.cloud.library.cards()).toEqual([]);
   });
 
+  it('say what went wrong in words, and never send back a thrown value itself, which can hold a stack trace (0.8.1)', async () => {
+    const { a, browser } = await signedIn();
+    const thrown = { stack: 'Error: x\n    at create (src/library.ts:1:1)', toString: () => 'at create (src/library.ts:1:1)' };
+    vi.spyOn(a.cloud.library, 'create').mockImplementationOnce(() => {
+      throw thrown;
+    });
+    const failed = await browser.post('/api/notebooks', { title: 'Gym rollup' });
+    expect(failed.status).toBe(400);
+    expect(await failed.json()).toEqual({ error: 'Quillipi couldn’t do that. Try again.' });
+    // An Error's own message still reaches the person, as before.
+    expect(await (await browser.post('/api/notebooks', { title: '   ' })).json()).toEqual({ error: 'A new notebook needs a title.' });
+  });
+
   it('make a notebook with New notebook, and Home gets everything in one request, with the visit before', async () => {
     vi.useFakeTimers({ now: Date.UTC(2026, 10, 15, 9), toFake: ['Date'] });
     const { a, browser } = await signedIn();

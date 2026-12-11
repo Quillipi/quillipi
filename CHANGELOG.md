@@ -4,6 +4,50 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.8.1 (2026-12-11)
+
+Security fixes for every alert GitHub's code scanning and Dependabot raised on 0.8.0. Nothing to
+set up, no setting or notebook changes, and the storage versions stay the same, so going back to
+0.8.0 still works.
+
+- **Long text can't keep Quillipi busy.** Six places read text with a pattern that, on a long run
+  of one character in the wrong place, took time growing with the square of its length: a
+  commit's `Co-authored-by` lines and the emails written into them, a folder's name, the visit an
+  AI passes back, a commit message's blank lines, and spaces around formatted words. 100,000
+  characters took about four seconds, and a megabyte would take minutes; on the laptop, where one
+  engine answers everyone, one such call could stop Quillipi answering anyone. Each now reads the
+  text once, in a moment, and reads everything else exactly as before, which the tests check
+  against the old patterns on thousands of random strings. Looking for more of the same found
+  two that code scanning hadn't: the organization's name typed in the setup, and a section's
+  line holding U+2028 or U+2029 (separators some apps paste for a new line), before which a long
+  run of spaces took seconds to read. Such a line is now also read as its block, a heading or a
+  list item, as GitHub reads it, where before it came back as a plain paragraph.
+- **What an AI writes stays in the blocks it names.** A section's file keeps a table's row, a code
+  block's language and every text on one line, and reads a lone carriage return (`\r`) as a line
+  break too. An AI could put a line break in a table cell or a language, or a `\r` in any text,
+  and when the section was next read from its file, what followed became other blocks: a heading
+  that took a paragraph's ID, or the rest of a section folded into a code block, past the review
+  a large deletion waits for. Now `patch` refuses these, as it already refused new lines in text
+  (`✗ ^d4k2m8p1: table cells are one line`), and a line break in a table cell is written as a
+  space, whatever sent it. Code scanning had flagged the cells' escaping for backslashes, which
+  need none: a cell reads back exactly, `\|` included, and a test shows it.
+- **A drawing's colours are escaped too.** The palette a canvas is drawn with was written into the
+  drawing as given. It only ever came from Quillipi itself; now it is escaped like everything
+  else drawn, so no colour could become markup.
+- **Each page escapes its own title.** The setup, sign-in and consent pages took the tags out of
+  the tab's title with a pattern that a `<` with no `>` after it could get past. Every title,
+  such as the name an app gives itself on the consent page, was already escaped before it got
+  there, so nothing could; now each page escapes its title itself, for the tab and the heading.
+- **A failed call says what went wrong, and nothing more.** When something the app asks for
+  fails, its answer is the error's message, as before; anything else thrown is answered with
+  "Quillipi couldn’t do that. Try again." instead of its own text, which could have held a stack
+  trace.
+- **Dependencies updated**: `ws` 8.23.2, for the laptop program's live connections (a peer could
+  use up its memory with automatic pong replies); `cross-spawn` 7.1.2 inside the MCP SDK (three
+  command-injection advisories on Windows; Quillipi never starts a program with it); and
+  Wrangler 4.172.1, whose local runtime had the same `ws` advisory. `npm audit` finds nothing,
+  here or in a copy.
+
 ## 0.8.0 (2026-12-11)
 
 **People in the engine**: every change, commit, kept version and undo now belongs to a person, by

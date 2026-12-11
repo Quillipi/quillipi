@@ -389,7 +389,7 @@ function editBlock(block: Block, op: Extract<PatchOp, { op: 'replace' }>): Block
   if (op.done !== undefined && type !== 'task') return 'only tasks can be ticked';
   if (op.rows && block.type !== 'table') return 'only tables have rows';
   if (op.language !== undefined && block.type !== 'code') return 'only code blocks have a language';
-  const problem = checkText(type, text);
+  const problem = checkText(type, text) ?? checkLines(op);
   if (problem) return problem;
 
   const attrs = { ...block.attrs };
@@ -404,7 +404,7 @@ function createBlock(op: Extract<PatchOp, { op: 'insert' }>, taken: Set<string>)
   const type = op.type ?? 'p';
   if (!INSERTABLE.includes(type)) return `can't insert a ${type}; images are added by people`;
   const text = agentMarkdown(op.text ?? '');
-  const problem = checkText(type, text);
+  const problem = checkText(type, text) ?? checkLines(op);
   if (problem) return problem;
 
   const id = newId(taken);
@@ -446,8 +446,26 @@ function agentRows(rows: string[][]): string[][] {
   return rows.map((row) => row.map(agentMarkdown));
 }
 
+/**
+ * A line break as a section's file reads one: a section is read with every \r\n and every \r
+ * taken as \n (markdown.ts), so a lone \r ends a line there too.
+ */
+const LINE_BREAK = /[\r\n]/;
+
 function checkText(type: BlockType, text: string): string | undefined {
-  if (type !== 'code' && text.includes('\n')) return 'text blocks are one line; insert one block per paragraph';
+  // Since 0.8.1 a lone \r counts too: before, one could start a new block, such as a heading, inside a paragraph.
+  if (type !== 'code' && LINE_BREAK.test(text)) return 'text blocks are one line; insert one block per paragraph';
+  return undefined;
+}
+
+/**
+ * Table cells and a code block's language are written on one line of the section's file, so a
+ * line break in one would end the table, or the fence's first line, and turn what follows into
+ * other blocks (since 0.8.1).
+ */
+function checkLines({ rows, language }: { rows?: string[][]; language?: string }): string | undefined {
+  if (rows?.some((row) => row.some((cell) => LINE_BREAK.test(cell)))) return 'table cells are one line';
+  if (language !== undefined && LINE_BREAK.test(language)) return "a code block's language is one line";
   return undefined;
 }
 

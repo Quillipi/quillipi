@@ -33,10 +33,10 @@ const CO_AGENT = 'InkLog-Co-Agent';
 const CO_AUTHOR = 'Co-authored-by';
 /** A trailer line: a key of letters, digits and dashes, then ": " and its value. */
 const TRAILER = /^([A-Za-z0-9][A-Za-z0-9-]*): (.+)$/;
-/** A co-author as the trailer names them: a name, then an email in angle brackets. */
-const CO_AUTHOR_VALUE = /^(.+?)\s*<([^<>\s]+)>$/;
 /** One or more blank lines, which end a paragraph. */
 const PARAGRAPH_BREAK = /\r?\n(?:[ \t]*\r?\n)+/g;
+/** An email as a trailer can hold it, or either side of its @: no spaces and no angle brackets. */
+const EMAIL_CHARS = /^[^<>\s]+$/;
 
 /** The message with its credit as the last paragraph; the message alone when there is none. */
 export function withCredit(message: string, credit: Credit): string {
@@ -74,11 +74,11 @@ export function readCredit(text: string): { message: string } & Credit {
   const kept: string[] = [];
   trailers.forEach((trailer, index) => {
     const [, key, value] = trailer!;
-    const author = key!.toLowerCase() === CO_AUTHOR.toLowerCase() ? CO_AUTHOR_VALUE.exec(value!.trim()) : null;
+    const author = key!.toLowerCase() === CO_AUTHOR.toLowerCase() ? coAuthorOf(value!) : undefined;
     if (key === AGENT && agent === undefined) agent = value!.trim();
     else if (key === CO_AGENT) coAgents.push(value!.trim());
     else {
-      if (author) coAuthors.push({ name: author[1]!.trim(), email: author[2]! });
+      if (author) coAuthors.push(author);
       kept.push(lines[index]!);
     }
   });
@@ -88,12 +88,34 @@ export function readCredit(text: string): { message: string } & Credit {
   return { message: kept.length ? `${body}\n\n${kept.join('\n')}` : body, ...(agent ? { agent } : {}), coAgents, ...people };
 }
 
+/**
+ * A co-author as the trailer names them: a name, then their email in angle brackets at the end.
+ * Read by walking the line, since 0.8.1: the pattern it replaced, /^(.+?)\s*<([^<>\s]+)>$/, tried
+ * every length of name against the spaces after it, so one long line could keep Quillipi busy.
+ */
+function coAuthorOf(value: string): Person | undefined {
+  const text = value.trim();
+  const open = text.lastIndexOf('<');
+  if (open < 1 || !text.endsWith('>')) return undefined;
+  const email = text.slice(open + 1, -1);
+  return EMAIL_CHARS.test(email) ? { name: text.slice(0, open).trim(), email } : undefined;
+}
+
 /** A co-author's trailer, or nothing for a person whose name or email can't go on one line. */
 function coAuthorLine({ name, email }: Person): string | undefined {
   const who = oneName(name).replace(/[<>]/g, '');
   const address = email.trim();
-  if (!who || !/^[^<>\s]+@[^<>\s]+$/.test(address)) return undefined;
+  if (!who || !isEmail(address)) return undefined;
   return `${CO_AUTHOR}: ${who} <${address}>`;
+}
+
+/**
+ * An email a trailer can hold: no spaces or angle brackets, and an @ with something on each side.
+ * Checked in two steps since 0.8.1: one pattern for both sides, /^[^<>\s]+@[^<>\s]+$/, could
+ * split the address at any of its @s, and on a long run of them tried every one.
+ */
+function isEmail(address: string): boolean {
+  return EMAIL_CHARS.test(address) && address.slice(1, -1).includes('@');
 }
 
 /** A name on one line, as a trailer needs. */

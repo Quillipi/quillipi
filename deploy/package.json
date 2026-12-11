@@ -13,7 +13,7 @@
     "update": "node update.mjs"
   },
   "devDependencies": {
-    "wrangler": "4.165.0"
+    "wrangler": "4.172.1"
   },
   "cloudflare": {
     "bindings": {

@@ -333,6 +333,13 @@ describe('a fresh Quillipi', () => {
     expect(browser.cookies.size).toBe(0);
     // A link to the organization works as its name.
     expect((await browser.post('/setup/organization', { organization: `https://github.com/${ORG}` })).status).toBe(303);
+    // So does one with a path after the name; and a long run of slashes is cut in a moment (0.8.1).
+    expect((await new Browser(fresh()).post('/setup/organization', { organization: `https://github.com/${ORG}/repositories` })).status).toBe(303);
+    const stranger = new Browser(fresh());
+    const start = performance.now();
+    const slashes = await stranger.post('/setup/organization', { organization: `nobody-here${'/'.repeat(100_000)}\nx` });
+    expect(await slashes.text()).toContain('GitHub has no account called “nobody-here”.');
+    expect(performance.now() - start).toBeLessThan(1000);
 
     // GitHub allows only a few lookups an hour without a key; then the name is kept as typed.
     const limited = fresh();

@@ -94,6 +94,7 @@ import {
   stagedBlocks,
   textFingerprint,
   titleCase,
+  trimEnds,
   uniqueName,
   upgradeIds,
   upgradeTree,
@@ -3928,7 +3929,7 @@ function placesOf(files: ReadonlyMap<string, string>): Map<string, string> {
 
 /** A folder path from a name for it: no slashes at either end, "" for the top. */
 function folderPathOf(ref: string): string {
-  return ref.trim().replace(/^\/+|\/+$/g, '');
+  return trimEnds(ref.trim(), '/');
 }
 
 function where(folder: string): string {
@@ -4121,7 +4122,7 @@ function visitOf(key: string): string | undefined {
 
 /** A visit as an AI may write it: with quotes or spaces, or in capitals. */
 function cleanVisit(visit: string): string {
-  return visit.trim().replace(/^["'`]+|["'`]+$/g, '').toLowerCase();
+  return trimEnds(visit.trim(), '"\'`').toLowerCase();
 }
 
 /** Items by a key, in the order the keys first come. */

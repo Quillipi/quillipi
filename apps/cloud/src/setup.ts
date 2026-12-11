@@ -137,11 +137,13 @@ export async function setup(request: Request, env: Served, now = Date.now()): Pr
 /** Step 2: the organization's name, checked with GitHub. The setup starts here. */
 async function chooseOrganization(ctx: Context, owner: string): Promise<Response> {
   const form = await ctx.request.formData().catch(() => new FormData());
+  // A pasted address keeps only the name: everything from its next slash goes. Cut at the slash,
+  // not with /\/.*$/, which tried every slash of a long run before a line break (since 0.8.1).
   const name = String(form.get('organization') ?? '')
     .trim()
     .replace(/^@/, '')
     .replace(/^(https?:\/\/)?github\.com\//i, '')
-    .replace(/\/.*$/, '');
+    .split('/')[0]!;
   if (!ACCOUNT_NAME.test(name)) throw new Problem(2, name ? `“${name}” can’t be a GitHub organization’s name: use letters, digits and single hyphens.` : 'Type the organization’s name.');
   const account = await findAccount(name, githubAccess(ctx.env));
   if (account.kind === 'missing') throw new Problem(2, `GitHub has no account called “${name}”. Make the organization on GitHub first, then type its name here.`);

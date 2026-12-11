@@ -42,6 +42,9 @@ updates it at once.
 - What a notebook holds is shown as content, never run as page code: its text and drawings are
   checked and escaped, its files are served sandboxed, and the app runs only its own scripts.
 - Agents edit through tools that can't change the owner's AI instructions, and a large deletion
-  waits for the owner's approval.
+  waits for the owner's approval. What an agent writes stays in the blocks it names: a line break
+  can't start a block of its own in a section's file.
+- Names, messages, requests and section files are read without patterns that slow down sharply
+  on long input, so a crafted line can't keep Quillipi busy.
 - Every copy runs a release file checked against its pinned SHA-256 fingerprint, the exact file
   that passed the tests and ran first on this repository's own Quillipi.

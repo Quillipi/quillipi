@@ -7,7 +7,7 @@
  * Only what Quillipi writes is covered: files with mode 100644, folders, and commits without
  * signatures.
  */
-import type { Person } from '@inklog/core';
+import { type Person, trimEnds } from '@inklog/core';
 import { digestHex } from './digest.js';
 
 const encoder = new TextEncoder();
@@ -69,7 +69,7 @@ export function commitId(commit: CommitObject): Promise<string> {
  * one newline at the end. Sending GitHub the message in this form makes its commit ID match.
  */
 export function commitMessage(message: string): string {
-  return `${message.replace(/\r/g, '').replace(/^\n+/, '').replace(/\n+$/, '')}\n`;
+  return `${trimEnds(message.replace(/\r/g, ''), '\n')}\n`;
 }
 
 /** A time zone as Git writes it, such as +0530 for India. JavaScript counts the other way. */

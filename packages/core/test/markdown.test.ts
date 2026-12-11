@@ -63,6 +63,26 @@ describe('serializeSection', () => {
     expect(back).toEqual(sample);
   });
 
+  it('reads back every table cell with pipes and backslashes, which need no escape of their own (0.8.1)', () => {
+    // CodeQL warned that `|` was escaped as `\|` without escaping `\`. splitRow reads `\|` as a
+    // pipe and any other backslash as itself, so every cell, `\|` included, comes back exactly.
+    const cells = ['a|b', 'a\\|b', 'ends\\', '\\', '|', 'x\\\\|y', '\\\\|', '`code|x`', '|\\|'];
+    const rows = [cells.slice(0, 5), cells.slice(4)];
+    const table: Block = { id: 'w4e8r2t6', type: 'table', text: '', attrs: { rows } };
+    expect(parseSection(serializeSection({ blocks: [table] })).blocks).toEqual([table]);
+  });
+
+  it('writes a line break in a table cell as a space, so the table and what follows it stay as they are (0.8.1)', () => {
+    const table: Block = { id: 'w4e8r2t6', type: 'table', text: '', attrs: { rows: [['Channel', 'Cost'], ['Store\n\n# Injected ^aaaaaaaa', 'a\r\nb\rc']] } };
+    const after: Block = { id: 'k3f9b2m4', type: 'p', text: 'After the table.' };
+    const markdown = serializeSection({ blocks: [table, after] });
+    expect(markdown).toBe('| Channel | Cost |\n| --- | --- |\n| Store  # Injected ^aaaaaaaa | a b c |\n^w4e8r2t6\n\nAfter the table. ^k3f9b2m4\n');
+    expect(parseSection(markdown).blocks).toEqual([
+      { ...table, attrs: { rows: [['Channel', 'Cost'], ['Store  # Injected ^aaaaaaaa', 'a b c']] } },
+      after,
+    ]);
+  });
+
   it('keeps paragraphs that look like other blocks as paragraphs', () => {
     const tricky = ['# not a heading', '- not a list', '1. not numbered', '> not a quote', '| not a table', '![not](an image)', '---', '  - indented'];
     const blocks: Block[] = tricky.map((text, i) => ({ id: `aaaaaaa${'bcdefghi'[i]}`, type: 'p', text }));

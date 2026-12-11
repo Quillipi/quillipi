@@ -58,7 +58,7 @@ export function consentPage(app: ConsentDescription, handle: string, owner: stri
       ? '<p class="warning">Access goes to an app on this computer, such as Claude Code, Codex or Cursor. Continue only if you just started connecting from it.</p>'
       : '';
   return page(
-    `Connect ${name} to Quillipi`,
+    `Connect ${app.clientName} to Quillipi`,
     `<p><strong>${name}</strong> wants to use your Quillipi notebooks.</p>
     <p>${origin} Access will be sent to <strong>${escapeHtml(target)}</strong>.</p>
     ${local}
@@ -90,7 +90,7 @@ export function messagePage(title: string, text: string, actions: PageAction[] =
   const links = actions.length
     ? `<div class="actions">${actions.map((action) => `<a href="${escapeHtml(action.href)}"${action.primary ? ' class="primary"' : ''}>${escapeHtml(action.label)}</a>`).join('')}</div>`
     : '';
-  return page(escapeHtml(title), `<p>${escapeHtml(text)}</p>${links}`);
+  return page(title, `<p>${escapeHtml(text)}</p>${links}`);
 }
 
 /** The app's sign-in: one card on the desk. `next` is where the browser goes afterwards, a path on this site. */
@@ -276,8 +276,13 @@ const LOCK = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"
  * Every page is one paper card on the desk, in the app's colours (apps/web/src/index.css): the
  * desk, white paper, violet for the main action, and Quillipi's drop of ink. The system's own font
  * stands in for the app's Inter, which these pages, sent by the Worker, don't load.
+ *
+ * `title` is plain text, such as an app's own name, and is escaped here for both the tab and the
+ * heading (since 0.8.1). Before, callers escaped it and the tab's copy had its tags taken out by a
+ * pattern, which a title with a `<` and no `>` after it could slip past.
  */
 function page(title: string, body: string, { wide = false } = {}): string {
+  const heading = escapeHtml(title);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -285,7 +290,7 @@ function page(title: string, body: string, { wide = false } = {}): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
 <meta name="theme-color" content="#edecf2">
-<title>${title.replace(/<[^>]*>/g, '')}</title>
+<title>${heading}</title>
 <style>
   :root { --desk: #edecf2; --paper: #ffffff; --surface: #f6f5fa; --ink: #1b1826; --muted: #6c6980; --faint: #9390a6; --line: #eceaf2; --line-strong: #dcd9e6; --accent: #7350f2; --accent-strong: #6340e6; --accent-soft: #f4f1fe; --on-accent: #ffffff; --warning: #a5590b; --problem: #b42318; --problem-soft: #fef1f0; }
   * { box-sizing: border-box; }
@@ -357,7 +362,7 @@ function page(title: string, body: string, { wide = false } = {}): string {
 <body>
 <main>
   <div class="brand"><svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><path d="M16 3c5 7 9 11.5 9 16.5a9 9 0 0 1-18 0C7 14.5 11 10 16 3z" fill="currentColor"/></svg><span>Quillipi</span></div>
-  <h1>${title}</h1>
+  <h1>${heading}</h1>
   ${body}
 </main>
 </body>

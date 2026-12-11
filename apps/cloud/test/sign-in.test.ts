@@ -181,6 +181,15 @@ describe('connecting Claude with GitHub sign-in', () => {
     expect(html).toContain('The app gave this name itself, so Quillipi can’t check it.');
   });
 
+  it('names the app as text in the tab and the heading too, even with a tag left open (0.8.1)', async () => {
+    const c = await cloud();
+    const { html } = await startConnecting(c, new TestApp('</title><script>alert(1)</script'));
+    const title = 'Connect &lt;/title&gt;&lt;script&gt;alert(1)&lt;/script to Quillipi';
+    expect(html).toContain(`<title>${title}</title>`);
+    expect(html).toContain(`<h1>${title}</h1>`);
+    expect(html).not.toContain('<script');
+  });
+
   it('says so when GitHub refuses the sign-in', async () => {
     const c = await cloud({ GITHUB_CLIENT_SECRET: 'an-old-secret' });
     const { browser, html } = await startConnecting(c, new TestApp());

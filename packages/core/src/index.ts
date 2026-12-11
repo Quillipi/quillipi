@@ -13,4 +13,5 @@ export * from './merge.js';
 export * from './partial.js';
 export * from './patch.js';
 export * from './stable.js';
+export * from './text.js';
 export * from './protocol.js';

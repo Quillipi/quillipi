@@ -9,6 +9,8 @@ import { connectApps, connectedApps, cursorLink, GROUPS, pieces } from '../src/c
 const DOOR = 'https://inklog.quillipi.workers.dev/mcp';
 const apps = connectApps(DOOR);
 const app = (id: string) => apps.find((one) => one.id === id)!;
+/** A line to copy in words, split at spaces and quotes, so an address in it must be one word, whole. */
+const words = (copy = '') => copy.split(/[\s"]+/);
 
 describe('the apps', () => {
   it('come in three groups, in this order, each named once', () => {
@@ -30,7 +32,8 @@ describe('the apps', () => {
     for (const one of apps) {
       expect(one.steps.length, one.id).toBeGreaterThanOrEqual(2);
       expect(one.steps.length, one.id).toBeLessThanOrEqual(4);
-      if (one.id !== 'key') expect(one.steps.some((step) => step.copy?.includes(DOOR)), one.id).toBe(true);
+      // The whole address, not just text that contains it: https://inklog.quillipi.workers.dev/mcpx would be wrong.
+      if (one.id !== 'key') expect(one.steps.flatMap((step) => words(step.copy)), one.id).toContain(DOOR);
     }
   });
 

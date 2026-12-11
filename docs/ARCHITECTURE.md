@@ -33,6 +33,7 @@ packages/core     Pure TypeScript, no I/O.
   patch.ts          agent edits, addressed by block ID and version hash, merged with what changed
                     since the agent read a block
   ai.ts             the text agents read: map, read, search, related blocks
+  text.ts           small text helpers that walk a text once, such as trimEnds
   protocol.ts       what the program and the editor send each other
 
 packages/engine   The engine, the agent tools and the stores. Runs anywhere JavaScript runs:
@@ -174,6 +175,15 @@ Goal: earn **organic installs** first. ^k3f9b2m4
 
 - One block per line, never hard-wrapped, so Git diffs are per block.
 - Tables and dividers carry their ID on the next line; code blocks carry it in the fence.
+- **One line stays one line** (since 0.8.1). The reader takes `\r\n` and a lone `\r` as line
+  breaks, so a line break inside a text, a table cell or a code block's language would end its
+  line and turn what follows into other blocks. `patch` refuses one in any of them (a `\r` in
+  text included), and the writer puts a line break in a table cell as a space, whatever sent it.
+  A cell's `|` is written `\|`; a backslash needs no escape of its own, since a cell is inline
+  Markdown, which writes a backslash as `\\`, and the reader keeps a backslash unless a `|`
+  follows it, so every cell, `\|` included, reads back exactly. U+2028 and U+2029 don't break a
+  line, as in CommonMark: the reader's patterns that end in `(.*)$` have the `s` flag, so a line
+  holding one is read as its block, in time in step with its length.
 - Inline formatting is `**bold**`, `_italic_`, `~~strike~~`, `==highlight==`, `` `code` `` and
   `[label](url)`. Italic is written with `_` so it can never merge with bold's `**` into an
   ambiguous `***`; `*italic*` is still read. The round trip is exact (randomized tests).
@@ -1766,6 +1776,15 @@ are remembered per notebook in local storage.
   `apps/cloud/test/library.test.ts` the people and the owner kept from the settings;
   `notebook-object.test.ts` a room answering only calls the Worker names a person for, as them, and
   `app.test.ts` the Worker setting the person itself over a header a browser forged.
+- Security fixes (0.8.1): `long-input.test.ts`, in `packages/core` and `packages/engine`, runs
+  each place that had a slow pattern (Co-authored-by lines and emails, spaces around formatted
+  words, a folder's name, a visit, a commit message, a section's line with U+2028) on 100,000
+  characters in under half a second, where the old patterns took four seconds or more. It checks
+  the rewritten ones against the patterns they replaced on thousands of random strings, and reads
+  lines with U+2028 or U+2029 back exactly. `setup.test.ts` has the organization's name cut at its
+  first slash; `markdown.test.ts` table cells with pipes, backslashes and line breaks;
+  `patch-ai.test.ts` the one-line refusals; `canvas.test.ts` an escaped palette; `sign-in.test.ts`
+  the consent page's title as text; `app.test.ts` a thrown value never sent back.
 - `apps/web/test/service-worker.test.ts` runs the service worker against a stand-in for its
   scope: which requests it takes (the app's pages as the router reads them, never a route in
   `wrangler.jsonc`'s `run_worker_first`), the page from the network, the preloaded one, the kept
@@ -1801,3 +1820,8 @@ are remembered per notebook in local storage.
   rename or split it; comments explain *why*, and anything surprising.
 - `core` stays pure: no file system, network, DOM or timers.
 - Every change to the file format or the diff and merge rules comes with tests.
+- Text from outside (an AI, an app, a request, a file) is read in time in step with its length.
+  A regular expression that repeats right before the end it needs (`/\/+$/`), or that can split
+  one run two ways (`/^(.+?)\s*</`), tries every place in a long run of one character, so its time
+  grows with the square of the length: walk the text instead, or use `trim` and `trimEnds`
+  (`core/text.ts`). GitHub's code scanning reports these as polynomial regular expressions.

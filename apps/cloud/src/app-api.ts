@@ -43,7 +43,7 @@ export async function appApi(request: Request, env: Served): Promise<Response> {
     response = await route(request, url, env, signedIn.session);
   } catch (error) {
     // Refusals from the library (a taken title, the daily limit) are the person's to fix.
-    response = json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    response = json({ error: errorText(error) }, 400);
   }
   // A session in use stays signed in: its cookie is renewed at most once a day. A live connection's answer can't carry it.
   if (signedIn.renew && response.status !== 101) {
@@ -262,6 +262,15 @@ async function body<T>(request: Request): Promise<T> {
   const value: unknown = await request.json().catch(() => undefined);
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Send a JSON object.');
   return value as T;
+}
+
+/**
+ * What the app is told when a call fails: an Error's message, which says what went wrong in words
+ * the app shows, and never the thrown value itself, whose text could hold a stack trace and the
+ * code's insides (since 0.8.1).
+ */
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : 'Quillipi couldn’t do that. Try again.';
 }
 
 function json(body: unknown, status = 200): Response {

@@ -60,4 +60,16 @@ describe('drawing a canvas', () => {
     expect(svg).toContain('data-el="k1&quot;&gt;&lt;img');
     expect(svg).toContain('data-handle="k1&quot;&gt;&lt;img');
   });
+
+  it("escapes the palette's colours too, and draws ordinary ones as they are (0.8.1)", () => {
+    const elements = canvasElements([BOX, DIAMOND, ARROW]);
+    const bad = { ink: `red${BREAKOUT}`, muted: BREAKOUT, line: `#000${BREAKOUT}`, fill: BREAKOUT, accent: BREAKOUT };
+    const svg = renderCanvasSvg(elements, { aspect: 1.6, palette: bad, selected: new Set(['k1']) });
+    const tags = new Set([...svg.matchAll(/<\/?([a-zA-Z]+)/g)].map((match) => match[1]));
+    expect([...tags].sort()).toEqual(['defs', 'g', 'line', 'marker', 'path', 'polygon', 'rect', 'svg', 'text']);
+    expect(svg).toContain('fill="red&quot;&gt;&lt;img src=x');
+    const screen = { ink: 'var(--ink)', muted: 'var(--muted)', line: 'var(--canvas-line)', fill: 'var(--paper)', accent: 'var(--accent)' };
+    const drawn = renderCanvasSvg(elements, { aspect: 1.6, palette: screen, selected: new Set(['k1']) });
+    for (const colour of Object.values(screen)) expect(drawn).toContain(`"${colour}"`);
+  });
 });

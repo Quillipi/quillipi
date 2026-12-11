@@ -33,7 +33,10 @@ export interface Section {
 const ID_CHARS = '[a-z0-9]{8}';
 const ID_AT_END = new RegExp(`(?:^|\\s)\\^(${ID_CHARS})\\s*$`);
 const ID_LINE = new RegExp(`^\\^(${ID_CHARS})\\s*$`);
-const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+// The patterns that end in (.*)$ have the s flag (since 0.8.1): a line is split at \n alone, so it
+// can hold U+2028 or U+2029, which . doesn't match without it. Such a line wasn't read as its
+// block, and a long run of spaces or backticks before one took time growing with its square.
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/s;
 const TABLE_SEPARATOR = /^\s*\|?(\s*:?-+:?\s*\|)+\s*(:?-+:?\s*)?$/;
 const FIGURE = new RegExp(`^!\\[((?:\\\\.|[^\\\\\\]])*)\\]\\(([^\\s)]+)(?:\\s+"([^"]*)")?\\)(?:\\s+\\^(${ID_CHARS}))?\\s*$`);
 const LIST_KIND: Partial<Record<BlockType, string>> = { li: 'bullet', task: 'bullet', ol: 'ordered' };
@@ -116,10 +119,24 @@ function unescapeLineStart(text: string): string {
 
 function serializeTable(rows: string[][]): string {
   const width = Math.max(1, ...rows.map((row) => row.length));
-  const line = (cells: readonly string[]) =>
-    `| ${Array.from({ length: width }, (_, i) => (cells[i] ?? '').replace(/\|/g, '\\|')).join(' | ')} |`;
+  const line = (cells: readonly string[]) => `| ${Array.from({ length: width }, (_, i) => tableCell(cells[i] ?? '')).join(' | ')} |`;
   const [header = [], ...body] = rows;
   return [line(header), `|${' --- |'.repeat(width)}`, ...body.map(line)].join('\n');
+}
+
+/** How a cell's pipes and line breaks are written: see tableCell. */
+const CELL_ESCAPES: Record<string, string> = { '|': '\\|', '\r\n': ' ', '\r': ' ', '\n': ' ' };
+
+/**
+ * A table cell as its row's line holds it. A pipe is written `\|`, which splitRow reads back as a
+ * pipe. A backslash needs no escape of its own: a cell is inline Markdown, which already writes a
+ * backslash as `\\`, and splitRow keeps a backslash as it is unless a pipe follows it, so even
+ * `\|` in a cell comes back exactly (test/markdown.test.ts). A line break would end the row and
+ * the table with it, turning the rest into other blocks, so it is written as a space (since
+ * 0.8.1); agents can't send one (patch.ts), and the editor makes none.
+ */
+function tableCell(text: string): string {
+  return text.replace(/\r\n|[|\r\n]/g, (found) => CELL_ESCAPES[found]!);
 }
 
 /** Figure placement goes in the image title, which keeps the line valid Markdown. */
@@ -262,7 +279,7 @@ function readQuote(lines: string[], start: number): Read | null {
   const body: string[] = [];
   let i = start;
   while (i < lines.length && /^\s*>/.test(lines[i])) body.push(lines[i++].replace(/^\s*> ?/, ''));
-  const alert = /^\[!(\w+)\]\s*(.*)$/.exec(body[0]);
+  const alert = /^\[!(\w+)\]\s*(.*)$/s.exec(body[0]);
   const parts = alert ? [alert[2], ...body.slice(1)].filter((part, index) => index > 0 || part) : body;
   const { text, id } = takeId(joinLines(parts));
   if (!alert) return { block: makeBlock(id, 'quote', text), next: i };
@@ -275,7 +292,7 @@ function readLineBlock(lines: string[], start: number): Read | null {
   const line = lines[start];
   let match: RegExpExecArray | null;
 
-  if ((match = /^ {0,3}(#{1,6})(?:\s+(.*))?$/.exec(line))) {
+  if ((match = /^ {0,3}(#{1,6})(?:\s+(.*))?$/s.exec(line))) {
     const level = Math.min(3, match[1].length);
     const { text, id } = takeId(match[2] ?? '');
     return { block: makeBlock(id, `h${level}` as BlockType, text), next: start + 1 };
@@ -284,11 +301,11 @@ function readLineBlock(lines: string[], start: number): Read | null {
     const id = ID_LINE.exec(lines[start + 1] ?? '')?.[1];
     return { block: makeBlock(id ?? '', 'hr', ''), next: id ? start + 2 : start + 1 };
   }
-  if ((match = /^\s*[-*+]\s+\[([ xX])\](?:\s+(.*))?$/.exec(line))) {
+  if ((match = /^\s*[-*+]\s+\[([ xX])\](?:\s+(.*))?$/s.exec(line))) {
     return readListItem(lines, start, 'task', match[2] ?? '', { done: match[1] !== ' ' });
   }
-  if ((match = /^\s*[-*+]\s+(.*)$/.exec(line))) return readListItem(lines, start, 'li', match[1]);
-  if ((match = /^\s*\d+[.)]\s+(.*)$/.exec(line))) return readListItem(lines, start, 'ol', match[1]);
+  if ((match = /^\s*[-*+]\s+(.*)$/s.exec(line))) return readListItem(lines, start, 'li', match[1]);
+  if ((match = /^\s*\d+[.)]\s+(.*)$/s.exec(line))) return readListItem(lines, start, 'ol', match[1]);
   if ((match = FIGURE.exec(line))) return { block: readFigure(match), next: start + 1 };
   if ((match = ID_LINE.exec(line))) return { block: makeBlock(match[1], 'p', ''), next: start + 1 };
   return null;
