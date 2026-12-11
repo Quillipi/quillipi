@@ -568,7 +568,8 @@ an AI's revert of another's change, twice in 10 min ── the block held for AI
   maker while it is uncommitted, else the commit. Others come first, in the order they appear, and
   the chat itself last, as "you"; the commit is named by number, a last visit's too.
 - **Undo one AI** (`Engine.undoAiPlan`, `undoAi`; the editor's `GET undo-ai?name=` and `POST
-  undo-ai {name}`). The AI is named as the app shows it, so every chat of its app goes together
+  undo-ai {name}`; since 0.8.0 `?person=` and `{person}` take one person's words out the same
+  way). The AI is named as the app shows it, so every chat of its app goes together
   (`keysNamed`). For each uncommitted change it made that isn't held for review: a block only it
   changed goes back as committed (`stagedBlocks` from the blocks now to the last commit's, as
   `rejectHeld` does): edited back, added gone, deleted back where it was, moved back. Where others
@@ -624,6 +625,80 @@ an AI's revert of another's change, twice in 10 min ── the block held for AI
 - No storage version changes (library 2, room 2): an older Quillipi keeps local state's new fields
   as they are, so going back is possible (checked under `wrangler dev`: 0.7.3 held a block, then
   0.7.2 opened the same state, wrote and committed, then 0.7.3 still had the hold).
+
+### People in the engine (since 0.8.0)
+
+Step T1 of Design: Teams (the InkLog notebook). Until 0.8.0 the engine knew "the person": one owner,
+whose changes were all `person`. Teams bring several people to one notebook, so every change, commit,
+kept version and undo now belongs to a person by their GitHub number, or to an AI working for one.
+With one person nothing looks or works differently. Like the order register again: every staff member
+now initials their own lines, and every salesperson's stamp also names the staff member they work for.
+
+```
+a person at work ── {kind: 'person', person: {id, login, name, email}} ── maker key person:<GitHub number>
+an AI at work ───── {kind: 'agent', agent, connection, visit, person} ─── maker key ai:<connection>#<visit>,
+                                                                           its person in aiPeople
+nobody named ────── the notebook's own person: a laptop's one person (plain `person`), or the cloud's owner
+```
+
+- **Who is who.** core's `Person` has `id` (the GitHub account's number) and `login` where they are
+  known. A `PersonActor` is `{kind: 'person', person?}`, the notebook's own person when it names
+  nobody; an `AgentActor` has `person`, whom it works for. `Engine.fromStore(store, name, {owner})`
+  takes the own person from the host: the cloud passes the Quillipi's owner with their number
+  (`ownerOf` in `notebook-object.ts`), and a laptop passes nothing, so the folder's Git settings name
+  them. A person's maker key is `person:<number>`; plain `person` stays for a laptop's one person.
+  Local state keeps each person's name, email and username (`people`) and the person each AI app
+  works for (`aiPeople`), for as long as anything still names them.
+- **Every person's act names them.** `save`, `typingIn`, `commit`, `setIncluded`, `approveHeld`,
+  `rejectHeld`, `undoCommit`, `undoAi`, `undoPerson`, `deleteSection`, `deleteFolder`,
+  `setInstructions`, `setDetails`, `personVisit` and `dismissConflict` take the person (`by`), the own
+  person when it is left out; `organize` and `createSection` take a `PersonActor`. EditorApi's
+  `call(call, by)` and `receive(text, from, by)` require it, so a host can't forget: the laptop passes
+  `engine.owner`, and a cloud room whoever the Worker says signed in.
+- **Commits per person** (TD10). `pending(viewer)` ticks, by default, the changes whose every maker
+  is the viewer or one of their AIs (`theirsAlone`), and not an AI's work of the last 2 minutes; a
+  change someone else made, alone or with them, starts unticked, and ticking it (`setIncluded`) takes
+  it in. What each person left out and ticked is kept per person (`leftOut`, `tickedBy`); someone
+  else's change to a change ends a tick on it, since the tick was for the version seen. A commit's
+  Git author is the person who committed, or for an AI's commit (and an AI's held commit once it is
+  approved) the person the AI works for (`Committer.author`). Every other person whose work it holds,
+  their own or their AIs', gets a `Co-authored-by: Name <email>` trailer after the InkLog ones
+  (`core/credit.ts`), which GitHub shows; `CommitSummary.coAuthors` names them, and the AIs' history
+  says `Karan with Priya (ChatGPT)`. The History panel shows the lines in the message, as for any
+  commit with them, until it shows a commit's people itself (Teams' screens). An AI still commits
+  only blocks no person also changed, and its reply names the people it left a change for.
+- **Kept versions per person.** When a save meets someone else's change to the same words, an AI's
+  version is kept for the person whose save it was, as since 0.7.1, and a person's for that person,
+  whose words the later save replaced (TD10; `ConflictRecord.for` and `savedBy`). Two windows of one
+  person are one person. `conflicts(viewer)`, `conflict(id, viewer)` and `dismissConflict(id, by)` see
+  only the viewer's own. An AI whose version was replaced is told who replaced it.
+- **Undo per person.** Every undo, rejection, approval and Undo this commit is the named person's
+  change, credited to them, and the AIs whose work it took out are told that person's name
+  (`Heard.by`). `undoPersonPlan(id)` and `undoPerson(id, by)` take one person's own words out, as
+  `undoAi` does an AI's (the editor's `GET undo-ai?person=` and `POST undo-ai {person}`).
+- **Typing and 'here now' per person.** The typing guard keeps who typed in each block, so an AI is
+  told `✗ ^p1: Priya is typing in it now`, and `here now` lists each person typing, the latest first.
+- **The AI instructions' makers** (`LocalState.instructions`) are kept as a block's are, so their
+  change goes with the person who made it, and credits them.
+- **Each person sees their own notebook.** `info(viewer)` has the viewer as `person`, their ticks in
+  `pending` and their kept versions in `conflicts`. `EditorApi.listen` gives each update as a function
+  of the viewer (`Update`), so a host sends every open editor its own person's info, worked out once
+  per person.
+- **In the cloud.** The library keeps the people (`people`: GitHub number, username, name, email,
+  when first kept), the owner first, from Quillipi's settings (`keepOwner`, at every open and when
+  the setup is done). The door's `access` gives an AI's actor its person. The app's notebook calls ask
+  the library who is signed in, in the call that checks the notebook exists (`personFor`), and the
+  Worker passes the person to the room in the header `quillipi-person`, which it sets itself whatever
+  the browser sent (`withPerson` in `editor-door.ts`); a room answers no call without it (403). Each
+  live connection keeps its person in its WebSocket attachment, which survives a nap, and is tagged
+  `person:<number>`, so one person's connections can be found; one without a person, which only a
+  release before 0.8.0 could have opened, is closed, and the editor opens another.
+- **The upgrade** (`upgradeState`; rooms are storage 3). When a notebook opens, what its one person
+  left out, ticked and last visited under 0.7.4's names (`excluded`, `ticked`, `visited`) becomes
+  theirs by maker key; and where the host knows the own person's number (the cloud), every plain
+  `person` becomes `person:<number>`, in local state (makers, the arrangement's and the instructions',
+  kept versions, moves, what chats are told) and in the change log (`ChangeLog.renameMaker`). It runs
+  at every open and changes nothing a second time. A laptop keeps plain `person`.
 
 ### The editor's addresses
 
@@ -740,10 +815,12 @@ Only one engine runs per folder. The first `quillipi serve` or `quillipi mcp` pr
 
 History is real Git through isomorphic-git, so people don't need Git installed.
 
-- A commit is repo-wide. Its author is the person; when an agent made the change, a trailer
-  says so: `InkLog-Agent: Claude via Claude Code`. Since 0.6.2 one `InkLog-Co-Agent: <name>` follows
-  for each other AI whose changes the commit holds, and a person's commit that holds AIs' changes
-  has only those lines (`core/credit.ts`; credit, below).
+- A commit is repo-wide. Its Git author is the person who made it, or for an AI's commit the person
+  the AI works for (since 0.8.0; before, the one owner); when an agent made the change, a trailer says
+  so: `InkLog-Agent: Claude via Claude Code`. Since 0.6.2 one `InkLog-Co-Agent: <name>` follows for
+  each other AI whose changes the commit holds, and a person's commit that holds AIs' changes has only
+  those lines; since 0.8.0 one `Co-authored-by: Name <email>` follows for each other person whose work
+  it holds (`core/credit.ts`; credit, below, and People in the engine).
 - **Partial commits:** people can leave out single changes. The engine builds the staged
   version of each file block by block (`core/partial.ts`) and writes the commit's tree
   directly, so the working files keep everything. Git's index is then reset to the new commit,
@@ -753,8 +830,9 @@ History is real Git through isomorphic-git, so people don't need Git installed.
   is held until the person approves it; undoing a held change puts those blocks back as they were
   at the last commit.
 - **Makers** (since 0.6.0, step M1 of Design: many AIs and people at once). Every uncommitted
-  block keeps who changed it since the last commit, the last at the end: `person`, or an AI by its
-  connection, `ai:<connection>` (in `.inklog/state.json`, with the name each AI last worked under).
+  block keeps who changed it since the last commit, the last at the end: a person (`person:<GitHub
+  number>` since 0.8.0, plain `person` on a laptop), or an AI by its connection, `ai:<connection>` (in
+  `.inklog/state.json`, with the name each AI last worked under).
   An AI is an `AgentActor`: the name its work is credited by and the connection it works through
   (core's `protocol.ts`). So an AI's commit takes only blocks whose last maker is its own
   connection: a block another AI changed after it is left for that AI, which commits it, and the
@@ -827,11 +905,12 @@ History is real Git through isomorphic-git, so people don't need Git installed.
   that made it, then one `InkLog-Co-Agent` per other AI with a change in what it took, the first
   to change first. Two chats of one app are one name; an AI from before 0.6.0 isn't named.
   `readCredit` reads a last paragraph made wholly of trailer lines, as Git does, so the same words
-  inside a message credit nobody; other trailers there, such as Co-authored-by, stay in the
-  message, and commits from before 0.6.2 read as before. `CommitSummary.coAgents` carries the
-  names, `history` says `Karan (ChatGPT, with Claude via claude.ai)`, and each AI chat whose
-  changes a commit by someone else took is told once, in its next reply from any tool: `your
-  changes went in #158 by ChatGPT (plan ^p1), crediting you` (`VisitRecord.went`, at most 10).
+  inside a message credit nobody; other trailers there, such as Co-authored-by (also read as
+  co-authors since 0.8.0), stay in the message, and commits from before 0.6.2 read as before.
+  `CommitSummary.coAgents` carries the names, `history` says `Karan (ChatGPT, with Claude via
+  claude.ai)`, and each AI chat whose changes a commit by someone else took is told once, in its
+  next reply from any tool: `your changes went in #158 by ChatGPT (plan ^p1), crediting you`
+  (`VisitRecord.went`, at most 10).
 - **What an AI commits, and what it is told.** `commit` takes `sections` (section IDs, or paths as
   IDs were before folders): only their changes go in, and the arrangement only without it; the
   reply names unknown sections and the AI's changes left outside. The same commit asked for again
@@ -917,7 +996,8 @@ and each tool's description are the agent's manual (`packages/engine/src/agent.t
   follow them. Those for every notebook come first, passed in by the host (`ToolContext`; the
   cloud's library, from step 3.3). No tool can change them, so an AI can't rewrite its own rules;
   the person changes them in the editor or by editing `AGENTS.md` (the laptop's watcher sees it),
-  as an uncommitted change (`INSTRUCTIONS_CHANGE`) that only the person's commit includes.
+  as an uncommitted change (`INSTRUCTIONS_CHANGE`) that only a person's commit includes (since
+  0.8.0 credited to the person who changed them).
 
 ## Remote access
 
@@ -1411,8 +1491,12 @@ The library and every room record the shape of storage that wrote them: `LIBRARY
 (`library.ts`, under `storage` in its `settings` table) and `ROOM_STORAGE` (`durable-store.ts`,
 under `storage` in the room's `meta` table). A database without one is version 1, the shape kept
 before versions were recorded. Since 0.6.0 both are 2: the library has the table of connections,
-and a room's engine keeps makers in its local state (`makers`, which was `touches`). A change an
-older release would simply not read doesn't raise them: 0.6.3 added the access keys' two columns
+and a room's engine keeps makers in its local state (`makers`, which was `touches`). Since 0.8.0
+rooms are 3: a person is a maker by their GitHub number, which 0.7.4 would take for an AI's key (and
+could then commit a person's words as an AI), and what each person left out, ticked and last visited
+is kept per person; the engine renames the owner's plain `person` when it opens a room (People in the
+engine). The library stays 2: its new table of people is one 0.7.4 never reads. A change an older
+release would simply not read doesn't raise them: 0.6.3 added the access keys' two columns
 to `connections` (`addColumns`, on every open, as new tables are made), which 0.6.2 never reads,
 so 0.6.2 still opens a library 0.6.3 saved, where keys don't work. 0.7.4 added two more columns
 (`notebooks`, `out`) and two tables (`rights`, `kv`) the same way, so 0.7.3 still opens its
@@ -1448,13 +1532,15 @@ more AIs, is where it is going. What is in place for that, and what comes next:
 - **In place since 0.7.1**: a person and an AI on one block (M5): the typing signal, saves merged
   word by word, and versions kept for the person where both changed the same words, the person's
   two windows included.
-- **Next**, in Design: many AIs and people at once (the InkLog notebook): modes and limits per
-  connection, 'here now', `who` on read and undo by AI (M6). Then members with roles (owner, editor, viewer)
-  per notebook; a key per person in makers, where today `person` is the one owner and commits are
-  made as `OWNER_NAME`; sign-in that lets in members, not one account; and Yjs on the save path for
-  two people typing in one block (Decisions). Workers KV's free plan allows 1,000 writes a day,
-  which a team's sign-ins would reach, so sign-in records move to the library's SQLite before
-  teams.
+- **In place since 0.7.3 and 0.7.4**: 'here now', `who` on read, undo by AI, the edit-war guard and
+  limits per app (M6a); modes and notebooks per connection (M6b).
+- **In place since 0.8.0**: people in the engine (T1 of Design: Teams): makers, commits, ticks, kept
+  versions, undo, typing and live connections per person, by GitHub number; Co-authored-by for other
+  people; the library's people; rooms at storage 3.
+- **Next**, in Design: Teams (the InkLog notebook): organizations, members, invites and sign-in for
+  invited people (T2); who may do what in each notebook (T3); AIs in teams (T4); live editing like
+  Word (T5); review and the Inbox (T6); then ready for teams (T7). Workers KV's free plan allows 1,000
+  writes a day, which a team's sign-ins would reach (Risks there).
 
 ## Editor
 
@@ -1668,6 +1754,18 @@ are remembered per notebook in local storage.
   the API's checks, and Home's bell. `packages/engine/test/modes.test.ts` has the `you:` line and
   Commits wait for you (held with its reason, risky reasons after it, the folders and order held,
   undone and approved); `apps/web/test/rights.test.ts` the words, the KV warning and the bell.
+- People in the engine (0.8.0): `packages/engine/test/people.test.ts` has makers by GitHub number,
+  each person's notebook (their ticks and kept versions), each person's own and their AIs' changes
+  ticked by default and others' only when ticked, an AI's commit made as its person, Co-authored-by
+  for every other person, ticks ended by another's change, left out and visits per person, the AI
+  instructions, a rename and a deleted section credited, two people's same words kept for the
+  earlier writer, an AI's kept for the saver and told their name, typing and 'here now' per person,
+  every undo told by name, an approved commit made as the AI's person, undoing one person, and the
+  upgrade from 0.7.4's local state (a cloud room renamed to its owner's number, run twice; a laptop
+  kept as plain `person`). `core/test/credit.test.ts` reads and writes Co-authored-by;
+  `apps/cloud/test/library.test.ts` the people and the owner kept from the settings;
+  `notebook-object.test.ts` a room answering only calls the Worker names a person for, as them, and
+  `app.test.ts` the Worker setting the person itself over a header a browser forged.
 - `apps/web/test/service-worker.test.ts` runs the service worker against a stand-in for its
   scope: which requests it takes (the app's pages as the router reads them, never a route in
   `wrangler.jsonc`'s `run_worker_first`), the page from the network, the preloaded one, the kept

@@ -67,7 +67,7 @@ async function notebook() {
     save(section: string, base: string, blocks: Block[], from: Block[] = []) {
       if (!live.online) return Promise.reject(new Error('Not connected to Quillipi.'));
       saves++;
-      const reply = api.receive(JSON.stringify({ type: 'save', request: saves, section, base, blocks, ...(from.length ? { from } : {}) }), live) as ServerMessage;
+      const reply = api.receive(JSON.stringify({ type: 'save', request: saves, section, base, blocks, ...(from.length ? { from } : {}) }), live, engine.owner) as ServerMessage;
       if (!live.holding) return Promise.resolve(reply);
       return new Promise((resolve, reject) => live.held.push({ reply, resolve, reject }));
     },
@@ -99,7 +99,8 @@ async function notebook() {
     const sync = new SectionSync('plan', editor as never, initial, live as never, () => {}, { draft, pins });
     drafts.forget(found.map((kept) => kept.key).filter((key) => key !== draft.key));
     const news: { version: string; blocks: Block[] }[] = [];
-    const stop = api.listen((message, except) => {
+    const stop = api.listen((update, except) => {
+      const message = update(engine.owner);
       if (live.online && except !== live && message.type === 'section') news.push({ version: message.version, blocks: message.blocks });
     });
     return {

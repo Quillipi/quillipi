@@ -3,9 +3,9 @@
  * each on its own SQLite database, reaching each other the way the Worker's namespaces do. With a
  * FakeGitHub, every room has its GitHub mirror, and `runAlarms` plays the rooms' alarms.
  */
-import { type AgentActor, type AgentRef, type NotebookSummary, type ServerMessage, agentActor } from '@inklog/core';
+import { type AgentActor, type AgentRef, type NotebookSummary, type Person, type ServerMessage, agentActor } from '@inklog/core';
 import { DurableStore } from '../src/durable-store.js';
-import { answerEditor } from '../src/editor-door.js';
+import { answerEditor, personFrom } from '../src/editor-door.js';
 import { GitHubApp } from '../src/github.js';
 import { Library } from '../src/library.js';
 import { Mirror } from '../src/mirror.js';
@@ -20,7 +20,7 @@ interface Room {
   host: NotebookHost;
   /** Times the room asked its alarm for, not yet run. */
   alarms: number[];
-  /** What the room told its open editors, and which editor each message skipped. */
+  /** What the room told its open editors, as the owner's editor hears it, and which editor each message skipped. */
   broadcasts: { message: ServerMessage; except?: unknown }[];
 }
 
@@ -82,22 +82,29 @@ export class FakeCloud {
     };
   }
 
+  /** The rooms' own person, as the room's Durable Object makes it from the settings: the owner, with their GitHub number when set (notebook-object.ts). */
+  get owner(): Person {
+    const { GITHUB_USER_ID: id, GITHUB_USER_LOGIN: login } = this.options.worker ?? {};
+    return { ...OWNER, ...(id ? { id } : {}), ...(login ? { login } : {}) };
+  }
+
   /** A room, made on first use as Cloudflare makes a Durable Object. */
   room(id: string): Room {
     let room = this.rooms.get(id);
     if (!room) {
+      const owner = this.owner;
       const store = new DurableStore(nodeSql(), OWNER);
       const alarms: number[] = [];
       const broadcasts: Room['broadcasts'] = [];
       const schedule = async (time: number) => void alarms.push(time);
       const mirror = this.app && new Mirror({ app: this.app, store, notebook: id, schedule, now: this.now, description: async () => 'A test notebook' });
-      const host = new NotebookHost(store, id, OWNER, mirror, {
+      const host = new NotebookHost(store, id, owner, mirror, {
         report: async (summary) => {
           this.reports.push({ id, summary });
           this.library.update(id, summary);
         },
         schedule,
-        broadcast: (message, except) => void broadcasts.push({ message, except }),
+        broadcast: (update, except) => void broadcasts.push({ message: update(owner), except }),
         now: this.now,
       });
       room = { host, alarms, broadcasts };
@@ -136,8 +143,12 @@ export class FakeCloud {
       status: (notebook: string) => this.room(notebook).host.status(),
       retryMirror: async (notebook: string) => this.room(notebook).host.mirror?.retry() ?? 'No mirror.',
       ping: async () => 'ok',
-      /** The editor's calls, as the room's Durable Object answers them (editor-door.ts). */
-      fetch: (request: Request) => answerEditor(this.room(id).host, request, async () => this.library.instructions()),
+      /** The editor's calls, as the room's Durable Object answers them (editor-door.ts), as the person the Worker names. */
+      fetch: async (request: Request) => {
+        const person = personFrom(request);
+        if (!person) return Response.json({ error: 'Quillipi didn’t say who this is. Sign in again.' }, { status: 403 });
+        return answerEditor(this.room(id).host, request, person, async () => this.library.instructions());
+      },
     };
   }
 }
@@ -167,6 +178,7 @@ function libraryStub(library: Library) {
     add: (details: Parameters<Library['add']>[0]) => library.add(details),
     cards: async () => library.cards(),
     card: async (id: string) => library.card(id),
+    personFor: async (notebook: string, person: string) => library.personFor(notebook, person),
     visit: async (person: string) => library.visit(person),
     archive: async (id: string, archived: boolean) => library.archive(id, archived),
     setDefault: async (id: string) => library.setDefault(id),

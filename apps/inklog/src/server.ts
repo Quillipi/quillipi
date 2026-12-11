@@ -7,6 +7,10 @@
  * the laptop's own: sign-in, the address checks, the built editor's files, remote access, and the
  * calls other Quillipi processes make through owner.ts.
  *
+ * A laptop's Quillipi is one person's (since 0.8.0 the engine knows people, and the cloud tells it
+ * who each editor is): every call and live connection here is that person's, the engine's own person
+ * from the folder's Git settings.
+ *
  * It listens on 127.0.0.1 only and every API call needs the session token, which the browser
  * gets as a cookie by opening the login link `quillipi serve` prints. The Host and Origin
  * checks stop other websites from reaching it through DNS rebinding.
@@ -15,9 +19,8 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import type { ServerMessage } from '@inklog/core';
 import { type WebSocket, WebSocketServer } from 'ws';
-import { EditorApi, type EditorReply, MAX_JSON_BYTES, runTool } from '@inklog/engine';
+import { EditorApi, type EditorReply, MAX_JSON_BYTES, type Update, runTool } from '@inklog/engine';
 import { type Engine, UserError } from '@inklog/engine';
 import type { RemoteAccess } from './remote.js';
 
@@ -104,13 +107,16 @@ export async function startServer(engine: Engine, options: ServerOptions): Promi
   async function notebookCall(request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<void> {
     const [id, ...rest] = url.pathname.slice('/api/n/'.length).split('/');
     if (id !== options.notebook) return send(response, 404, { error: `No notebook "${id}" here. This Quillipi serves "${options.notebook}".` });
-    const reply = await editor.call({
-      method: request.method ?? 'GET',
-      path: rest.join('/'),
-      query: url.searchParams,
-      contentType: request.headers['content-type'],
-      body: (limit) => readBody(request, limit),
-    });
+    const reply = await editor.call(
+      {
+        method: request.method ?? 'GET',
+        path: rest.join('/'),
+        query: url.searchParams,
+        contentType: request.headers['content-type'],
+        body: (limit) => readBody(request, limit),
+      },
+      engine.owner,
+    );
     sendReply(response, reply);
   }
 
@@ -159,8 +165,8 @@ export async function startServer(engine: Engine, options: ServerOptions): Promi
   // ---------------------------------------------------------------------------
   // Live updates
 
-  const broadcast = (message: ServerMessage, except?: WebSocket) => {
-    const text = JSON.stringify(message);
+  const broadcast = (update: Update, except?: WebSocket) => {
+    const text = JSON.stringify(update(engine.owner));
     for (const socket of sockets) if (socket !== except && socket.readyState === socket.OPEN) socket.send(text);
   };
   const stopListening = editor.listen(broadcast);
@@ -181,7 +187,7 @@ export async function startServer(engine: Engine, options: ServerOptions): Promi
       sockets.add(ws);
       ws.on('close', () => sockets.delete(ws));
       ws.on('message', (data) => {
-        const reply = editor.receive(String(data), ws);
+        const reply = editor.receive(String(data), ws, engine.owner);
         if (reply) ws.send(JSON.stringify(reply));
       });
     });
@@ -204,7 +210,7 @@ export async function startServer(engine: Engine, options: ServerOptions): Promi
     attachRemote(attached) {
       remote = attached;
     },
-    broadcastRepo: () => broadcast({ type: 'repo', info: editor.info() }),
+    broadcastRepo: () => broadcast((viewer) => ({ type: 'repo', info: editor.info(viewer) })),
     async close() {
       stopListening();
       for (const socket of sockets) socket.terminate();

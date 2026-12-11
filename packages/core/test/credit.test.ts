@@ -33,9 +33,41 @@ describe('credit in a commit message', () => {
     expect(readCredit('Notes\n\nInkLog-Agent: Claude\nand more words')).toEqual({ message: 'Notes\n\nInkLog-Agent: Claude\nand more words', coAgents: [] });
   });
 
-  it('keeps other trailers, such as GitHub’s Co-authored-by, in the message', () => {
-    const text = 'Plan the launch\n\nCo-authored-by: Riya <riya@example.com>\nInkLog-Agent: ChatGPT\nInkLog-Co-Agent: Codex';
-    expect(readCredit(text)).toEqual({ message: 'Plan the launch\n\nCo-authored-by: Riya <riya@example.com>', agent: 'ChatGPT', coAgents: ['Codex'] });
+  it('keeps other trailers, such as Signed-off-by, in the message', () => {
+    const text = 'Plan the launch\n\nSigned-off-by: Riya <riya@example.com>\nInkLog-Agent: ChatGPT\nInkLog-Co-Agent: Codex';
+    expect(readCredit(text)).toEqual({ message: 'Plan the launch\n\nSigned-off-by: Riya <riya@example.com>', agent: 'ChatGPT', coAgents: ['Codex'] });
+  });
+
+  it('writes the other people whose work a commit holds as Co-authored-by lines, which GitHub shows, and reads them back (0.8.0)', () => {
+    const priya = { name: 'Priya Shah', email: '1234+priya@users.noreply.github.com', id: '1234', login: 'priya' };
+    const text = withCredit('Tighten the plan', { agent: 'Claude via claude.ai', coAgents: ['ChatGPT'], coAuthors: [priya, { name: 'Ravi', email: 'ravi@example.com' }] });
+    expect(text).toBe(
+      'Tighten the plan\n\nInkLog-Agent: Claude via claude.ai\nInkLog-Co-Agent: ChatGPT\nCo-authored-by: Priya Shah <1234+priya@users.noreply.github.com>\nCo-authored-by: Ravi <ravi@example.com>',
+    );
+    // Co-authors are read, and their lines stay in the message, which History shows as it always has.
+    expect(readCredit(text)).toEqual({
+      message: 'Tighten the plan\n\nCo-authored-by: Priya Shah <1234+priya@users.noreply.github.com>\nCo-authored-by: Ravi <ravi@example.com>',
+      agent: 'Claude via claude.ai',
+      coAgents: ['ChatGPT'],
+      coAuthors: [
+        { name: 'Priya Shah', email: '1234+priya@users.noreply.github.com' },
+        { name: 'Ravi', email: 'ravi@example.com' },
+      ],
+    });
+    // A person's commit with only co-authors, and one made elsewhere with Git's key in another case: the message as it was.
+    expect(readCredit(withCredit('Update pricing', { coAgents: [], coAuthors: [priya] }))).toEqual({
+      message: 'Update pricing\n\nCo-authored-by: Priya Shah <1234+priya@users.noreply.github.com>',
+      coAgents: [],
+      coAuthors: [{ name: 'Priya Shah', email: priya.email }],
+    });
+    expect(readCredit('Fix\r\n\r\nco-authored-by: Sam Lee <sam@example.com>')).toEqual({ message: 'Fix\r\n\r\nco-authored-by: Sam Lee <sam@example.com>', coAgents: [], coAuthors: [{ name: 'Sam Lee', email: 'sam@example.com' }] });
+  });
+
+  it('leaves out a co-author whose name or email can’t go on one trailer line, and reads only well-formed ones', () => {
+    expect(withCredit('Fix', { coAgents: [], coAuthors: [{ name: 'No email', email: '' }, { name: ' ', email: 'blank@example.com' }, { name: 'A <b>', email: 'a@example.com' }] })).toBe(
+      'Fix\n\nCo-authored-by: A b <a@example.com>',
+    );
+    expect(readCredit('Fix\n\nCo-authored-by: just a name')).toEqual({ message: 'Fix\n\nCo-authored-by: just a name', coAgents: [] });
   });
 
   it('puts each name on one line, and reads lines ended the Windows way', () => {

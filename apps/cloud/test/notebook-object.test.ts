@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { DurableStore } from '../src/durable-store.js';
+import { withPerson } from '../src/editor-door.js';
 import type { Env } from '../src/env.js';
 import { NotebookObject } from '../src/notebook-object.js';
 import type { Settings } from '../src/settings.js';
@@ -13,8 +14,11 @@ import { nodeSql } from './node-sql.js';
 const OWNER = { OWNER_NAME: 'The Octocat', OWNER_EMAIL: '583231+OctoCat@users.noreply.github.com' };
 const AGENT = 'Claude via claude.ai';
 
-/** A room whose Worker holds `worker` and whose library keeps `stored`, which a test may change. */
-function room(worker: Settings, stored: Settings = {}) {
+/**
+ * A room whose Worker holds `worker` and whose library keeps `stored`, which a test may change, with
+ * the live connections in `sockets` open.
+ */
+function room(worker: Settings, stored: Settings = {}, sockets: LiveConnection[] = []) {
   const sql = nodeSql();
   let alarm: number | null = null;
   const ctx = {
@@ -25,8 +29,8 @@ function room(worker: Settings, stored: Settings = {}) {
       setAlarm: async (time: number) => void (alarm = time),
     },
     acceptWebSocket: () => {},
-    getWebSockets: () => [],
-    getTags: () => [],
+    getWebSockets: () => sockets,
+    getTags: (socket: LiveConnection) => socket.tags,
   };
   const asked = { count: 0 };
   const library = {
@@ -38,6 +42,25 @@ function room(worker: Settings, stored: Settings = {}) {
   };
   const env = { COMMIT: 'abc1234', ...worker, LIBRARY: { idFromName: (name: string) => name, get: () => library } } as unknown as Env;
   return { object: new NotebookObject(ctx as never, env), sql, asked };
+}
+
+/** A hibernating WebSocket as a room sees it: its tags, what it keeps through a nap, and what it was sent. */
+class LiveConnection {
+  sent: Record<string, unknown>[] = [];
+  closed?: { code: number; reason: string };
+  constructor(
+    readonly tags: string[],
+    private attachment: unknown,
+  ) {}
+  deserializeAttachment(): unknown {
+    return this.attachment;
+  }
+  send(text: string): void {
+    this.sent.push(JSON.parse(text));
+  }
+  close(code: number, reason: string): void {
+    this.closed = { code, reason };
+  }
 }
 
 /** Who made each commit in a room's database, newest first. */
@@ -97,9 +120,12 @@ describe("a notebook's room", () => {
   it('keeps one engine while awake, so an open editor’s versions stay good from call to call', async () => {
     const { object } = room({}, OWNER);
     await object.runTool('gym', AGENT, 'map', {});
-    const version = async () => ((await (await object.fetch(new Request('https://quillipi.example.workers.dev/api/n/gym/section?id=overview'))).json()) as { version: string }).version;
+    // As the Worker passes the call on, saying whose it is (since 0.8.0).
+    const owner = { name: OWNER.OWNER_NAME, email: OWNER.OWNER_EMAIL };
+    const version = async () => ((await (await object.fetch(withPerson(new Request('https://quillipi.example.workers.dev/api/n/gym/section?id=overview'), owner))).json()) as { version: string }).version;
     const [first, second] = [await version(), await version()];
     // A version is <run>.<n>, with a new run each time an engine opens (engine.ts).
+    expect(first).toMatch(/\./);
     expect(second).toBe(first);
   });
 
@@ -110,5 +136,65 @@ describe("a notebook's room", () => {
     expect(await authors(sql)).toEqual(['The Octocat']);
     expect(asked.count).toBe(1);
     await expect(object.status('kimet')).rejects.toThrow('This object holds "gym", not "kimet".');
+  });
+});
+
+describe("a notebook's room and its people (0.8.0)", () => {
+  const SET_UP: Settings = { ...OWNER, GITHUB_USER_ID: '583231', GITHUB_USER_LOGIN: 'OctoCat' };
+  const KARAN = { id: '583231', login: 'OctoCat', name: 'The Octocat', email: OWNER.OWNER_EMAIL };
+  const call = (path: string, init: RequestInit = {}) => new Request(`https://quillipi.example.workers.dev/api/n/gym/${path}`, init);
+
+  it('answers only calls the Worker says are a person’s, and acts as them', async () => {
+    const { object, sql } = room(SET_UP);
+    expect(await object.runTool('gym', AGENT, 'map', {})).toContain('gym · 1 sections');
+    const nobody = await object.fetch(call('repo'));
+    expect(nobody.status).toBe(403);
+    expect(await nobody.json()).toEqual({ error: 'Quillipi didn’t say who this is. Sign in again.' });
+
+    const made = await object.fetch(withPerson(call('sections', { method: 'POST', body: JSON.stringify({ title: 'Plan' }), headers: { 'content-type': 'application/json' } }), KARAN));
+    expect(await made.json()).toEqual({ id: 'plan' });
+    const repo = (await (await object.fetch(withPerson(call('repo'), KARAN))).json()) as { person: unknown };
+    expect(repo.person).toEqual(KARAN);
+    // Its engine knows the owner by their GitHub number, which the room's settings give.
+    const state = JSON.parse((await new DurableStore(sql, { name: 'nobody', email: 'nobody@example.com' }).read('.inklog/state.json'))!);
+    expect(Object.values(state.makers.plan)).toEqual([['person:583231']]);
+    expect(state.people['person:583231']).toEqual(KARAN);
+  });
+
+  it('keeps each live connection’s person, tells each their own notebook, and closes one from before 0.8.0', async () => {
+    const PRIYA = { id: '9001', login: 'priya', name: 'Priya', email: 'priya@example.com' };
+    const karan = new LiveConnection(['gym', 'person:583231'], { person: KARAN });
+    const priya = new LiveConnection(['gym', 'person:9001'], { person: PRIYA });
+    const before = new LiveConnection(['gym'], null);
+    const { object } = room(SET_UP, {}, [karan, priya, before]);
+    type Section = { version: string; blocks: { id: string; type: string; text: string }[] };
+    const overview = async () => (await (await object.fetch(withPerson(call('section?id=overview'), KARAN))).json()) as Section;
+    await object.runTool('gym', AGENT, 'patch', { path: 'overview', ops: [{ op: 'insert', after: (await overview()).blocks[0]!.id, text: 'From the AI.' }] });
+    // Each editor hears of the change, and gets the notebook as its own person sees it.
+    for (const [socket, person] of [[karan, KARAN], [priya, PRIYA]] as const) {
+      expect(socket.sent.some((message) => message.type === 'section')).toBe(true);
+      const infos = socket.sent.filter((message) => message.type === 'repo').map((message) => (message.info as { person: unknown }).person);
+      expect(infos.length).toBeGreaterThan(0);
+      for (const seen of infos) expect(seen).toEqual(person);
+    }
+    expect(before.sent).toEqual([]);
+
+    // A save on a connection is that connection's person's.
+    const section = await overview();
+    const blocks = section.blocks.map((block) => (block.text === 'From the AI.' ? { ...block, text: 'From the AI, and Priya.' } : block));
+    await object.webSocketMessage(priya as never, JSON.stringify({ type: 'save', request: 1, section: 'overview', base: section.version, blocks }));
+    expect(priya.sent.find((message) => message.type === 'saved')).toMatchObject({ request: 1, section: 'overview' });
+    const repo = (await (await object.fetch(withPerson(call('repo'), KARAN))).json()) as { pending: { section: string; makers: unknown[]; included: boolean }[] };
+    const edited = repo.pending.find((change) => change.section === 'overview' && change.makers.length === 2)!;
+    expect(edited.makers).toEqual([
+      { kind: 'agent', name: AGENT },
+      { kind: 'person', name: 'Priya', id: '9001' },
+    ]);
+    // Priya's words aren't Karan's to commit unless he ticks them.
+    expect(edited.included).toBe(false);
+
+    // A connection opened by a release before 0.8.0 has no person: it is closed, and the editor opens another.
+    await object.webSocketMessage(before as never, JSON.stringify({ type: 'typing', section: 'overview', blocks: [] }));
+    expect(before.closed).toEqual({ code: 1008, reason: 'Open the notebook again.' });
   });
 });

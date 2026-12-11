@@ -22,6 +22,10 @@
  *   or Read only, and the notebooks it may use, with a log of every change to them, which only
  *   people make; and how many Workers KV operations Quillipi made each day, for the free plan's
  *   daily limits.
+ * - And the people (since 0.8.0): each by their GitHub account's number, with their username and
+ *   the name and email their commits carry. The owner is the first, kept from Quillipi's settings;
+ *   an AI's actor carries the person it works for, and the app's calls to a room the person signed
+ *   in, so every room knows whose each change is. Teams (T2) adds the people invited.
  */
 import {
   type AccessKey,
@@ -38,6 +42,7 @@ import {
   type LibraryMessage,
   type NotebookCard,
   type NotebookSummary,
+  type Person,
   aboutLine,
   colourFor,
   isNotebookColour,
@@ -88,6 +93,8 @@ const FIRST_AI_KEY = 'first_ai';
  * keys of 0.6.3 only add columns that 0.6.2 never reads, so it stays 2: 0.6.2 still opens the
  * library, where keys simply don't work. The modes and notebooks of 0.7.4 only add columns and
  * tables too: 0.7.3 still opens the library, and there every AI may read and write everything.
+ * The people of 0.8.0 are a new table that 0.7.4 never reads, and nothing it reads changes, so 0.7.4
+ * still opens the library (its rooms are storage 3, which it refuses).
  */
 export const LIBRARY_STORAGE = 2;
 
@@ -218,6 +225,8 @@ export interface LibraryOptions {
 export class Library {
   private readonly now: () => number;
   private readonly signIns: SignInLimits;
+  /** The Worker's own settings, as keepSettings got them, which win over those kept here (settings.ts). */
+  private worker: Settings = {};
 
   constructor(
     private readonly sql: SqlDatabase,
@@ -255,6 +264,8 @@ export class Library {
     // Every change to what an AI may do (0.7.4), and Workers KV's operations by day (0.7.4).
     sql.exec('CREATE TABLE IF NOT EXISTS rights (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, entry TEXT NOT NULL)');
     sql.exec('CREATE TABLE IF NOT EXISTS kv (day TEXT PRIMARY KEY, reads INTEGER NOT NULL, writes INTEGER NOT NULL, deletes INTEGER NOT NULL, lists INTEGER NOT NULL)');
+    // The people (0.8.0): each by their GitHub account's number, with what their commits carry.
+    sql.exec('CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, login TEXT, name TEXT NOT NULL, email TEXT NOT NULL, made INTEGER NOT NULL)');
     this.signIns = new SignInLimits(sql, this.now);
   }
 
@@ -472,12 +483,14 @@ export class Library {
    * cookie, it makes one, so a new Quillipi never needs one made by hand.
    */
   keepSettings(worker: Settings): void {
+    this.worker = { ...worker };
     const kept = this.settings();
     for (const name of SETTINGS) {
       const value = own(worker, name);
       if (value !== undefined && !SECRETS.has(name) && kept[name] !== value) this.putSetting(name, value);
     }
     if (!own(worker, 'SESSION_SECRET') && !kept.SESSION_SECRET) this.putSetting('SESSION_SECRET', newSecret());
+    this.keepOwner();
   }
 
   /** Each setting as the owner may see it: where its value comes from, whether it is kept here, and no secret's value. */
@@ -567,8 +580,48 @@ export class Library {
         if (value !== undefined) this.putSetting(name, value);
       }
       this.endSetup(id);
+      this.keepOwner();
       return true;
     });
+  }
+
+  // People (since 0.8.0) ---------------------------------------------------------------------
+
+  /** A person, by their GitHub account's number, as commits name them; undefined for someone not here. */
+  person(id: string): Person | undefined {
+    const row = this.sql.exec('SELECT id, login, name, email FROM people WHERE id = ?', id).toArray()[0];
+    if (!row) return undefined;
+    return { id: String(row.id), name: String(row.name), email: String(row.email), ...(row.login ? { login: String(row.login) } : {}) };
+  }
+
+  /**
+   * Who is calling a notebook's room from the app, `person` being the GitHub number the browser's
+   * session holds: that person, as commits name them, when the notebook is here and they are; else
+   * undefined, so an unknown name reaches no room. T3 adds what they may do there.
+   */
+  personFor(notebook: string, person: string): Person | undefined {
+    return this.card(notebook) ? this.person(person) : undefined;
+  }
+
+  /**
+   * Keeps the owner as a person, from Quillipi's settings, the Worker's winning (settings.ts): the
+   * one GitHub account let in, its username, and the name and email its commits carry. Run when the
+   * library opens and when the setup is done; until then the owner isn't known.
+   */
+  private keepOwner(): void {
+    const kept = this.settings();
+    const value = (name: SettingName) => own(this.worker, name) ?? own(kept, name);
+    const [id, name, email, login] = [value('GITHUB_USER_ID'), value('OWNER_NAME'), value('OWNER_EMAIL'), value('GITHUB_USER_LOGIN')];
+    if (!id || !name || !email) return;
+    this.sql.exec(
+      `INSERT INTO people (id, login, name, email, made) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET login = excluded.login, name = excluded.name, email = excluded.email`,
+      id,
+      login ?? null,
+      name,
+      email,
+      this.now(),
+    );
   }
 
   // Connections -----------------------------------------------------------------------------
@@ -589,8 +642,10 @@ export class Library {
   access(caller: Caller): Access {
     const connection = caller.client.startsWith(KEY_CLIENT) ? this.liveKey(caller) : this.connect(caller);
     this.markUsed(connection);
+    // The person it works for (since 0.8.0), as commits name them, so the room knows whose its work is.
+    const person = this.person(connection.person);
     return {
-      actor: { kind: 'agent', agent: connection.label, connection: connection.id },
+      actor: { kind: 'agent', agent: connection.label, connection: connection.id, ...(person ? { person } : {}) },
       mode: connection.mode,
       ...(connection.notebooks ? { notebooks: connection.notebooks } : {}),
     };

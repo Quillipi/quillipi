@@ -6,7 +6,7 @@
  * can't drift apart. Each home keeps only what is its own: sign-in, address checks, the built
  * editor's files and its sockets.
  */
-import { type Block, type NotebookOverview, type PendingChange, type RepoInfo, type ServerMessage, estimateTokens, renderRead } from '@inklog/core';
+import { type Block, type NotebookOverview, type PendingChange, type Person, type PersonActor, type RepoInfo, type ServerMessage, estimateTokens, renderRead } from '@inklog/core';
 import { ORGANIZE_OPS, mapText, organizeOps, toolList } from './agent.js';
 import { type Engine, type SectionEvent, UserError } from './engine.js';
 import { LAYOUT, checkPath } from './store.js';
@@ -44,6 +44,12 @@ export interface EditorCall {
 
 export type EditorReply = { status: number; json: unknown } | { status: number; bytes: Uint8Array; headers: Record<string, string> };
 
+/**
+ * What open editors hear, as a function of whose editor it is (since 0.8.0): a section changed
+ * elsewhere is the same for everyone, and the notebook's info is each person's own view of it.
+ */
+export type Update = (viewer: Person) => ServerMessage;
+
 export interface EditorApiOptions {
   /** Adds what only this home knows to the notebook's info, such as the laptop's remote access. */
   info?: (info: RepoInfo) => RepoInfo;
@@ -51,7 +57,11 @@ export interface EditorApiOptions {
   sharedInstructions?: () => string | undefined;
 }
 
-/** `Connection` is how the host names one open editor, such as its WebSocket. */
+/**
+ * `Connection` is how the host names one open editor, such as its WebSocket. Every call and every
+ * message from an editor comes with the person whose editor it is (since 0.8.0): on a laptop its
+ * one person, and in the cloud whoever signed in, as the Worker tells the room.
+ */
 export class EditorApi<Connection = unknown> {
   /** The editor whose save is being applied. It gets the result as its reply, not as an update. */
   private saving?: Connection;
@@ -61,16 +71,17 @@ export class EditorApi<Connection = unknown> {
     private readonly options: EditorApiOptions = {},
   ) {}
 
-  info(): RepoInfo {
-    const info = this.engine.info();
+  /** The notebook's info as `viewer` sees it. */
+  info(viewer: Person): RepoInfo {
+    const info = this.engine.info(viewer);
     return this.options.info ? this.options.info(info) : info;
   }
 
-  /** Answers one call. Mistakes the person can fix come back as 400 and unknown calls as 404; anything else is thrown for the host to log. */
-  async call(call: EditorCall): Promise<EditorReply> {
+  /** Answers one call by `by`. Mistakes the person can fix come back as 400 and unknown calls as 404; anything else is thrown for the host to log. */
+  async call(call: EditorCall, by: Person): Promise<EditorReply> {
     try {
       if (call.method === 'GET' && call.path.startsWith('files/')) return await this.file(call.path.slice('files/'.length));
-      return { status: 200, json: await this.answer(call) };
+      return { status: 200, json: await this.answer(call, by) };
     } catch (error) {
       if (error instanceof NotFound) return { status: 404, json: { error: 'Not found.' } };
       if (error instanceof UserError || error instanceof SyntaxError || (error instanceof Error && error.name === 'ZodError')) {
@@ -80,23 +91,24 @@ export class EditorApi<Connection = unknown> {
     }
   }
 
-  private async answer(call: EditorCall): Promise<unknown> {
+  private async answer(call: EditorCall, by: Person): Promise<unknown> {
     const query = (name: string) => call.query.get(name) ?? '';
     const engine = this.engine;
+    const actor: PersonActor = { kind: 'person', person: by };
     switch (`${call.method} ${call.path}`) {
       case 'GET repo':
-        return this.info();
+        return this.info(by);
       case 'GET overview': {
         const last = await engine.lastCommits();
         return { last: Object.fromEntries(last) } satisfies NotebookOverview;
       }
       case 'POST visit':
-        // The bell's "since your last visit": when the person opened the notebook before.
-        return { before: engine.personVisit() ?? null };
+        // The bell's "since your last visit": when this person opened the notebook before.
+        return { before: engine.personVisit(by) ?? null };
       case 'POST details': {
         const { name, about, colour } = await readJson<{ name?: unknown; about?: unknown; colour?: unknown }>(call);
         const text = (value: unknown) => (value === undefined ? undefined : String(value));
-        return { commit: (await engine.setDetails({ name: text(name), about: text(about), colour: text(colour) })) ?? null };
+        return { commit: (await engine.setDetails({ name: text(name), about: text(about), colour: text(colour) }, by)) ?? null };
       }
       case 'GET section': {
         const section = engine.section(query('id'));
@@ -118,7 +130,7 @@ export class EditorApi<Connection = unknown> {
       case 'POST instructions': {
         const { text } = await readJson<{ text?: unknown }>(call);
         if (typeof text !== 'string') throw new UserError('Send the instructions as text.');
-        await engine.setInstructions(text);
+        await engine.setInstructions(text, by);
         return { ok: true };
       }
       case 'GET history':
@@ -129,20 +141,20 @@ export class EditorApi<Connection = unknown> {
         return await engine.commitDetails(query('commit'));
       case 'POST undo': {
         const { commit } = await readJson<{ commit?: unknown }>(call);
-        return { lines: await engine.undoCommit(String(commit ?? '')) };
+        return { lines: await engine.undoCommit(String(commit ?? ''), by) };
       }
       case 'POST sections': {
         const { title, folder } = await readJson<{ title?: unknown; folder?: unknown }>(call);
-        return { id: await engine.createSection(String(title ?? ''), folder === undefined ? '' : String(folder)) };
+        return { id: await engine.createSection(String(title ?? ''), folder === undefined ? '' : String(folder), actor) };
       }
       case 'POST organize': {
         const { ops } = await readJson<{ ops?: unknown }>(call);
-        return await engine.organize(organizeOps(ORGANIZE_OPS.parse(ops)), PERSON);
+        return await engine.organize(organizeOps(ORGANIZE_OPS.parse(ops)), actor);
       }
       case 'POST delete': {
         const { section, folder } = await readJson<{ section?: unknown; folder?: unknown }>(call);
-        if (typeof section === 'string') await engine.deleteSection(section);
-        else if (typeof folder === 'string') return { sections: await engine.deleteFolder(folder) };
+        if (typeof section === 'string') await engine.deleteSection(section, by);
+        else if (typeof folder === 'string') return { sections: await engine.deleteFolder(folder, by) };
         else throw new UserError('Say which section or folder to delete.');
         return { ok: true };
       }
@@ -150,38 +162,40 @@ export class EditorApi<Connection = unknown> {
         // `keys`: the changes the app showed ticked (since 0.6.2), so nothing it showed unticked goes in.
         const { message, keys } = await readJson<{ message?: unknown; keys?: unknown }>(call);
         if (keys !== undefined && !(Array.isArray(keys) && keys.every((key) => typeof key === 'string'))) throw new UserError('Send the ticked changes as a list.');
-        const late = keys ? lateChanges(engine.pending(), keys) : '';
-        return { commit: (await engine.commit(String(message ?? ''), keys)) ?? null, ...(late ? { note: late } : {}) };
+        const late = keys ? lateChanges(engine.pending(by), keys) : '';
+        return { commit: (await engine.commit(String(message ?? ''), keys, by)) ?? null, ...(late ? { note: late } : {}) };
       }
       case 'POST include': {
         const { section, key, included } = await readJson<{ section?: unknown; key?: unknown; included?: unknown }>(call);
-        engine.setIncluded(String(section), String(key), Boolean(included));
+        engine.setIncluded(String(section), String(key), Boolean(included), by);
         return { ok: true };
       }
       case 'POST held': {
         const { index, approve } = await readJson<{ index?: unknown; approve?: unknown }>(call);
-        if (approve) return { commit: (await engine.approveHeld(Number(index))) ?? null };
-        await engine.rejectHeld(Number(index));
+        if (approve) return { commit: (await engine.approveHeld(Number(index), by)) ?? null };
+        await engine.rejectHeld(Number(index), by);
         return { ok: true };
       }
       case 'GET undo-ai':
-        // What undoing one AI's uncommitted changes would do, for the History panel's card (since 0.7.3).
-        return engine.undoAiPlan(query('name'));
+        // What undoing one AI's uncommitted changes would do, for the History panel's card (since
+        // 0.7.3); or one person's, by their GitHub number (since 0.8.0).
+        return call.query.has('person') ? engine.undoPersonPlan(query('person')) : engine.undoAiPlan(query('name'));
       case 'POST undo-ai': {
-        const { name } = await readJson<{ name?: unknown }>(call);
+        const { name, person } = await readJson<{ name?: unknown; person?: unknown }>(call);
+        if (typeof person === 'string' && person) return await engine.undoPerson(person, by);
         if (typeof name !== 'string' || !name) throw new UserError('Say which AI’s changes to undo.');
-        return await engine.undoAi(name);
+        return await engine.undoAi(name, by);
       }
       case 'GET conflict': {
-        // A version kept for the person, in full, for its card (since 0.7.1).
-        const conflict = engine.conflict(query('id'));
+        // A version kept for this person, in full, for its card (since 0.7.1).
+        const conflict = engine.conflict(query('id'), by);
         if (!conflict) throw new UserError('That version is no longer kept.');
         return conflict;
       }
       case 'POST conflict': {
         // The person used it, merged it or dismissed it: it is no longer kept.
         const { id } = await readJson<{ id?: unknown }>(call);
-        engine.dismissConflict(String(id ?? ''));
+        engine.dismissConflict(String(id ?? ''), by);
         return { ok: true };
       }
       case 'POST assets': {
@@ -212,10 +226,11 @@ export class EditorApi<Connection = unknown> {
   }
 
   /**
-   * Answers a message from an editor's live connection, `from`. Returns the reply for that editor,
-   * or nothing for a message that isn't a save, such as the typing signal (since 0.7.1).
+   * Answers a message from an editor's live connection, `from`, whose person is `by`. Returns the
+   * reply for that editor, or nothing for a message that isn't a save, such as the typing signal
+   * (since 0.7.1).
    */
-  receive(text: string, from: Connection): ServerMessage | undefined {
+  receive(text: string, from: Connection, by: Person): ServerMessage | undefined {
     let message: { type?: unknown; request?: unknown; section?: unknown; base?: unknown; blocks?: unknown; from?: unknown } | null;
     try {
       message = JSON.parse(text);
@@ -223,7 +238,7 @@ export class EditorApi<Connection = unknown> {
       return undefined;
     }
     if (message?.type === 'typing') {
-      if (Array.isArray(message.blocks)) this.engine.typingIn(String(message.section), message.blocks.filter((block): block is string => typeof block === 'string'));
+      if (Array.isArray(message.blocks)) this.engine.typingIn(String(message.section), message.blocks.filter((block): block is string => typeof block === 'string'), by);
       return undefined;
     }
     if (message?.type !== 'save') return undefined;
@@ -234,7 +249,7 @@ export class EditorApi<Connection = unknown> {
       const section = String(message.section);
       this.saving = from;
       // A base that isn't a version string can't be placed; the engine answers it as stale.
-      const reply = this.engine.save(section, typeof message.base === 'string' ? message.base : '', message.blocks, message.from ?? []);
+      const reply = this.engine.save(section, typeof message.base === 'string' ? message.base : '', message.blocks, message.from ?? [], by);
       return { type: 'saved', request, section, ...reply };
     } catch (error) {
       return { type: 'error', request, error: errorMessage(error) };
@@ -245,19 +260,20 @@ export class EditorApi<Connection = unknown> {
 
   /**
    * Calls `send` with every update open editors should get: a section changed elsewhere, or the
-   * notebook's info. `except` is the editor whose save caused the update; it already has the
-   * result as its reply. Returns a function that stops the updates.
+   * notebook's info, each as a function of whose editor it is (Update). `except` is the editor whose
+   * save caused the update; it already has the result as its reply. Returns a function that stops
+   * the updates.
    */
-  listen(send: (message: ServerMessage, except?: Connection) => void): () => void {
-    const onSection = (event: SectionEvent) => send({ type: 'section', section: event.id, version: event.version, blocks: event.blocks, actor: event.actor }, this.saving);
-    const onRepo = () => send({ type: 'repo', info: this.info() });
+  listen(send: (update: Update, except?: Connection) => void): () => void {
+    const onSection = (event: SectionEvent) => {
+      const message: ServerMessage = { type: 'section', section: event.id, version: event.version, blocks: event.blocks, actor: event.actor };
+      send(() => message, this.saving);
+    };
+    const onRepo = () => send((viewer) => ({ type: 'repo', info: this.info(viewer) }));
     this.engine.on('section', onSection).on('repo', onRepo);
     return () => void this.engine.off('section', onSection).off('repo', onRepo);
   }
 }
-
-/** The editor acts for the person. */
-const PERSON = { kind: 'person' } as const;
 
 /**
  * Ticked changes that an AI changed again after the app showed them, which a commit leaves out:

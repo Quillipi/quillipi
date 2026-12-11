@@ -101,20 +101,21 @@ async function opened() {
   const live = {
     holding: false,
     save(section: string, base: string, blocks: Block[], from: Block[] = []) {
-      const reply = api.receive(JSON.stringify({ type: 'save', request: 1, section, base, blocks, ...(from.length ? { from } : {}) }), live) as Extract<ServerMessage, { type: 'saved' }>;
+      const reply = api.receive(JSON.stringify({ type: 'save', request: 1, section, base, blocks, ...(from.length ? { from } : {}) }), live, engine.owner) as Extract<ServerMessage, { type: 'saved' }>;
       if (!live.holding) return Promise.resolve(reply);
       return new Promise((resolve) => held.push(() => resolve(reply)));
     },
     typing(_section: string, blocks: string[]) {
       typing.push(blocks);
-      api.receive(JSON.stringify({ type: 'typing', section: 'plan', blocks }), live);
+      api.receive(JSON.stringify({ type: 'typing', section: 'plan', blocks }), live, engine.owner);
     },
   };
   const data = engine.section('plan')! as SectionData;
   const editor = standIn(data.blocks);
   const sync = new SectionSync('plan', editor as never, data, live as never, () => {});
   const news: { version: string; blocks: Block[] }[] = [];
-  api.listen((message, except) => {
+  api.listen((update, except) => {
+    const message = update(engine.owner);
     if (except !== live && message.type === 'section') news.push({ version: message.version, blocks: message.blocks });
   });
   /** The person types: the editor's change, then what SectionView does with it. */

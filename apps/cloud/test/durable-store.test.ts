@@ -110,12 +110,13 @@ describe("a room's storage version", () => {
   const tables = (sql: ReturnType<typeof nodeSql>) => sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").toArray().map((row) => row.name);
 
   it('is recorded in a new room, and moves a room from an older Quillipi forward, keeping what it holds', async () => {
-    expect(ROOM_STORAGE).toBe(2);
+    expect(ROOM_STORAGE).toBe(3);
     const fresh = nodeSql();
     new DurableStore(fresh, KARAN);
     expect(version(fresh)).toBe(String(ROOM_STORAGE));
-    // A room as step 2.4 to S2 left it, with no version, which is version 1; and one 0.3.0 to 0.5.0 left as version 1.
-    for (const recorded of [undefined, '1']) {
+    // A room as step 2.4 to S2 left it, with no version, which is version 1; one 0.3.0 to 0.5.0 left
+    // as version 1; and one 0.6.0 to 0.7.4 left as version 2.
+    for (const recorded of [undefined, '1', '2']) {
       const older = nodeSql();
       const store = new DurableStore(older, KARAN);
       const oid = await store.commit(new Map([['sections/a.md', 'text']]), 'First', KARAN);
@@ -123,18 +124,18 @@ describe("a room's storage version", () => {
       else older.exec("DELETE FROM meta WHERE key = 'storage'");
       const reopened = new DurableStore(older, KARAN);
       expect(await reopened.head()).toBe(oid);
-      expect(version(older)).toBe('2');
+      expect(version(older)).toBe('3');
     }
   });
 
   it('is refused when a newer Quillipi wrote the room, which is left exactly as it was', () => {
     const sql = nodeSql();
     new DurableStore(sql, KARAN);
-    sql.exec("UPDATE meta SET value = '3' WHERE key = 'storage'");
+    sql.exec("UPDATE meta SET value = '4' WHERE key = 'storage'");
     sql.exec('DROP TABLE import_queue'); // as a newer shape might have
     expect(() => new DurableStore(sql, KARAN)).toThrow(StorageTooNew);
-    expect(() => new DurableStore(sql, KARAN)).toThrow('This notebook was saved by a newer Quillipi (storage version 3; this one reads up to 2). Update this Quillipi to its newest release; nothing was changed.');
-    expect(version(sql)).toBe('3');
+    expect(() => new DurableStore(sql, KARAN)).toThrow('This notebook was saved by a newer Quillipi (storage version 4; this one reads up to 3). Update this Quillipi to its newest release; nothing was changed.');
+    expect(version(sql)).toBe('4');
     expect(tables(sql)).not.toContain('import_queue');
     sql.exec("UPDATE meta SET value = 'two' WHERE key = 'storage'");
     expect(() => new DurableStore(sql, KARAN)).toThrow('This notebook has a storage version Quillipi can\'t read ("two"). Nothing was changed.');

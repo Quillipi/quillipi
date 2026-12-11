@@ -9,6 +9,29 @@ import type { TreeItem } from './layout.js';
 export type Author = 'person' | 'agent';
 
 /**
+ * A person, as commits name them: a Git author's name and email. Where Quillipi knows people by their
+ * GitHub account (the cloud, since 0.8.0), also that account's number, which stays the same when the
+ * account is renamed, and its username. A laptop's one person is known only by the folder's Git
+ * settings, so there is no number.
+ */
+export interface Person {
+  name: string;
+  email: string;
+  id?: string;
+  login?: string;
+}
+
+/**
+ * A person at work (since 0.8.0, before which there was only "the person"): who, as the host knows
+ * them. With nobody named it is the notebook's own person: on a laptop its one person, and in the
+ * cloud the Quillipi's owner.
+ */
+export interface PersonActor {
+  kind: 'person';
+  person?: Person;
+}
+
+/**
  * An AI app at work: the name its work is credited by, and the connection it works through. In the
  * cloud a connection is one app's sign-in, kept in the library (apps/cloud/src/library.ts); on the
  * laptop an app is known by the name it gives, so there its connection is that name.
@@ -16,15 +39,19 @@ export type Author = 'person' | 'agent';
  * A visit is one chat of that app (since 0.6.1): a short ID such as `v7k2`, which map hands out and
  * the AI passes back with every call, so two chats of one app are told apart. Without one, the call
  * is the connection's shared visit, `v0`, as every call was before.
+ *
+ * An AI works for a person (since 0.8.0): `person`, the one whose sign-in or access key it is. Without
+ * one, as on the laptop, it works for the notebook's own person.
  */
 export interface AgentActor {
   kind: 'agent';
   agent: string;
   connection: string;
   visit?: string;
+  person?: Person;
 }
 
-export type Actor = { kind: 'person' } | AgentActor;
+export type Actor = PersonActor | AgentActor;
 
 /** An AI by its actor, or by its name alone: an app whose name is its connection, as on the laptop. */
 export type AgentRef = string | AgentActor;
@@ -33,21 +60,21 @@ export function agentActor(agent: AgentRef): AgentActor {
   return typeof agent === 'string' ? { kind: 'agent', agent, connection: agent } : agent;
 }
 
-/** Someone who changed a block since the last commit: the person, or an AI by the name its work is credited by. */
+/**
+ * Someone who changed a block since the last commit: a person, or an AI by the name its work is
+ * credited by. A person known by their GitHub account has its number as `id` (since 0.8.0), so two
+ * people with one name are still two.
+ */
 export interface Maker {
   kind: Author;
   name: string;
-}
-
-export interface Person {
-  name: string;
-  email: string;
+  id?: string;
 }
 
 /** The pending change that stands for the notebook's arrangement: its folders, their names, and the order. */
 export const LAYOUT_CHANGE = { section: '', key: 'layout' } as const;
 
-/** The pending change that stands for the notebook's AI instructions, its AGENTS.md. Only the person makes it. */
+/** The pending change that stands for the notebook's AI instructions, its AGENTS.md. Only people make it, never an AI. */
 export const INSTRUCTIONS_CHANGE = { section: '', key: 'instructions' } as const;
 
 /**
@@ -144,6 +171,8 @@ export interface CommitSummary {
   agent?: string;
   /** Other AIs whose changes the commit holds, credited by name, the first to change first (since 0.6.2). */
   coAgents?: string[];
+  /** Other people whose work the commit holds, their own or their AIs', by name, from its Co-authored-by lines (since 0.8.0). */
+  coAuthors?: string[];
   at: number;
 }
 
@@ -179,6 +208,10 @@ export interface RepoInfo {
   /** The notebook's line about what it is for, and its colour, from inklog.json. */
   about?: string;
   colour?: string;
+  /**
+   * Who this info is for (since 0.8.0; before, the person commits were made as): each person gets the
+   * notebook as they see it, their own ticks in `pending` and their own kept versions in `conflicts`.
+   */
   person: Person;
   /** Every section in tree order, with the folder it is in ("" for the top) and how deep that is. */
   sections: { id: string; title: string; folder: string; depth: number }[];
@@ -269,9 +302,11 @@ export interface TypingMessage {
 export const TYPING_SIGNAL_MS = 2000;
 
 /**
- * A version kept for the person (since 0.7.1). When their edit and someone else's met in one block
- * and couldn't both stay, the person's words stay in the page, since they are looking at them, and
- * the other version is kept here until they use it, merge it or dismiss it, or for 30 days.
+ * A version kept for a person (since 0.7.1). When their edit and someone else's met in one block
+ * and couldn't both stay, the saving person's words stay in the page, since they are looking at them,
+ * and the other version is kept until it is used, merged or dismissed, or for 30 days. An AI's
+ * version is kept for the person whose save replaced it; a person's, for that person (since 0.8.0:
+ * another person's later save replaced their words, so they choose what to do with them).
  */
 export interface Conflict {
   id: string;
@@ -286,8 +321,13 @@ export interface Conflict {
    * deleted a block the other had changed.
    */
   how: 'replaced' | 'kept' | 'deleted';
-  /** Whose version is kept: an AI by name, or the person, from another window. */
+  /**
+   * Whose version is kept: an AI by name, or a person, from another window of theirs or (since 0.8.0)
+   * the person whose words another person's later save replaced, for whom it is then kept.
+   */
   by: Maker;
+  /** Whose save stayed (since 0.8.0): the person whose save met this version; missing in versions kept before. */
+  savedBy?: Maker;
   at: number;
 }
 

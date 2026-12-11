@@ -31,6 +31,8 @@ import {
   type PatchOp,
   type PatchPast,
   type PendingChange,
+  type Person,
+  type PersonActor,
   type RepoInfo,
   type SaveReply,
   type Section,
@@ -188,10 +190,13 @@ const MAX_BLAME_COMMITS = 500;
 const MAX_CHANGES_COMMITS = 50;
 
 /**
- * Who made a change, as local state keeps it (a maker key): the person, or an AI by its connection,
- * `ai:<connection>`. Teams will add a person's ID after `person`.
+ * Who made a change, as local state keeps it (a maker key): a person, or an AI by its connection,
+ * `ai:<connection>`. A person known by their GitHub account is `person:<its number>` (since 0.8.0);
+ * plain `person` is a laptop's one person, known only by the folder's Git settings, and was every
+ * person's key before 0.8.0, which a cloud room renames to its owner's when it opens (upgradeState).
  */
 const PERSON_KEY = 'person';
+const PERSON_PREFIX = 'person:';
 /** Why an AI's change is held when its commits wait for the person (since 0.7.4), as the History panel says it: "It is set to …". */
 const REVIEW_REASON = 'is set to Commits wait for you';
 /**
@@ -227,21 +232,34 @@ interface LocalState {
   makers: Record<string, Record<string, string[]>>;
   /** Who changed the arrangement (folders, their names, the order) since the last commit, the last at the end. */
   layout?: string[];
+  /** Who changed the AI instructions since the last commit, the last at the end: always people (since 0.8.0). */
+  instructions?: string[];
   /** The name each AI maker last worked under, by its key, so its changes are named in the app. */
   names?: Record<string, string>;
-  /** Changes the person left out of their next commit, as `section key`. */
-  excluded: string[];
-  /** Changes the person ticked for their next commit while an AI was still at work on them, as `section key` (since 0.6.2). */
+  /** Each person's name, email and GitHub username as last seen, by their maker key, so commits and replies name them (since 0.8.0). */
+  people?: Record<string, Person>;
+  /** The person each AI app works for, by the app's maker key (its connection's), as that person's maker key (since 0.8.0). */
+  aiPeople?: Record<string, string>;
+  /** Changes each person left out of their next commit, by their maker key, as `section key` (since 0.8.0). */
+  leftOut?: Record<string, string[]>;
+  /**
+   * Changes each person ticked for their next commit that weren't theirs to take by default: someone
+   * else's, or an AI's still at work (since 0.6.2), by their maker key, as `section key` (since 0.8.0).
+   */
+  tickedBy?: Record<string, string[]>;
+  /** Before 0.8.0, the one person's `leftOut`, `tickedBy` and `visitedBy`; moved there when the notebook opens. */
+  excluded?: string[];
   ticked?: string[];
-  held: HeldChange[];
+  visited?: number;
+  held: HeldRecord[];
   /** The commit each agent saw on its last visit, by its maker key (by its name before 0.6.0). */
   seen: Record<string, string>;
   /** When each agent last got the owner's instructions, and which version of them, by its maker key (by its name before 0.6.0). */
   instructed?: Record<string, { at: number; version: string }>;
   /** Images in assets/ that no section uses and no commit holds, with when that was first seen. */
   unusedAssets?: Record<string, number>;
-  /** When the person last opened the notebook, for the bell's "since your last visit". */
-  visited?: number;
+  /** When each person last opened the notebook, by their maker key, for the bell's "since your last visit" (since 0.8.0). */
+  visitedBy?: Record<string, number>;
   /** The agent that used the tools last, and when, for Home's status card. */
   lastAgent?: { agent: string; at: number };
   /** Each AI chat at work here, by its maker key: its visit, or its connection's shared visit v0 (since 0.6.1). */
@@ -314,6 +332,13 @@ interface ConflictRecord {
   how: Conflict['how'];
   /** Whose version is kept, by maker key. */
   by: string;
+  /**
+   * For whom, by a person's maker key (since 0.8.0): an AI's version is kept for the person whose save
+   * replaced it, and a person's for that person. Missing in versions kept before: the own person's.
+   */
+  for?: string;
+  /** Whose save met it, by a person's maker key (since 0.8.0). */
+  savedBy?: string;
   at: number;
   theirs?: Omit<Block, 'id'>;
   base: Omit<Block, 'id'>;
@@ -330,7 +355,10 @@ interface Heard {
   blocks?: string[];
   /** For `reverted`: the commit the person is undoing. */
   commit?: string;
-  /** For `held`: the other AI, and for `moved`, who moved the section, by maker key. */
+  /**
+   * Who, by maker key: for `held` the other AI, for `moved` who moved the section, and for the rest the
+   * person who did it (since 0.8.0; missing in notes from before: the own person).
+   */
   by?: string;
   /** For `held`: until when AIs can't change the block. */
   until?: number;
@@ -407,10 +435,19 @@ interface Staged {
   n: number;
 }
 
-/** Who makes a commit: by maker key, and the AI it is credited to when an AI made it. */
+/**
+ * Who makes a commit: by maker key, the AI it is credited to when an AI made it, and, by a person's
+ * maker key, its Git author (since 0.8.0): the person who committed, or the one an AI works for.
+ */
 interface Committer {
   key: string;
   agent?: string;
+  author: string;
+}
+
+/** A change held for the person's review, with the maker key of the AI whose commit it was (since 0.8.0), whose person the commit is made as. */
+interface HeldRecord extends HeldChange {
+  by?: string;
 }
 
 /** Every section of one commit: their blocks and their files, by section ID. */
@@ -471,21 +508,33 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   private snapshots = new Map<string, Snapshot>();
   /** What each commit changed, once it has been asked for (commitDetails). */
   private commitDetailsKept = new Map<string, CommitDetails>();
-  private state: LocalState = { makers: {}, excluded: [], held: [], seen: {} };
-  private person = { name: 'You', email: 'you@localhost' };
+  private state: LocalState = { makers: {}, held: [], seen: {} };
+  /**
+   * The notebook's own person: on a laptop its one person, from the folder's Git settings, and in the
+   * cloud the Quillipi's owner, whom the host names. A change nobody is recorded for, such as an edit
+   * another program made to the files, is theirs, and so is a person's act that names nobody.
+   */
+  private own: Person = { name: 'You', email: 'you@localhost' };
+  /** Their maker key: `person:<number>` where the host knows their GitHub number, else plain `person`. */
+  private ownKey = PERSON_KEY;
 
-  /** The person's name, as replies to AIs give it. */
+  /** The notebook's own person, as hosts pass them for the editor's calls on a laptop. */
+  get owner(): Person {
+    return { ...this.own };
+  }
+
+  /** The own person's name, as replies to AIs give it for what only they do until Teams (T3): reviews. */
   get personName(): string {
-    return this.person.name;
+    return this.own.name;
   }
   /** Every block ID in use, now or at HEAD, so new IDs never collide. */
   private taken = new Set<string>();
   /** Content Quillipi last wrote to each file, to tell its own writes from outside edits. */
   private written = new Map<string, string>();
-  /** When the person last typed in each block, or saved it, by block ID: AIs leave it alone for a while after. */
-  private typing = new Map<string, number>();
-  /** The section the person last typed in or saved, and when, for 'here now' (since 0.7.3). */
-  private personHere?: { section: string; at: number };
+  /** When someone last typed in each block, or saved it, and who, by block ID: AIs leave it alone for a while after. */
+  private typing = new Map<string, { at: number; by: string }>();
+  /** The section each person last typed in or saved, and when, by their maker key, for 'here now' (since 0.7.3; per person since 0.8.0). */
+  private peopleHere = new Map<string, { section: string; at: number }>();
   /** Edit wars that held a block since the engine started: the call log counts them per call (since 0.7.3). */
   private freezes = 0;
   /** Each section's blocks with the commit that last changed them, while the last commit is the same (since 0.7.3). */
@@ -527,18 +576,23 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     return { ...this.notebook };
   }
 
-  /** Opens the notebook in a store. On a laptop, openFolder (setup.ts) does this for a folder. */
-  static async fromStore(store: NotebookStore, fallbackName = 'notebook'): Promise<Engine> {
+  /**
+   * Opens the notebook in a store. On a laptop, openFolder (setup.ts) does this for a folder. `owner`
+   * is the notebook's own person, as the cloud names them (with their GitHub number); without one,
+   * the store's person, as a laptop's Git settings give them.
+   */
+  static async fromStore(store: NotebookStore, fallbackName = 'notebook', { owner }: { owner?: Person } = {}): Promise<Engine> {
     const metaText = await store.read(LAYOUT.meta);
     if (metaText === undefined) throw new Error('This is not a Quillipi notebook: it has no inklog.json.');
     const meta = parseMeta(metaText);
     const engine = new Engine(store, detailsOf(meta, fallbackName));
-    await engine.load(meta);
+    await engine.load(meta, owner);
     return engine;
   }
 
-  private async load(meta: NotebookMeta): Promise<void> {
-    this.person = await this.repo.person();
+  private async load(meta: NotebookMeta, owner?: Person): Promise<void> {
+    this.own = { ...(owner ?? (await this.repo.person())) };
+    this.ownKey = this.own.id ? `${PERSON_PREFIX}${this.own.id}` : PERSON_KEY;
     this.state = { ...this.state, ...readState(await this.repo.read(STATE_FILE)) };
     await this.loadHead();
     if (meta.tree === undefined || (this.head && parseMeta(this.headMeta).tree === undefined)) await this.upgrade(meta);
@@ -550,6 +604,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     this.agents = await this.repo.read(LAYOUT.agents);
     if (this.agents !== undefined) this.written.set(LAYOUT.agents, this.agents);
     await this.loadChangeLog();
+    this.upgradeState();
     await this.tidyAssets();
     if (this.state.conflicts && this.keptNow().length < this.state.conflicts.length) this.keepConflicts(this.keptNow());
     // A notebook from before 0.7.3 doesn't know when its last commit was asked for: counting from
@@ -566,6 +621,35 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       this.repoChanged();
     }
     this.changeLog.tidy(Date.now(), (section, block) => this.committedVersion(section, block), true);
+  }
+
+  /**
+   * Moves local state from before 0.8.0 forward as the notebook opens, and keeps the own person's
+   * name and email as the host gives them now. What the one person left out, ticked and last visited
+   * becomes theirs by their maker key. Where the host knows their GitHub number (the cloud, whose
+   * rooms are storage 3 from then on), every plain `person` key, which stood for them, becomes
+   * `person:<number>`, in local state and in the change log. Running it again changes nothing.
+   */
+  private upgradeState(): void {
+    const state = this.state;
+    const own = this.ownKey;
+    const before = JSON.stringify(state);
+    if (state.excluded) {
+      if (state.excluded.length) state.leftOut = { ...state.leftOut, [own]: [...new Set([...(state.leftOut?.[own] ?? []), ...state.excluded])] };
+      delete state.excluded;
+    }
+    if (state.ticked) {
+      if (state.ticked.length) state.tickedBy = { ...state.tickedBy, [own]: [...new Set([...(state.tickedBy?.[own] ?? []), ...state.ticked])] };
+      delete state.ticked;
+    }
+    if (state.visited !== undefined) {
+      state.visitedBy = { ...state.visitedBy, [own]: Math.max(state.visited, state.visitedBy?.[own] ?? 0) };
+      delete state.visited;
+    }
+    const logged = own !== PERSON_KEY && this.changeLog.renameMaker(PERSON_KEY, own);
+    if (own !== PERSON_KEY) renameMaker(state, PERSON_KEY, own);
+    state.people = { ...state.people, [own]: { ...this.own } };
+    if (logged || JSON.stringify(state) !== before) this.repoChanged();
   }
 
   /**
@@ -609,7 +693,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const records = await this.repo.log();
     this.parents = new Map(records.map((record) => [record.oid, record.parent]));
     this.commits = records.map((record, index) => {
-      const { message, agent, coAgents } = readCredit(record.message);
+      const { message, agent, coAgents, coAuthors } = readCredit(record.message);
       return {
         oid: record.oid,
         number: records.length - index,
@@ -618,6 +702,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
         at: record.at,
         ...(agent ? { agent } : {}),
         ...(coAgents.length ? { coAgents } : {}),
+        ...(coAuthors?.length ? { coAuthors: coAuthors.map((person) => person.name) } : {}),
       };
     });
   }
@@ -671,7 +756,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       const changes: FileChanges = new Map(writes);
       for (const rel of removals) changes.set(rel, null);
       changes.set(LAYOUT.meta, metaFile(detailsOf(headMeta, this.name), upgradeTree(headMeta.sections ?? [], only(headRels), titles)));
-      await this.repo.commit(changes, UPGRADE_MESSAGE, this.person);
+      await this.repo.commit(changes, UPGRADE_MESSAGE, this.own);
       await this.loadHead();
     }
     if (meta.tree === undefined) {
@@ -685,7 +770,8 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     }
     const renamed = (old: string) => upgraded.get(old)?.id ?? old;
     this.state.makers = Object.fromEntries(Object.entries(this.state.makers).map(([old, makers]) => [renamed(old), makers]));
-    this.state.excluded = this.state.excluded.map((full) => {
+    // A notebook this old keeps what its one person left out as before 0.8.0, which upgradeState moves on.
+    this.state.excluded = this.state.excluded?.map((full) => {
       const space = full.indexOf(' ');
       return space < 0 ? full : `${renamed(full.slice(0, space))}${full.slice(space)}`;
     });
@@ -714,23 +800,24 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   // ---------------------------------------------------------------------------
   // Reading
 
-  info(): RepoInfo {
+  /** The notebook as one person sees it (since 0.8.0): their own ticks and kept versions; by default the own person. */
+  info(viewer: Person = this.own): RepoInfo {
     const cutoff = Date.now() - 15 * 60_000;
     return {
       name: this.name,
       ...(this.notebook.about ? { about: this.notebook.about } : {}),
       ...(this.notebook.colour ? { colour: this.notebook.colour } : {}),
-      person: this.person,
+      person: { ...viewer },
       sections: outline(this.tree).flatMap((entry) =>
         entry.kind === 'section' ? [{ id: entry.key, title: sectionTitle(this.sections.get(entry.key)?.blocks ?? []) || entry.key, folder: entry.in, depth: entry.depth }] : [],
       ),
       tree: cloneTree(this.tree),
       commits: this.commits,
-      pending: this.pending(),
-      held: this.state.held,
+      pending: this.pending(viewer),
+      held: this.state.held.map(({ by: _by, ...held }) => held),
       activity: this.activity.slice(-50),
       agents: [...this.agentsSeen.values()].filter(({ at }) => at > cutoff).map(({ name }) => name),
-      conflicts: this.conflicts(),
+      conflicts: this.conflicts(viewer),
       ...(this.holdsNow().length ? { holds: this.holds() } : {}),
     };
   }
@@ -802,14 +889,16 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   }
 
   /**
-   * Changes since HEAD, with who made them and whether the person's next commit includes them: not
-   * left out by them, not held for review, and not an AI's work of the last 2 minutes, unless they
-   * ticked it.
+   * Changes since HEAD, with who made them and whether `viewer`'s next commit includes them (by
+   * default the own person's): not held for review, not left out by them, and either theirs, made
+   * only by them and their own AIs and not an AI's work of the last 2 minutes, or ticked by them
+   * (TD10, since 0.8.0). With one person every change is theirs, as before.
    */
-  pending(): PendingChange[] {
+  pending(viewer: Person = this.own): PendingChange[] {
+    const me = this.personKey(viewer);
     const held = new Set(this.state.held.flatMap((item) => item.keys.map((key) => `${item.section} ${key}`)));
-    const excluded = new Set(this.state.excluded);
-    const ticked = new Set(this.state.ticked);
+    const leftOut = new Set(this.state.leftOut?.[me]);
+    const ticked = new Set(this.state.tickedBy?.[me]);
     const now = Date.now();
     const changes: PendingChange[] = [];
     const add = (section: string, key: string, change: PendingChange['change']) => {
@@ -817,7 +906,8 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       const makers = this.makerKeys(section, key);
       const working = this.workingFor(section, key, makers, now);
       const idle = working === undefined ? this.idleFor(section, key, makers, now) : undefined;
-      const included = !held.has(full) && !excluded.has(full) && (working === undefined || ticked.has(full));
+      const theirs = this.theirsAlone(makers, me) && working === undefined;
+      const included = !held.has(full) && !leftOut.has(full) && (theirs || ticked.has(full));
       changes.push({ section, key, change, ...this.made(makers), held: held.has(full), included, ...(working === undefined ? {} : { working }), ...(idle === undefined ? {} : { idle }) });
     };
     for (const id of this.allSectionIds()) {
@@ -857,21 +947,26 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     return at !== undefined && now - at >= IDLE_VISIT_MS ? now - at : undefined;
   }
 
+  /** Whether every maker is this person or one of their AIs, so the change is theirs to commit by default. */
+  private theirsAlone(makers: readonly string[], me: string): boolean {
+    return makers.every((key) => this.personOf(key) === me);
+  }
+
   /**
    * Who made a pending change, as maker keys, the last at the end. A change nobody is recorded for,
-   * such as an edit another program made to the files, is the person's.
+   * such as an edit another program made to the files, is the own person's.
    */
   private makerKeys(section: string, key: string): string[] {
-    if (section === LAYOUT_CHANGE.section && key === LAYOUT_CHANGE.key) return this.state.layout ?? [PERSON_KEY];
-    if (section === INSTRUCTIONS_CHANGE.section && key === INSTRUCTIONS_CHANGE.key) return [PERSON_KEY];
-    return this.state.makers[section]?.[blockIdOf(key)] ?? [PERSON_KEY];
+    if (section === LAYOUT_CHANGE.section && key === LAYOUT_CHANGE.key) return this.state.layout ?? [this.ownKey];
+    if (section === INSTRUCTIONS_CHANGE.section && key === INSTRUCTIONS_CHANGE.key) return this.state.instructions ?? [this.ownKey];
+    return this.state.makers[section]?.[blockIdOf(key)] ?? [this.ownKey];
   }
 
   /** Makers as people read them, by name, and the kinds among them. */
   private made(keys: readonly string[]): Pick<PendingChange, 'makers' | 'by'> {
-    const named = keys.map((key): Maker => ({ kind: key === PERSON_KEY ? 'person' : 'agent', name: this.nameOf(key) }));
+    const named = keys.map((key) => this.makerOf(key));
     // Two chats of one app are one name to people, placed where the later of them is.
-    const makers = named.filter((maker, index) => !named.slice(index + 1).some((other) => other.kind === maker.kind && other.name === maker.name));
+    const makers = named.filter((maker, index) => !named.slice(index + 1).some((other) => other.kind === maker.kind && other.name === maker.name && other.id === maker.id));
     return { makers, by: [...new Set(makers.map((maker) => maker.kind))] };
   }
 
@@ -1022,91 +1117,126 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    * A base this engine doesn't know (from before it started, or older than the kept versions)
    * can't be merged safely, so nothing changes and the reply is stale, with the current text; the
    * editor then merges its words into that text and saves again.
+   *
+   * `by` is the person whose save it is (since 0.8.0); by default the own person. Where their save
+   * met another person's words, those are kept for that person; where it met an AI's, for them.
    */
-  save(id: string, baseVersion: string, incoming: Block[], from: readonly Block[] = []): SaveReply {
+  save(id: string, baseVersion: string, incoming: Block[], from: readonly Block[] = [], by?: Person): SaveReply {
     const section = this.sections.get(id);
     if (!section) throw new UserError(`No section "${id}".`);
     const base = section.versions.get(baseVersion);
     if (!base) return { version: section.version, blocks: section.blocks, stale: true };
+    const actor = personActor(by);
+    const me = this.noteActor(actor);
     const saved = restoreIds(incoming, section.blocks, this.taken);
     const before = section.blocks;
     const { blocks, clashes } = mergeEdits(base, before, saved, new Map(from.map((block) => [block.id, block])));
     // Who made the other versions is read before this save is logged on top of them.
     const now = Date.now();
-    const kept = clashes.map((clash) => this.conflictOf(id, clash, before, blocks, now));
-    const changed = this.update(id, blocks, PERSON, { told: new Set(clashes.map((clash) => clash.id)) });
-    for (const blockId of changed) this.typing.set(blockId, now);
-    if (changed.length) this.personHere = { section: id, at: now };
+    const kept = clashes.map((clash) => this.conflictOf(id, clash, before, blocks, now, me));
+    const changed = this.update(id, blocks, actor, { told: new Set(clashes.map((clash) => clash.id)) });
+    for (const blockId of changed) this.typing.set(blockId, { at: now, by: me });
+    if (changed.length) this.peopleHere.set(me, { section: id, at: now });
     for (const record of kept) this.keepConflict(record);
     return { version: section.version, blocks: sameBlocks(blocks, saved) ? undefined : blocks };
   }
 
   /**
-   * The person is typing in these blocks of a section now: the editor says so every few seconds
-   * while they type, and AIs leave those blocks alone until TYPING_GUARD_MS after (since 0.7.1).
-   * Blocks the section doesn't have, such as new ones not saved yet, need no guard.
+   * A person is typing in these blocks of a section now (by default the own person): the editor says
+   * so every few seconds while they type, and AIs leave those blocks alone until TYPING_GUARD_MS
+   * after (since 0.7.1). Blocks the section doesn't have, such as new ones not saved yet, need no guard.
    */
-  typingIn(id: string, blocks: readonly string[]): void {
+  typingIn(id: string, blocks: readonly string[], by?: Person): void {
     const section = this.sections.get(id);
     if (!section) return;
+    const me = this.noteActor(personActor(by));
     const now = Date.now();
-    for (const [block, at] of this.typing) if (now - at >= TYPING_GUARD_MS) this.typing.delete(block);
+    for (const [block, typing] of this.typing) if (now - typing.at >= TYPING_GUARD_MS) this.typing.delete(block);
     const here = new Set(section.blocks.map((block) => block.id));
-    for (const block of blocks.slice(0, MAX_TYPING_BLOCKS)) if (here.has(block)) this.typing.set(block, now);
-    this.personHere = { section: id, at: now };
+    for (const block of blocks.slice(0, MAX_TYPING_BLOCKS)) if (here.has(block)) this.typing.set(block, { at: now, by: me });
+    this.peopleHere.set(me, { section: id, at: now });
   }
 
-  /** Whether the person typed in a block, or saved it, too recently for an AI to change it. */
-  private typingNow(block: string, now: number): boolean {
-    return now - (this.typing.get(block) ?? 0) < TYPING_GUARD_MS;
+  /** Who typed in a block, or saved it, too recently for an AI to change it, by maker key; undefined when nobody did. */
+  private typingNow(block: string, now: number): string | undefined {
+    const typing = this.typing.get(block);
+    return typing && now - typing.at < TYPING_GUARD_MS ? typing.by : undefined;
   }
 
   // ---------------------------------------------------------------------------
   // Versions kept for the person (since 0.7.1)
 
-  /** Versions kept for the person, oldest first, without their text. */
-  conflicts(): Conflict[] {
-    return this.keptNow().map(({ theirs: _theirs, base: _base, by, ...record }) => ({ ...record, by: this.makerOf(by) }));
+  /** The versions kept for one person, by default the own person, oldest first, without their text. */
+  conflicts(viewer: Person = this.own): Conflict[] {
+    return this.keptFor(this.personKey(viewer)).map(({ theirs: _theirs, base: _base, by, for: _for, savedBy, ...record }) => ({
+      ...record,
+      by: this.makerOf(by),
+      ...(savedBy ? { savedBy: this.makerOf(savedBy) } : {}),
+    }));
   }
 
-  /** A kept version in full, for its card. */
-  conflict(id: string): ConflictDetails | undefined {
-    const record = this.keptNow().find((candidate) => candidate.id === id);
+  /** A version kept for this person, in full, for its card; another person's isn't theirs to see. */
+  conflict(id: string, viewer: Person = this.own): ConflictDetails | undefined {
+    const record = this.keptFor(this.personKey(viewer)).find((candidate) => candidate.id === id);
     if (!record) return undefined;
-    const { theirs, base, by, ...rest } = record;
-    return { ...rest, by: this.makerOf(by), base: { id: record.block, ...base }, ...(theirs ? { theirs: { id: record.block, ...theirs } } : {}) };
+    const { theirs, base, by, for: _for, savedBy, ...rest } = record;
+    return {
+      ...rest,
+      by: this.makerOf(by),
+      ...(savedBy ? { savedBy: this.makerOf(savedBy) } : {}),
+      base: { id: record.block, ...base },
+      ...(theirs ? { theirs: { id: record.block, ...theirs } } : {}),
+    };
   }
 
-  /** The person is done with a kept version: they used it, merged it, or don't want it. */
-  dismissConflict(id: string): void {
-    const conflicts = this.state.conflicts ?? [];
-    if (!conflicts.some((record) => record.id === id)) throw new UserError('That version is no longer kept.');
-    this.keepConflicts(conflicts.filter((record) => record.id !== id));
+  /** A person is done with a version kept for them: they used it, merged it, or don't want it. */
+  dismissConflict(id: string, by?: Person): void {
+    const me = this.personKey(by);
+    if (!this.keptFor(me).some((record) => record.id === id)) throw new UserError('That version is no longer kept.');
+    this.keepConflicts((this.state.conflicts ?? []).filter((record) => record.id !== id));
+  }
+
+  /** The kept versions not yet 30 days old that are for this person, by maker key. */
+  private keptFor(key: string): ConflictRecord[] {
+    return this.keptNow().filter((record) => (record.for ?? this.ownKey) === key);
   }
 
   /**
    * What a clash in a person's save keeps: the other version and who made it, from the change log
    * (`other` is the section before the save, `merged` after it), and the block before it, where its
-   * mark goes when the block isn't in the page.
+   * mark goes when the block isn't in the page. `savedBy` is the person saving: an AI's version is
+   * kept for them, and a person's for that person, whose words the later save replaced (TD10).
    */
-  private conflictOf(section: string, clash: EditClash, other: readonly Block[], merged: readonly Block[], now: number): ConflictRecord {
-    const by = this.changeLog.last(section, clash.id)?.by ?? this.storedMakers(`${section} ${clash.id}`)?.at(-1) ?? PERSON_KEY;
+  private conflictOf(section: string, clash: EditClash, other: readonly Block[], merged: readonly Block[], now: number, savedBy: string): ConflictRecord {
+    const by = this.changeLog.last(section, clash.id)?.by ?? this.storedMakers(`${section} ${clash.id}`)?.at(-1) ?? this.ownKey;
     const at = merged.findIndex((block) => block.id === clash.id);
     // Where it is, or for a block the person deleted, the nearest block before it that is still there.
     const left = new Set(merged.map((block) => block.id));
     const before = at >= 0 ? merged[at - 1] : other.slice(0, Math.max(0, other.findIndex((block) => block.id === clash.id))).findLast((block) => left.has(block.id));
-    return { id: newId(), section, block: clash.id, after: before?.id ?? null, how: clash.how, by, at: now, ...(clash.other ? { theirs: withoutId(clash.other) } : {}), base: withoutId(clash.base) };
+    return {
+      id: newId(),
+      section,
+      block: clash.id,
+      after: before?.id ?? null,
+      how: clash.how,
+      by,
+      for: isPerson(by) ? by : savedBy,
+      savedBy,
+      at: now,
+      ...(clash.other ? { theirs: withoutId(clash.other) } : {}),
+      base: withoutId(clash.base),
+    };
   }
 
   /**
-   * Keeps a version for the person, and tells the AI's chat whose it is. A newer one from the same
-   * maker for the same block takes the older one's place: it is that maker's latest word there, and
-   * the chat was told of the older one.
+   * Keeps a version, and tells the AI's chat whose save replaced its words. A newer one from the same
+   * maker for the same block and the same person takes the older one's place: it is that maker's
+   * latest word there, and the chat was told of the older one.
    */
   private keepConflict(record: ConflictRecord): void {
-    const others = (this.state.conflicts ?? []).filter((kept) => !(kept.section === record.section && kept.block === record.block && kept.by === record.by));
-    this.keepConflicts([...others, record]);
-    if (record.by.startsWith('ai:')) this.tell(record.by, { what: record.how, section: record.section, blocks: [record.block] });
+    const same = (kept: ConflictRecord) => kept.section === record.section && kept.block === record.block && kept.by === record.by && (kept.for ?? this.ownKey) === record.for;
+    this.keepConflicts([...(this.state.conflicts ?? []).filter((kept) => !same(kept)), record]);
+    if (isAi(record.by)) this.tell(record.by, { what: record.how, section: record.section, blocks: [record.block], ...(record.savedBy ? { by: record.savedBy } : {}) });
   }
 
   /** The kept versions not yet 30 days old. */
@@ -1139,7 +1269,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     if (text === undefined) {
       this.written.delete(rel);
       if (known) {
-        this.dropSection(known);
+        this.dropSection(known, this.ownKey);
         await this.arrangeFromFiles();
       }
       return;
@@ -1195,7 +1325,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   async organize(ops: readonly OrganizeOp[], actor: Actor): Promise<Organized> {
     if (!ops.length) throw new UserError('Say what to organize.');
     // Two AIs asked for the same section at once make one, not "pricing" and "pricing-2" (since 0.7.0).
-    const me = actor.kind === 'agent' ? makerKey(actor) : undefined;
+    const me = actor.kind === 'agent' ? aiKey(actor) : undefined;
     const twin = me === undefined ? undefined : (folder: string, title: string) => this.sectionTitled(folder, title, me);
     const plan = new Arrangement(this.tree, this.files, (id) => this.sections.has(id) || this.headFiles.has(id), twin);
     const lines = ops.map((op, index) => {
@@ -1218,7 +1348,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     }
     this.tree = plan.tree;
     if (plan.arranged) this.touchLayout(actor);
-    this.noteMoves(plan.sectionMoves, makerKey(actor));
+    this.noteMoves(plan.sectionMoves, this.keyOf(actor));
     for (const { id, title } of plan.created) {
       // The title is plain text, written as the editor would write it, so it shows exactly as typed.
       const heading: Block = { id: newId(this.taken), type: 'h1', text: plainInline(title) };
@@ -1267,56 +1397,56 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     return undefined;
   }
 
-  /** Deletes a section, as the person. Its removal is an uncommitted change like any other. */
-  async deleteSection(id: string): Promise<void> {
+  /** Deletes a section, as a person (by default the own person). Its removal is an uncommitted change like any other. */
+  async deleteSection(id: string, by?: Person): Promise<void> {
     if (!this.files.has(id)) throw new UserError(`No section "${id}".`);
-    const rel = this.dropSection(id);
+    const rel = this.dropSection(id, this.noteActor(personActor(by)));
     this.tree = placeTree(this.tree, this.places());
     await this.removeFiles([rel]);
     await this.arrangeFromFiles();
   }
 
-  /** Deletes a folder and everything in it, as the person. Returns how many sections went with it. */
-  async deleteFolder(ref: string): Promise<number> {
+  /** Deletes a folder and everything in it, as a person (by default the own person). Returns how many sections went with it. */
+  async deleteFolder(ref: string, by?: Person): Promise<number> {
     const path = folderPathOf(ref);
     const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
     const items = folderItems(this.tree, parent);
     const at = items?.findIndex((item) => typeof item !== 'string' && joinPath(parent, item.folder) === path) ?? -1;
     if (!path || !items || at < 0) throw new UserError(`No folder "${ref}".`);
+    const actor = personActor(by);
+    const me = this.noteActor(actor);
     const inside = [...this.files].filter(([, rel]) => rel.startsWith(`${LAYOUT.sections}/${path}/`)).map(([id]) => id);
-    const removed = inside.map((id) => this.dropSection(id));
+    const removed = inside.map((id) => this.dropSection(id, me));
     items.splice(at, 1);
     this.tree = placeTree(this.tree, this.places());
-    this.touchLayout({ kind: 'person' });
+    this.touchLayout(actor);
     await this.removeFiles(removed);
     await this.arrangeFromFiles();
     return inside.length;
   }
 
   /**
-   * Includes or leaves out one change from the person's next commit. Ticking an AI's work in
-   * progress is remembered until that AI changes it again.
+   * Includes or leaves out one change from a person's next commit (by default the own person's).
+   * Ticking a change that isn't theirs to take by default, someone else's or an AI's still at work, is
+   * remembered until someone else changes it again (since 0.8.0 for others' changes).
    */
-  setIncluded(section: string, key: string, included: boolean): void {
+  setIncluded(section: string, key: string, included: boolean, by?: Person): void {
+    const me = this.noteActor(personActor(by));
     const full = `${section} ${key}`;
-    const excluded = new Set(this.state.excluded);
-    const ticked = new Set(this.state.ticked);
-    const working = this.pending().some((change) => change.section === section && change.key === key && change.working !== undefined);
+    const leftOut = new Set(this.state.leftOut?.[me]);
+    const ticked = new Set(this.state.tickedBy?.[me]);
+    const change = this.pending(by).find((candidate) => candidate.section === section && candidate.key === key);
     if (included) {
-      excluded.delete(full);
-      if (working) ticked.add(full);
+      leftOut.delete(full);
+      // A change that isn't theirs to take by default is taken only while they keep it ticked.
+      if (change && (change.working !== undefined || !this.theirsAlone(this.makerKeys(section, key), me))) ticked.add(full);
     } else {
-      excluded.add(full);
+      leftOut.add(full);
       ticked.delete(full);
     }
-    this.state.excluded = [...excluded];
-    this.keepTicked([...ticked]);
+    this.state.leftOut = keepFor(this.state.leftOut, me, [...leftOut]);
+    this.state.tickedBy = keepFor(this.state.tickedBy, me, [...ticked]);
     this.repoChanged();
-  }
-
-  private keepTicked(keys: string[]): void {
-    if (keys.length) this.state.ticked = keys;
-    else delete this.state.ticked;
   }
 
   /** Stores an image under a name made from its content, so the same image is stored once. */
@@ -1366,22 +1496,23 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       });
       return { ok: false, text: `✗ no section ${named.join(', ')}. Call map to see the sections.${several ? ' Nothing changed.' : ''}`, ...none };
     }
-    // A block the person is typing in (since 0.7.1), or one held for AIs after an edit war (since
-    // 0.7.3), is left alone, said op by op as other failures are.
+    // A block someone is typing in (since 0.7.1, named since 0.8.0), or one held for AIs after an edit
+    // war (since 0.7.3), is left alone, said op by op as other failures are.
     const now = Date.now();
     const blocked: { number: number; line: string; held: boolean }[] = [];
     for (const [path, { ops, numbers }] of joined) {
       ops.forEach((op, index) => {
         if (!('id' in op)) return;
         const label = count > 1 ? `op ${numbers[index]}${several ? ` in ${path}` : ''} · ` : '';
-        if (this.typingNow(op.id, now)) {
-          blocked.push({ number: numbers[index]!, held: false, line: `✗ ${label}^${op.id}: ${this.person.name} is typing in it now${count > 1 ? '.' : ', so nothing changed. Try again in a few seconds, or edit other blocks.'}` });
+        const typist = this.typingNow(op.id, now);
+        if (typist) {
+          blocked.push({ number: numbers[index]!, held: false, line: `✗ ${label}^${op.id}: ${this.nameOf(typist)} is typing in it now${count > 1 ? '.' : ', so nothing changed. Try again in a few seconds, or edit other blocks.'}` });
           return;
         }
         const hold = this.holdsNow(now).find((candidate) => candidate.section === path && candidate.block === op.id);
         if (!hold) return;
         const why = `held for AIs for ${minutesLeft(hold.until, now)}, since ${this.pair(hold.between, me)} kept undoing each other in it`;
-        const person = this.person.name;
+        const person = this.own.name;
         blocked.push({ number: numbers[index]!, held: true, line: `✗ ${label}^${op.id}: ${why}${count > 1 ? '.' : `, so nothing changed. ${person} can still edit it: edit other blocks, or ask ${person}.`}` });
       });
     }
@@ -1511,17 +1642,20 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const last = (keys: readonly string[]) => keys.at(-1)!;
     const madeLast = (keys: readonly string[]) => takes.has(last(keys));
     const madeAny = (keys: readonly string[]) => keys.some((key) => takes.has(key));
-    const ours = (keys: readonly string[]) => madeLast(keys) && !keys.includes(PERSON_KEY);
+    // No AI commits a person's words: a block anyone changed besides AIs waits for a person.
+    const byPeople = (keys: readonly string[]) => keys.some(isPerson);
+    const ours = (keys: readonly string[]) => madeLast(keys) && !byPeople(keys);
     const all = this.pending().map((change) => ({ change, keys: this.makerKeys(change.section, change.key) }));
     const pending = only ? all.filter(({ change }) => only.has(change.section)) : all;
     const mine = pending.filter(({ change, keys }) => ours(keys) && !change.held).map(({ change }) => change);
     const outside = only ? all.filter(({ change, keys }) => !only.has(change.section) && ours(keys) && !change.held).map(({ change }) => change) : [];
-    const forPerson = pending.filter(({ keys }) => madeAny(keys) && keys.includes(PERSON_KEY)).map(({ change }) => change);
-    const waiting = pending.filter(({ change, keys }) => change.held && madeAny(keys) && !keys.includes(PERSON_KEY)).map(({ change }) => change);
-    const forOthers = pending.filter(({ change, keys }) => !change.held && madeAny(keys) && !madeLast(keys) && !keys.includes(PERSON_KEY));
+    const forPeople = pending.filter(({ keys }) => madeAny(keys) && byPeople(keys));
+    const waiting = pending.filter(({ change, keys }) => change.held && madeAny(keys) && !byPeople(keys)).map(({ change }) => change);
+    const forOthers = pending.filter(({ change, keys }) => !change.held && madeAny(keys) && !madeLast(keys) && !byPeople(keys));
     // Work of this app's other chats that this one never touched, which it may adopt.
     const app = connectionKey(me);
-    const adoptable = pending.filter(({ keys }) => !madeAny(keys) && !keys.includes(PERSON_KEY) && connectionKey(last(keys)) === app);
+    const adoptable = pending.filter(({ keys }) => !madeAny(keys) && !byPeople(keys) && connectionKey(last(keys)) === app);
+    const reviewer = this.own.name;
     const lines: string[] = [];
     const included = new Set<string>();
 
@@ -1538,12 +1672,12 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       if (reasons.length) {
         // Only this AI's changes are held, with everyone who made them.
         const { makers } = this.made(this.firstMakers(items.map((change) => slotOf(section, change.key))));
-        this.state.held.push({ section, keys: items.map((change) => change.key), reasons, message, agent: actor.agent, at: Date.now(), makers });
+        this.state.held.push({ section, keys: items.map((change) => change.key), reasons, message, agent: actor.agent, at: Date.now(), makers, by: me });
         const place = layout ? 'the folders and order' : section;
         lines.push(
           options.review
-            ? `⏸ held the changes to ${place} for ${this.person.name} to review: every commit of yours here waits for ${this.person.name}'s review${reasons.length > 1 ? `, and it ${reasons.slice(1).join('; ')}` : ''}`
-            : `⏸ held the changes to ${section} for ${this.person.name} to review: ${reasons.join('; ')}`,
+            ? `⏸ held the changes to ${place} for ${reviewer} to review: every commit of yours here waits for ${reviewer}'s review${reasons.length > 1 ? `, and it ${reasons.slice(1).join('; ')}` : ''}`
+            : `⏸ held the changes to ${section} for ${reviewer} to review: ${reasons.join('; ')}`,
         );
       } else {
         for (const change of items) included.add(`${section} ${change.key}`);
@@ -1551,10 +1685,12 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     }
 
     if (included.size) {
-      const commit = await this.commitKeys(included, message, { key: me, agent: actor.agent });
+      // Its Git author is the person it works for (since 0.8.0), and the trailers name the AI.
+      const commit = await this.commitKeys(included, message, { key: me, agent: actor.agent, author: this.personOf(me) });
       if (commit) {
         lines.unshift(`✓ committed #${commit.number}: ${message}`);
-        if (commit.coAgents?.length) lines.splice(1, 0, `Also credited: ${commit.coAgents.join(', ')}, whose changes it holds.`);
+        const credited = [...(commit.coAgents ?? []), ...(commit.coAuthors ?? [])];
+        if (credited.length) lines.splice(1, 0, `Also credited: ${credited.join(', ')}, whose changes it holds.`);
         const record = this.state.visits?.[me];
         if (record) {
           record.committed = { oid: commit.oid, message: message.trim(), at: Date.now() };
@@ -1564,15 +1700,17 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     }
     if (!lines.length) lines.push(this.nothingToCommit(me, message, only));
     lines.push(...notes);
-    if (forPerson.length) {
-      lines.push(`Left ${changeCount(forPerson.length)} uncommitted for ${this.person.name}, who also changed ${them(forPerson.length)}: ${changeList(forPerson)}.`);
+    // Grouped by the people who also changed them, who commit them.
+    for (const [people, items] of groupBy(forPeople, ({ keys }) => andList([...new Set(keys.filter(isPerson).map((key) => this.nameOf(key)))]))) {
+      const changes = items.map(({ change }) => change);
+      lines.push(`Left ${changeCount(changes.length)} uncommitted for ${people}, who also changed ${them(changes.length)}: ${changeList(changes)}.`);
     }
     for (const [key, items] of groupBy(forOthers, ({ keys }) => last(keys))) {
       const changes = items.map(({ change }) => change);
       lines.push(`Left ${changeCount(changes.length)} uncommitted for ${this.whoFor(key, me)}, who changed ${them(changes.length)} after you and will credit you: ${changeList(changes)}.`);
     }
     if (waiting.length) {
-      lines.push(`${changeCount(waiting.length)} you worked on ${waiting.length === 1 ? 'waits' : 'wait'} for ${this.person.name}'s review: ${changeList(waiting)}.`);
+      lines.push(`${changeCount(waiting.length)} you worked on ${waiting.length === 1 ? 'waits' : 'wait'} for ${reviewer}'s review: ${changeList(waiting)}.`);
     }
     if (outside.length) {
       lines.push(`${changeCount(outside.length)} of yours ${outside.length === 1 ? 'is' : 'are'} outside the sections you named: ${changeList(outside)}.`);
@@ -1621,7 +1759,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
         notes.push(`Can't adopt "${raw.slice(0, 20)}": a visit is v0 or v and 4 letters or digits, such as v7k2.`);
         continue;
       }
-      const key = makerKey({ ...actor, visit });
+      const key = aiKey({ ...actor, visit });
       const record = this.state.visits?.[key];
       if (visit && !record) notes.push(`Can't adopt ${visit}: your app has no chat ${visit} in this notebook.`);
       else if (visit && record && Date.now() - record.last < IDLE_VISIT_MS) {
@@ -1636,14 +1774,14 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /** The reply to the same writing call made by the same chat in the last 5 minutes, when it was applied, and when. */
   repeatedCall(agent: AgentRef, call: string): { reply: string; at: number } | undefined {
-    const by = makerKey(agentActor(agent));
+    const by = aiKey(agentActor(agent));
     const now = Date.now();
     return this.state.replies?.find((kept) => kept.by === by && kept.call === call && now - kept.at < REPEAT_MS);
   }
 
   /** Keeps a writing call's reply for 5 minutes, so the same call made again, as by an app retrying after a timeout, is answered with it instead of being applied twice. */
   rememberCall(agent: AgentRef, call: string, reply: string): void {
-    const by = makerKey(agentActor(agent));
+    const by = aiKey(agentActor(agent));
     const now = Date.now();
     const kept = (this.state.replies ?? []).filter((entry) => now - entry.at < REPEAT_MS && !(entry.by === by && entry.call === call));
     this.state.replies = [...kept, { by, call, at: now, reply }].slice(-MAX_REPLIES);
@@ -1660,7 +1798,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    * when nobody is.
    */
   hereNow(agent: AgentRef, sections?: ReadonlySet<string>): string {
-    const me = makerKey(agentActor(agent));
+    const me = aiKey(agentActor(agent));
     const now = Date.now();
     const found: { who: string; where?: string; at: number; typing?: boolean }[] = [];
     for (const [key, record] of Object.entries(this.state.visits ?? {})) {
@@ -1672,7 +1810,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       const who = connectionKey(key) === connectionKey(me) ? this.whoFor(key, me) : (record.name ?? this.nameOf(key));
       found.push({ who, where: record.where, at: record.last });
     }
-    if (this.personHere && now - this.personHere.at < HERE_MS) found.push({ who: this.person.name, where: this.personHere.section, at: this.personHere.at, typing: true });
+    for (const [key, here] of this.peopleHere) if (now - here.at < HERE_MS) found.push({ who: this.nameOf(key), where: here.section, at: here.at, typing: true });
     const shown = found
       .filter((entry) => !sections || (entry.where !== undefined && sections.has(entry.where)))
       .sort((a, b) => b.at - a.at)
@@ -1684,17 +1822,17 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /** A chat's latest commits, by ID, so replies can call them its own: "you" (since 0.7.3). */
   commitsOf(agent: AgentRef): Set<string> {
-    return new Set(this.state.visits?.[makerKey(agentActor(agent))]?.commits ?? []);
+    return new Set(this.state.visits?.[aiKey(agentActor(agent))]?.commits ?? []);
   }
 
   /** A maker, by its key, as an AI reads it in a reply: "you", "your other chat v9pq", or by name. */
   whoIs(key: string, agent: AgentRef): string {
-    return this.whoFor(key, makerKey(agentActor(agent)));
+    return this.whoFor(key, aiKey(agentActor(agent)));
   }
 
   /** Notes the section an AI chat's call named, the last of several, for 'here now'. */
   noteWhere(agent: AgentRef, sections: readonly string[]): void {
-    const record = this.state.visits?.[makerKey(agentActor(agent))];
+    const record = this.state.visits?.[aiKey(agentActor(agent))];
     const where = sections.findLast((id) => this.sections.has(id));
     if (!record || where === undefined || record.where === where) return;
     record.where = where;
@@ -1707,7 +1845,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    * section's order, the deleted last. `ids` keeps only some blocks. '' when there are none.
    */
   uncommittedLine(section: string, agent: AgentRef, ids?: readonly string[], pending: readonly PendingChange[] = this.pending()): string {
-    const me = makerKey(agentActor(agent));
+    const me = aiKey(agentActor(agent));
     const only = ids?.length ? new Set(ids) : undefined;
     const now = Date.now();
     const order = new Map((this.sections.get(section)?.blocks ?? []).map((block, index) => [block.id, index]));
@@ -1720,7 +1858,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       const entry = change.change === 'moved' ? undefined : this.changeLog.last(section, blockIdOf(change.key));
       const when = entry && entry.by === keys.at(-1) ? ` ${formatAgo(entry.at, now)}` : '';
       const before = [...new Set(keys.slice(0, -1).map((key) => this.whoFor(key, me)))].filter((who) => who !== last);
-      return `^${blockIdOf(change.key)} ${CHANGE_WORDS[change.change]} by ${last}${when}${before.length ? `, ${andList(before)} before` : ''}${change.held ? `, held for ${this.person.name}'s review` : ''}`;
+      return `^${blockIdOf(change.key)} ${CHANGE_WORDS[change.change]} by ${last}${when}${before.length ? `, ${andList(before)} before` : ''}${change.held ? `, held for ${this.own.name}'s review` : ''}`;
     });
     if (!parts.length) return '';
     const shown = parts.slice(0, MAX_LISTED);
@@ -1733,7 +1871,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    * Karan 3d ago: ^p2`. Blocks whose last change is further back than Quillipi looks are 'earlier'.
    */
   async blameLine(section: string, agent: AgentRef, ids?: readonly string[]): Promise<string> {
-    const me = makerKey(agentActor(agent));
+    const me = aiKey(agentActor(agent));
     const mine = new Set(this.state.visits?.[me]?.commits ?? []);
     const found = await this.blame(section);
     const committed = new Set((this.headSections.get(section) ?? []).map((block) => block.id));
@@ -1973,7 +2111,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    */
   useWriting(agent: AgentRef): void {
     const actor = agentActor(agent);
-    const app = connectionKey(makerKey(actor));
+    const app = connectionKey(aiKey(actor));
     const now = Date.now();
     const usage = this.usageOf(app, now);
     if (usage.calls.length >= MAX_CALLS_A_MINUTE) {
@@ -2028,60 +2166,83 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   }
 
   // ---------------------------------------------------------------------------
-  // Undo one AI (since 0.7.3)
+  // Undo one AI (since 0.7.3), or one person (since 0.8.0)
 
   /**
    * What undoing one AI's uncommitted changes would do, block by block, without changing anything:
    * the History panel's card. The AI is named as the app shows it, each chat of its app together.
    */
   undoAiPlan(name: string): UndoPlan {
-    return { name, lines: this.planUndo(name).lines };
+    return { name, lines: this.planUndo(this.keysNamed(name)).lines };
   }
 
   /**
-   * Undoes one AI's uncommitted changes that aren't held for review, as the person's change, and
-   * tells its chats in their next replies. A block only it changed goes back as committed. Where
-   * others changed it too, only its own changes come out, each merged out word by word against its
-   * versions before and after (M4's three-way merge), newest first; where someone changed the same
-   * words after it, or its earlier version isn't kept any more, the block stays as it is, and the
-   * answer says why. A block someone else added since the last commit and it deleted comes back.
-   * The folders and order go back to the last commit's when it alone changed them.
+   * Undoes one AI's uncommitted changes that aren't held for review, as a person's change (by
+   * default the own person's), and tells its chats in their next replies, naming that person. A
+   * block only it changed goes back as committed. Where others changed it too, only its own changes
+   * come out, each merged out word by word against its versions before and after (M4's three-way
+   * merge), newest first; where someone changed the same words after it, or its earlier version isn't
+   * kept any more, the block stays as it is, and the answer says why. A block someone else added
+   * since the last commit and it deleted comes back. The folders and order go back to the last
+   * commit's when it alone changed them.
    */
-  async undoAi(name: string): Promise<UndoPlan> {
-    const plan = this.planUndo(name);
-    for (const [section, blocks] of plan.sections) this.update(section, blocks, PERSON);
+  async undoAi(name: string, by?: Person): Promise<UndoPlan> {
+    return this.applyUndo(this.planUndo(this.keysNamed(name)), name, by);
+  }
+
+  /** What undoing one person's uncommitted changes would do, as undoAiPlan says for an AI; the person by their GitHub number. */
+  undoPersonPlan(id: string): UndoPlan {
+    const key = `${PERSON_PREFIX}${id}`;
+    return { name: this.nameOf(key), lines: this.planUndo(new Set([key])).lines };
+  }
+
+  /**
+   * Undoes one person's uncommitted changes, as undoAi does an AI's: their own words come out where
+   * others wrote in a block too. Done as another person's change (by default the own person's), who
+   * then commits what is left. Their AIs' changes are their AIs', undone by name.
+   */
+  async undoPerson(id: string, by?: Person): Promise<UndoPlan> {
+    const key = `${PERSON_PREFIX}${id}`;
+    return this.applyUndo(this.planUndo(new Set([key])), this.nameOf(key), by);
+  }
+
+  /** Carries out an undo plan as a person's change, and tells the AI chats whose work it took out who did it. */
+  private async applyUndo(plan: ReturnType<Engine['planUndo']>, name: string, by?: Person): Promise<UndoPlan> {
+    const actor = personActor(by);
+    const me = this.noteActor(actor);
+    for (const [section, blocks] of plan.sections) this.update(section, blocks, actor);
     // Its changes are gone from those blocks, so it isn't among their makers any more; a block that
     // came back has its other makers back, so their work is credited and they are told.
     for (const [slot, makers] of plan.makers) {
       const kept = this.changesOf(slot).filter((change) => !plan.keys.has(change.by));
-      const others = makers.filter((key) => !kept.some((change) => change.by === key)).map((by) => ({ by, n: 0 }));
+      const others = makers.filter((key) => !kept.some((change) => change.by === key)).map((who) => ({ by: who, n: 0 }));
       this.setChanges(slot, [...others, ...kept]);
     }
-    for (const id of plan.drop) if (this.sections.has(id)) await this.deleteSection(id);
-    if (plan.layout) await this.undoLayout(plan.keys);
+    for (const id of plan.drop) if (this.sections.has(id)) await this.deleteSection(id, by);
+    if (plan.layout) await this.undoLayout(plan.keys, actor);
     for (const [key, sections] of plan.told) {
-      for (const [section, blocks] of sections) this.tell(key, { what: 'undone', section, blocks: [...blocks] });
+      for (const [section, blocks] of sections) this.tell(key, { what: 'undone', section, blocks: [...blocks], by: me });
     }
-    this.logActivity(this.person.name, `undid ${name}'s uncommitted changes`);
+    this.logActivity(this.nameOf(me), `undid ${name}'s uncommitted changes`);
     this.repoChanged();
     return { name, lines: plan.lines };
   }
 
   /**
-   * The folders and order back as the last commit has them, for the sections in both; sections new
-   * since stay where they are. The AI whose moves these were is told it was undone, not that the
-   * person moved its sections.
+   * The folders and order back as the last commit has them, for the sections in both, as `actor`'s
+   * change; sections new since stay where they are. The AI whose moves these were is told it was
+   * undone, not that the person moved its sections.
    */
-  private async undoLayout(keys: ReadonlySet<string>): Promise<void> {
+  private async undoLayout(keys: ReadonlySet<string>, actor: PersonActor): Promise<void> {
     if (this.state.moves) for (const [id, move] of Object.entries(this.state.moves)) if (keys.has(move.by)) delete this.state.moves[id];
     const head: Snapshot = { sections: this.headSections, files: this.headFiles };
     const now: Snapshot = { sections: new Map(), files: new Map(this.files) };
-    await this.undoArrangement(head, now, this.headTree, cloneTree(this.tree), true, 'the last commit');
+    await this.undoArrangement(head, now, this.headTree, cloneTree(this.tree), true, 'the last commit', actor);
     if (!this.layoutChanged()) this.forgetChanges(LAYOUT_KEY);
   }
 
-  /** Works out what undoing one AI does: the lines for the card, each section's blocks after, and whom to tell. */
-  private planUndo(name: string): {
+  /** Works out what undoing one AI or one person does, by their maker keys: the lines for the card, each section's blocks after, and whom to tell. */
+  private planUndo(keys: Set<string>): {
     lines: UndoLine[];
     keys: Set<string>;
     sections: Map<string, Block[]>;
@@ -2090,7 +2251,6 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     layout: boolean;
     told: Map<string, Map<string, Set<string>>>;
   } {
-    const keys = this.keysNamed(name);
     const ours = (makers: readonly string[]) => makers.some((key) => keys.has(key));
     const pending = this.pending().filter((change) => !change.held && ours(this.makerKeys(change.section, change.key)));
     const lines: UndoLine[] = [];
@@ -2119,7 +2279,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     for (const section of new Set([...groups.keys(), ...deleted.keys()])) {
       const changes = groups.get(section) ?? [];
       if (section === LAYOUT_CHANGE.section) {
-        // The AI instructions are only ever the person's; the arrangement is the folders and order.
+        // The AI instructions are left as they are (only people change them); the arrangement is the folders and order.
         const layoutChange = changes.find((change) => change.key === LAYOUT_CHANGE.key);
         if (!layoutChange) continue;
         const by = this.makerKeys(section, layoutChange.key);
@@ -2273,11 +2433,11 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /**
    * Notes that an agent is at work, for who is working here now, and keeps the name its
-   * uncommitted changes show under up to date, as when the person renamed its connection.
-   * Returns its maker key.
+   * uncommitted changes show under up to date, as when the person renamed its connection, and the
+   * person it works for (since 0.8.0). Returns its maker key.
    */
   private seeAgent(actor: AgentActor): string {
-    const key = makerKey(actor);
+    const key = this.noteActor(actor);
     const app = connectionKey(key);
     // Who is here is told by app: two chats of one app are one name to people.
     this.agentsSeen.set(app, { name: actor.agent, at: Date.now() });
@@ -2289,14 +2449,16 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     return key;
   }
 
-  /** A maker as the app shows it: the person, or an AI by name. */
+  /** A maker as the app shows it: a person, with their GitHub number when known, or an AI by name. */
   private makerOf(key: string): Maker {
-    return { kind: key === PERSON_KEY ? 'person' : 'agent', name: this.nameOf(key) };
+    if (!isPerson(key)) return { kind: 'agent', name: this.nameOf(key) };
+    const id = personIdOf(key);
+    return { kind: 'person', name: this.nameOf(key), ...(id ? { id } : {}) };
   }
 
   /** A maker's name as people read it. */
   private nameOf(key: string): string {
-    if (key === PERSON_KEY) return this.person.name;
+    if (isPerson(key)) return this.personDetails(key)?.name ?? (key === PERSON_KEY ? this.own.name : 'Someone');
     if (key === EARLIER_AI) return EARLIER_AI_NAME;
     return this.state.names?.[key] ?? this.state.names?.[connectionKey(key)] ?? connectionKey(key).replace(/^ai:/, '');
   }
@@ -2304,7 +2466,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   /** A maker as an AI reads it in its replies: you, another chat of your app, or by name. */
   private whoFor(key: string, me: string): string {
     if (key === me) return 'you';
-    if (key === PERSON_KEY || key === EARLIER_AI || connectionKey(key) !== connectionKey(me)) return this.nameOf(key);
+    if (isPerson(key) || key === EARLIER_AI || connectionKey(key) !== connectionKey(me)) return this.nameOf(key);
     const visit = visitOf(key);
     return visit ? `your other chat ${visit}` : "your app's shared visit v0";
   }
@@ -2314,10 +2476,11 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     return this.state.lastAgent;
   }
 
-  /** The person opened the notebook: returns when they did before, for the bell's "since your last visit". */
-  personVisit(): number | undefined {
-    const before = this.state.visited;
-    this.state.visited = Date.now();
+  /** A person opened the notebook (by default the own person): returns when they did before, for the bell's "since your last visit". */
+  personVisit(by?: Person): number | undefined {
+    const me = this.noteActor(personActor(by));
+    const before = this.state.visitedBy?.[me];
+    this.state.visitedBy = { ...this.state.visitedBy, [me]: Date.now() };
     this.repoChanged();
     return before;
   }
@@ -2355,7 +2518,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const actor: AgentActor = visit ? { ...app, visit } : app;
     const now = Date.now();
     const visits = (this.state.visits ??= {});
-    const key = makerKey(actor);
+    const key = aiKey(actor);
     if (!visits[key]) {
       visits[key] = { first: now, last: now };
       this.tidyVisits(now);
@@ -2370,7 +2533,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /** A new visit's ID for one of an app's chats, unlike any the app has here. */
   newVisitId(agent: AgentRef): string {
-    const app = connectionKey(makerKey(agentActor(agent)));
+    const app = connectionKey(aiKey(agentActor(agent)));
     for (;;) {
       const visit = `v${newId().slice(0, 4)}`;
       if (!this.state.visits?.[`${app}#${visit}`]) return visit;
@@ -2384,8 +2547,8 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    */
   startVisit(from: AgentRef, visit: string, read: readonly string[]): void {
     const shared = sharedVisit(from);
-    const fromKey = makerKey(shared);
-    const key = makerKey({ ...shared, visit });
+    const fromKey = aiKey(shared);
+    const key = aiKey({ ...shared, visit });
     const now = Date.now();
     const record = this.state.visits?.[fromKey];
     const marks = record?.read ?? {};
@@ -2404,18 +2567,18 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   /** Whether this is the first call of a visit here: one passed back, with no record of what it saw. */
   isNewVisit(agent: AgentRef): boolean {
     const actor = agentActor(agent);
-    return actor.visit !== undefined && this.state.seen[makerKey(actor)] === undefined;
+    return actor.visit !== undefined && this.state.seen[aiKey(actor)] === undefined;
   }
 
   /** Whether the AI's app passes visits back, so a call without one is worth a reminder. */
   passesVisits(agent: AgentRef): boolean {
-    const app = connectionKey(makerKey(agentActor(agent)));
+    const app = connectionKey(aiKey(agentActor(agent)));
     return Object.entries(this.state.visits ?? {}).some(([key, record]) => record.passed && connectionKey(key) === app);
   }
 
   /** Notes that an AI read whole sections now, so it is told what others change in them after. */
   markRead(agent: AgentRef, sections: readonly string[]): void {
-    const record = this.state.visits?.[makerKey(agentActor(agent))];
+    const record = this.state.visits?.[aiKey(agentActor(agent))];
     if (!record) return;
     const read = { ...record.read };
     for (const section of sections) {
@@ -2436,7 +2599,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    * names blocks, as `section block`, that the same reply tells of another way (heardBy).
    */
   sinceRead(agent: AgentRef, except: ReadonlySet<string> = new Set()): string {
-    const me = makerKey(agentActor(agent));
+    const me = aiKey(agentActor(agent));
     const record = this.state.visits?.[me];
     if (!record?.read) return '';
     const now = this.state.changeCount ?? 0;
@@ -2474,7 +2637,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    * '' when there is nothing new. Each commit is told once.
    */
   wentIn(agent: AgentRef): string {
-    const me = makerKey(agentActor(agent));
+    const me = aiKey(agentActor(agent));
     const record = this.state.visits?.[me];
     if (!record?.went) return '';
     const parts = record.went.flatMap(({ oid, by, blocks }) => {
@@ -2511,14 +2674,16 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    * and the blocks it names, so 'since you read' doesn't name them again; '' when nothing.
    */
   heardBy(agent: AgentRef): { line: string; blocks: Set<string> } {
-    const me = makerKey(agentActor(agent));
+    const me = aiKey(agentActor(agent));
     const record = this.state.visits?.[me];
     const blocks = new Set<string>();
     if (!record?.heard) return { line: '', blocks };
-    const person = this.person.name;
     const now = Date.now();
     const sentences = record.heard.flatMap(({ what, section = '', blocks: ids = [], commit, by, until, to }) => {
       for (const id of ids) blocks.add(`${section} ${id}`);
+      // The person who did it (since 0.8.0); a note from before names the own person. A hold's
+      // note names the other AI, and it is the own person who can still edit the block until T3.
+      const person = what === 'held' || what === 'moved' ? this.own.name : this.nameOf(by ?? this.ownKey);
       // The folders and order have no section: undoing an AI's changes to them is told as such.
       const place = !section ? 'the folders and order' : ids.length ? `${section} ${ids.map((id) => `^${id}`).join(', ')}` : section;
       const one = ids.length === 1;
@@ -2556,7 +2721,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    * what others haven't committed yet, by section.
    */
   recently(agent: AgentRef): string[] {
-    const me = makerKey(agentActor(agent));
+    const me = aiKey(agentActor(agent));
     const now = Date.now();
     const lines: string[] = [];
     const commits = this.commits.slice(0, 3).map((commit) => `#${commit.number} ${commit.agent ?? commit.author} ${formatAgo(commit.at, now)}: ${oneLine(commit.message).slice(0, 80)}`);
@@ -2621,7 +2786,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /** The owner's instructions as an agent gets them, those for every notebook first; '' when there are none. */
   instructionsText(shared?: string): string {
-    return renderInstructions({ owner: this.person.name, shared, notebook: this.instructions() });
+    return renderInstructions({ owner: this.own.name, shared, notebook: this.instructions() });
   }
 
   /**
@@ -2634,7 +2799,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const text = this.instructionsText(shared);
     if (!text) return '';
     const actor = agentActor(agent);
-    const key = makerKey(actor);
+    const key = aiKey(actor);
     const version = textFingerprint(text);
     // Kept under the agent's name before 0.6.0, and moved to its key the next time it gets them.
     const last = this.state.instructed?.[key] ?? (actor.visit ? undefined : this.state.instructed?.[actor.agent]);
@@ -2648,16 +2813,18 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   }
 
   /**
-   * The person sets the notebook's AI instructions; a change is uncommitted, like any other. No
-   * agent tool can do this, so an AI can never rewrite its own rules.
+   * A person sets the notebook's AI instructions (by default the own person); a change is
+   * uncommitted, like any other, credited to them (since 0.8.0). No agent tool can do this, so an AI
+   * can never rewrite its own rules.
    */
-  async setInstructions(text: string): Promise<void> {
+  async setInstructions(text: string, by?: Person): Promise<void> {
     if (text.length > MAX_INSTRUCTIONS) throw new UserError(`AI instructions can be at most ${MAX_INSTRUCTIONS} characters: they are sent with every map.`);
     const next = writeInstructions(this.agents, text);
-    if (next !== this.agents) await this.writeAgents(next);
+    if (next !== this.agents) await this.writeAgents(next, this.noteActor(personActor(by)));
   }
 
-  private async writeAgents(text: string | undefined): Promise<void> {
+  /** Writes AGENTS.md as `by` changed it, noting them as a maker of the instructions' change, or forgetting its makers once it is as committed. */
+  private async writeAgents(text: string | undefined, by: string): Promise<void> {
     this.agents = text;
     if (text === undefined) {
       this.written.delete(LAYOUT.agents);
@@ -2666,16 +2833,23 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       this.written.set(LAYOUT.agents, text);
       await this.repo.write(LAYOUT.agents, text);
     }
-    this.repoChanged();
+    this.instructionsChanged(by);
   }
 
-  /** AGENTS.md changed on disk without Quillipi, such as edited by hand. */
+  /** AGENTS.md changed on disk without Quillipi, such as edited by hand: the own person's change. */
   private async agentsChanged(): Promise<void> {
     const text = await this.repo.read(LAYOUT.agents);
     if (text === this.agents) return;
     this.agents = text;
     if (text === undefined) this.written.delete(LAYOUT.agents);
     else this.written.set(LAYOUT.agents, text);
+    this.instructionsChanged(this.ownKey);
+  }
+
+  /** Notes who changed the AI instructions, as for a block: the last maker, or nobody once they read as committed. */
+  private instructionsChanged(by: string): void {
+    if (this.agents === this.headAgents) this.forgetChanges(INSTRUCTIONS_KEY);
+    else this.noteChange(INSTRUCTIONS_KEY, by, this.nextChange());
     this.repoChanged();
   }
 
@@ -2683,13 +2857,14 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   // The notebook's own details
 
   /**
-   * The person renames the notebook, or changes its line or colour. These live in inklog.json, so
-   * they travel with the notebook, and the change is committed at once, on its own, like renaming
-   * a repository: the history says when the notebook was called what. Anything uncommitted,
-   * including a change to the folders, stays uncommitted. Returns the commit, or nothing when
-   * nothing changed.
+   * A person renames the notebook, or changes its line or colour (by default the own person, whose
+   * commit it is). These live in inklog.json, so they travel with the notebook, and the change is
+   * committed at once, on its own, like renaming a repository: the history says when the notebook
+   * was called what. Anything uncommitted, including a change to the folders, stays uncommitted.
+   * Returns the commit, or nothing when nothing changed.
    */
-  async setDetails(changes: { name?: string; about?: string; colour?: string }): Promise<CommitSummary | undefined> {
+  async setDetails(changes: { name?: string; about?: string; colour?: string }, by?: Person): Promise<CommitSummary | undefined> {
+    const author = this.personDetails(this.noteActor(personActor(by))) ?? this.own;
     const next: NotebookDetails = { ...this.notebook };
     const said: string[] = [];
     if (changes.name !== undefined) {
@@ -2716,7 +2891,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       await this.writeMeta();
       // The last commit's tree, so a change to the folders that isn't committed stays uncommitted.
       const meta = metaFile(next, this.headTree);
-      const oid = await this.repo.commit(new Map([[LAYOUT.meta, meta]]), said.join('; '), this.person);
+      const oid = await this.repo.commit(new Map([[LAYOUT.meta, meta]]), said.join('; '), gitAuthor(author));
       this.snapshots.set(oid, { sections: new Map(this.headSections), files: new Map(this.headFiles) });
       await this.loadHistory();
       this.repoChanged();
@@ -2730,42 +2905,53 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   // Commits
 
   /**
-   * Commits what the person included, as it is when they ask, except changes held for review. The
-   * app passes `shown`, the changes it showed ticked, and only those go in: a change an AI made
-   * after the person looked starts unticked, so it never slips in. The AIs whose changes it holds
-   * are credited.
+   * Commits what a person included (by default the own person), as it is when they ask, except
+   * changes held for review: by default the changes made only by them and their own AIs, and any
+   * they ticked (since 0.8.0). The app passes `shown`, the changes it showed ticked, and only those go
+   * in: a change an AI made after the person looked starts unticked, so it never slips in. They are
+   * its Git author; the AIs whose changes it holds, and the other people whose work it holds, are
+   * credited.
    */
-  async commit(message: string, shown?: readonly string[]): Promise<CommitSummary | undefined> {
+  async commit(message: string, shown?: readonly string[], by?: Person): Promise<CommitSummary | undefined> {
+    const me = this.noteActor(personActor(by));
     const ticked = shown && new Set(shown);
     const keys = new Set(
-      this.pending()
+      this.pending(by)
         .filter((change) => change.included && (!ticked || ticked.has(`${change.section} ${change.key}`)))
         .map((change) => `${change.section} ${change.key}`),
     );
-    return this.commitKeys(keys, message.trim() || this.draftMessage(keys), { key: PERSON_KEY });
-  }
-
-  /** Commits a held review, as its changes are when the person approves them: the AI's message, crediting it and every AI with a change there. */
-  async approveHeld(index: number): Promise<CommitSummary | undefined> {
-    const held = this.state.held[index];
-    if (!held) throw new UserError('That review is no longer pending.');
-    this.state.held.splice(index, 1);
-    return this.commitKeys(new Set(held.keys.map((key) => `${held.section} ${key}`)), held.message, { key: PERSON_KEY, agent: held.agent });
+    return this.commitKeys(keys, message.trim() || this.draftMessage(keys), { key: me, author: me });
   }
 
   /**
-   * Undoes the agent changes in a held review, putting those blocks back as they are at HEAD. A held
-   * arrangement (an AI whose commits wait, since 0.7.4) puts the folders and order back as the last
-   * commit has them.
+   * Commits a held review, as its changes are when a person approves them (by default the own
+   * person): the AI's message, crediting it and every AI with a change there, with the person the AI
+   * works for as its Git author, as the commit would have been (since 0.8.0).
    */
-  async rejectHeld(index: number): Promise<void> {
+  async approveHeld(index: number, by?: Person): Promise<CommitSummary | undefined> {
+    const me = this.noteActor(personActor(by));
+    const held = this.state.held[index];
+    if (!held) throw new UserError('That review is no longer pending.');
+    this.state.held.splice(index, 1);
+    const author = held.by ? this.personOf(held.by) : this.ownKey;
+    return this.commitKeys(new Set(held.keys.map((key) => `${held.section} ${key}`)), held.message, { key: me, agent: held.agent, author });
+  }
+
+  /**
+   * Undoes the agent changes in a held review, as a person's change (by default the own person's),
+   * putting those blocks back as they are at HEAD. A held arrangement (an AI whose commits wait,
+   * since 0.7.4) puts the folders and order back as the last commit has them.
+   */
+  async rejectHeld(index: number, by?: Person): Promise<void> {
+    const actor = personActor(by);
+    const me = this.noteActor(actor);
     const held = this.state.held[index];
     if (!held) throw new UserError('That review is no longer pending.');
     this.state.held.splice(index, 1);
     if (held.section === LAYOUT_CHANGE.section) {
-      const by = new Set(this.makerKeys(LAYOUT_CHANGE.section, LAYOUT_CHANGE.key));
-      for (const key of by) if (isAi(key)) this.tell(key, { what: 'rejected', section: LAYOUT_CHANGE.section, blocks: [] });
-      await this.undoLayout(by);
+      const makers = new Set(this.makerKeys(LAYOUT_CHANGE.section, LAYOUT_CHANGE.key));
+      for (const key of makers) if (isAi(key)) this.tell(key, { what: 'rejected', section: LAYOUT_CHANGE.section, blocks: [], by: me });
+      await this.undoLayout(makers, actor);
       return this.repoChanged();
     }
     const section = this.sections.get(held.section);
@@ -2774,19 +2960,21 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const inHead = new Set(head.map((block) => block.id));
     // Reverting is a partial commit in the other direction: from the working blocks to HEAD.
     const reverse = new Set(held.keys.map((key) => (key.startsWith('removed:') ? blockIdOf(key) : inHead.has(key) ? key : removalKey(key))));
-    this.update(held.section, stagedBlocks(section.blocks, head, (key) => reverse.has(key)), PERSON, { undone: 'rejected' });
+    this.update(held.section, stagedBlocks(section.blocks, head, (key) => reverse.has(key)), actor, { undone: 'rejected' });
   }
 
   /**
    * Undo this commit: turns a commit's changes back into uncommitted changes, credited to the
-   * person, to review and commit. Each section is merged three ways, with the commit as the base,
+   * person who asked (by default the own person), to review and commit. Each section is merged three ways, with the commit as the base,
    * its parent as one side and the text now as the other, so the commit's changes are reversed
    * while anything written since stays as it is. A section the commit made goes, unless someone
    * wrote in it since; one it deleted comes back. A section it moved goes back unless something
    * moved it since, and when nothing changed the arrangement since, the order and folder names go
    * back too. Returns what was done, one line each.
    */
-  async undoCommit(ref: string): Promise<string[]> {
+  async undoCommit(ref: string, by?: Person): Promise<string[]> {
+    const actor = personActor(by);
+    const me = this.noteActor(actor);
     const oid = this.resolveCommit(ref);
     const commit = oid ? this.commits.find((candidate) => candidate.oid === oid) : undefined;
     if (!oid || !commit) throw new UserError(`No commit "${ref}". Use a number from history, such as #3.`);
@@ -2809,46 +2997,46 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       if (was && made && sameBlocks(was, made)) continue;
       const now = this.sections.get(id);
       if (!now) {
-        if (was && !made) lines.push(await this.restoreSection(id, was, parent, before.files.get(id)!, name));
+        if (was && !made) lines.push(await this.restoreSection(id, was, parent, before.files.get(id)!, name, actor));
         else if (was) lines.push(`${id} was deleted since ${name}, so it stays deleted.`);
         continue;
       }
       const { blocks } = mergeBlocks(made ?? [], was ?? [], now.blocks);
       notUndone += changesKept(was ?? [], made ?? [], blocks);
       if (!was && !blocks.length) {
-        await this.deleteSection(id);
+        await this.deleteSection(id, by);
         lines.push(`Removed ${id}, which ${name} made.`);
-      } else if (this.update(id, blocks, PERSON).length) {
+      } else if (this.update(id, blocks, actor).length) {
         lines.push(`Undid ${name}'s changes to ${id}.`);
       }
     }
-    if (trees.before && trees.after) lines.push(...(await this.undoArrangement(before, after, trees.before, trees.after, !arrangedSince, name)));
+    if (trees.before && trees.after) lines.push(...(await this.undoArrangement(before, after, trees.before, trees.after, !arrangedSince, name, actor)));
 
     const agentsBefore = await this.repo.readAt(parent, LAYOUT.agents);
     const agentsAfter = await this.repo.readAt(oid, LAYOUT.agents);
     if (agentsBefore !== agentsAfter) {
       if (this.agents !== agentsAfter) lines.push(`The AI instructions changed since ${name}, so they stay as they are.`);
       else {
-        await this.writeAgents(agentsBefore);
+        await this.writeAgents(agentsBefore, me);
         lines.push(`Put the AI instructions back as they were before ${name}.`);
       }
     }
     if (notUndone) lines.push(`Kept ${notUndone} block(s) that ${name} changed and that were changed again since.`);
     if (!lines.length) lines.push(`Nothing to undo: everything ${name} changed is already as it was before it.`);
-    else for (const [key, record] of Object.entries(this.state.visits ?? {})) if (record.commits?.includes(oid)) this.tell(key, { what: 'reverted', commit: oid });
+    else for (const [key, record] of Object.entries(this.state.visits ?? {})) if (record.commits?.includes(oid)) this.tell(key, { what: 'reverted', commit: oid, by: me });
     this.repoChanged();
     return lines;
   }
 
-  /** A section a commit deleted, back where its parent had it, or beside that if the place is taken. */
-  private async restoreSection(id: string, blocks: Block[], commit: string, rel: string, name: string): Promise<string> {
+  /** A section a commit deleted, back where its parent had it, or beside that if the place is taken, as `actor`'s change. */
+  private async restoreSection(id: string, blocks: Block[], commit: string, rel: string, name: string, actor: PersonActor): Promise<string> {
     const source = parseSection((await this.repo.readAt(commit, rel)) ?? '');
     const used = new Set(this.files.values());
     const folder = folderOf(rel);
     const target = used.has(rel) ? sectionFile(folder, uniqueName(stemOf(rel), (stem) => used.has(sectionFile(folder, stem)))) : rel;
     this.sections.set(id, this.newState([], withFrontMatterId(source.frontMatter, id)));
     this.files.set(id, target);
-    this.update(id, blocks, PERSON);
+    this.update(id, blocks, actor);
     await this.arrangeFromFiles();
     return `Brought back ${id}, which ${name} deleted.`;
   }
@@ -2868,9 +3056,9 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /**
    * Moves sections back to the folders a commit took them from, and puts the order and folder
-   * names back too when `whole`: when nothing changed them since.
+   * names back too when `whole`: when nothing changed them since. All of it is `actor`'s change.
    */
-  private async undoArrangement(before: Snapshot, after: Snapshot, beforeTree: TreeItem[], afterTree: TreeItem[], whole: boolean, name: string): Promise<string[]> {
+  private async undoArrangement(before: Snapshot, after: Snapshot, beforeTree: TreeItem[], afterTree: TreeItem[], whole: boolean, name: string, actor: PersonActor): Promise<string[]> {
     const lines: string[] = [];
     const ops: OrganizeOp[] = [];
     const folders = new Set(outline(this.tree).flatMap((entry) => (entry.kind === 'folder' ? [entry.key] : [])));
@@ -2896,7 +3084,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     }
     if (ops.length) {
       try {
-        await this.organize(ops, PERSON);
+        await this.organize(ops, actor);
         lines.push(`Moved ${moved.join(', ')}.`);
       } catch (error) {
         if (!(error instanceof UserError)) throw error;
@@ -2909,7 +3097,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       if (!sameTree(beforeTree, afterTree)) lines.push(`The folders and order changed again since ${name}, so ${moved.length ? 'only the moves were undone' : 'they stay as they are'}.`);
     } else if (!sameTree(target, this.tree)) {
       this.tree = target;
-      this.touchLayout(PERSON);
+      this.touchLayout(actor);
       await this.writeMeta();
       lines.push(`Put the folders and their order back as they were before ${name}.`);
     }
@@ -2995,7 +3183,8 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     if ((changes.size || (withLayout && layoutPending)) && meta !== this.headMeta) changes.set(LAYOUT.meta, meta);
     if (!changes.size) return undefined;
 
-    const oid = await this.repo.commit(changes, withCredit(message, this.creditFor(staged, by)), this.person);
+    // Its Git author is the person who committed, or the person an AI works for (since 0.8.0).
+    const oid = await this.repo.commit(changes, withCredit(message, this.creditFor(staged, by)), gitAuthor(this.personDetails(by.author) ?? this.own));
     this.state.committedN = Math.max(this.state.committedN ?? 0, staged.n);
     for (const [id, blocks] of committed) this.headSections.set(id, blocks);
     for (const id of [...this.headSections.keys()]) if (!after.has(id)) this.headSections.delete(id);
@@ -3015,20 +3204,32 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   /**
    * Who a commit credits: the AI that made it, and every other AI with a change in what it took,
    * up to the moment it was asked for, the first to change first. Two chats of one app are one
-   * name; an AI from before 0.6.0, whose name isn't known, isn't named.
+   * name; an AI from before 0.6.0, whose name isn't known, isn't named. And every person other than
+   * its Git author whose work it took, their own or their AIs', as co-authors (since 0.8.0).
    */
   private creditFor(staged: Staged, by: Committer): Credit {
-    const firsts = new Map<string, number>();
+    const agents = new Map<string, number>();
+    const people = new Map<string, number>();
+    const first = (firsts: Map<string, number>, key: string, n: number) => {
+      const earlier = firsts.get(key);
+      if (earlier === undefined || n < earlier) firsts.set(key, n);
+    };
     for (const full of staged.keys) {
       for (const change of this.changesOf(slotOf(...splitKey(full)))) {
-        if (change.n > staged.n || !isAi(change.by)) continue;
+        if (change.n > staged.n) continue;
+        const person = this.personOf(change.by);
+        if (person !== by.author) first(people, person, change.n);
+        if (!isAi(change.by)) continue;
         const name = this.nameOf(change.by);
-        const first = firsts.get(name);
-        if (name !== by.agent && (first === undefined || change.n < first)) firsts.set(name, change.n);
+        if (name !== by.agent) first(agents, name, change.n);
       }
     }
-    const coAgents = [...firsts].sort((a, b) => a[1] - b[1]).map(([name]) => name);
-    return by.agent ? { agent: by.agent, coAgents } : { coAgents };
+    const inOrder = (firsts: Map<string, number>) => [...firsts].sort((a, b) => a[1] - b[1]).map(([key]) => key);
+    const coAuthors = inOrder(people).flatMap((key) => {
+      const person = this.personDetails(key);
+      return person ? [gitAuthor(person)] : [];
+    });
+    return { ...(by.agent ? { agent: by.agent } : {}), coAgents: inOrder(agents), ...(coAuthors.length ? { coAuthors } : {}) };
   }
 
   /**
@@ -3059,8 +3260,8 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   /** Drops bookkeeping for changes that are no longer pending. */
   private forgetCommitted(): void {
     const pending = new Set(this.pending().map((change) => `${change.section} ${change.key}`));
-    this.state.excluded = this.state.excluded.filter((key) => pending.has(key));
-    this.keepTicked((this.state.ticked ?? []).filter((key) => pending.has(key)));
+    this.state.leftOut = keepEach(this.state.leftOut, (keys) => keys.filter((key) => pending.has(key)));
+    this.state.tickedBy = keepEach(this.state.tickedBy, (keys) => keys.filter((key) => pending.has(key)));
     this.state.held = this.state.held.filter((item) => item.keys.some((key) => pending.has(`${item.section} ${key}`)));
     for (const [section, makers] of Object.entries(this.state.makers)) {
       for (const blockId of Object.keys(makers)) {
@@ -3071,17 +3272,28 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       this.forgetChanges(LAYOUT_KEY);
       delete this.state.moves;
     }
+    if (!pending.has(INSTRUCTIONS_KEY)) this.forgetChanges(INSTRUCTIONS_KEY);
     for (const slot of [...this.numbered.keys()]) if (!this.storedMakers(slot)) this.numbered.delete(slot);
-    // Names are kept only for AIs that still have uncommitted changes, whose recent changes a chat may be told of, or whose version is kept for the person.
+    // Names are kept only for AIs that still have uncommitted changes, whose recent changes a chat may be told of, or whose version is kept for a person.
     const named = new Set([
       ...Object.values(this.state.makers).flatMap((blocks) => Object.values(blocks).flat()),
       ...(this.state.layout ?? []),
+      ...(this.state.instructions ?? []),
       ...this.changeLog.makers(),
-      ...(this.state.conflicts ?? []).map((record) => record.by),
+      ...(this.state.conflicts ?? []).flatMap((record) => [record.by, record.for, record.savedBy].filter((key): key is string => key !== undefined)),
+      ...Object.values(this.state.moves ?? {}).map((move) => move.by),
+      ...Object.values(this.state.visits ?? {}).flatMap((visit) => [...(visit.heard ?? []).map((note) => note.by), ...(visit.went ?? []).map((went) => went.by)].filter((key): key is string => key !== undefined)),
     ]);
     const names = Object.entries(this.state.names ?? {}).filter(([key]) => named.has(key));
     if (names.length) this.state.names = Object.fromEntries(names);
     else delete this.state.names;
+    // People and the person each AI works for, likewise (since 0.8.0); the own person always.
+    const apps = new Set([...named].filter(isAi).map(connectionKey));
+    const aiPeople = Object.entries(this.state.aiPeople ?? {}).filter(([app]) => apps.has(app));
+    if (aiPeople.length) this.state.aiPeople = Object.fromEntries(aiPeople);
+    else delete this.state.aiPeople;
+    const people = new Set([this.ownKey, ...[...named].filter(isPerson), ...aiPeople.map(([, person]) => person)]);
+    this.state.people = Object.fromEntries(Object.entries(this.state.people ?? {}).filter(([key]) => people.has(key)));
   }
 
   private draftMessage(keys: Set<string>): string {
@@ -3135,16 +3347,19 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       else this.forgetChanges(`${id} ${blockId}`);
     }
     for (const blockId of differed) if (!differs.has(blockId) && !credited.has(blockId)) this.forgetChanges(`${id} ${blockId}`);
+    // A tick someone gave this change was for the version they saw: anyone else's change ends it.
+    this.untick(
+      [...credited].flatMap((blockId) => [`${id} ${blockId}`, `${id} ${removalKey(blockId)}`]),
+      key,
+    );
     if (actor.kind === 'agent') {
-      // A tick the person gave an AI's work in progress was for the version they saw.
-      this.untick([...credited].flatMap((blockId) => [`${id} ${blockId}`, `${id} ${removalKey(blockId)}`]));
       this.useBlocks(connectionKey(key), changed.length, now);
       for (const blockId of changed) this.watchReverts(id, blockId, key, n, now);
     }
-    // The person put blocks back as the last commit has them: the AIs whose changes those were are told.
+    // A person put blocks back as the last commit has them: the AIs whose changes those were are told who.
     for (const [blockId, makers] of earlier ?? []) {
       if (differs.has(blockId) || told?.has(blockId)) continue;
-      for (const key of new Set(makers)) if (key.startsWith('ai:')) this.tell(key, { what: undone, section: id, blocks: [blockId] });
+      for (const maker of new Set(makers)) if (isAi(maker)) this.tell(maker, { what: undone, section: id, blocks: [blockId], by: key });
     }
 
     this.scheduleWrite(id);
@@ -3169,7 +3384,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const n = this.nextChange();
     this.noteChange(LAYOUT_KEY, key, n);
     this.changeLog.recordArrangement(key, n, Date.now());
-    if (actor.kind === 'agent') this.untick([LAYOUT_KEY]);
+    this.untick([LAYOUT_KEY], key);
   }
 
   /** The next number on the change count, which orders every change to blocks and to the arrangement. */
@@ -3177,28 +3392,33 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     return (this.state.changeCount = (this.state.changeCount ?? 0) + 1);
   }
 
-  /** Forgets the person's ticks on these changes. */
-  private untick(keys: readonly string[]): void {
-    if (!this.state.ticked) return;
+  /**
+   * Forgets the ticks people gave these changes, `by` having changed them: every person's when an AI
+   * did (each tick was for an AI's work as it was then), everyone else's when a person did.
+   */
+  private untick(keys: readonly string[], by: string): void {
+    if (!this.state.tickedBy) return;
     const gone = new Set(keys);
-    this.keepTicked(this.state.ticked.filter((key) => !gone.has(key)));
+    this.state.tickedBy = keepEach(this.state.tickedBy, (ticked, person) => (person === by ? ticked : ticked.filter((key) => !gone.has(key))));
   }
 
   // ---------------------------------------------------------------------------
   // Who changed what since the last commit: makers in local state, numbered changes in memory
 
-  /** A slot's makers as local state keeps them: a block's, by `section blockId`, or the arrangement's. */
+  /** A slot's makers as local state keeps them: a block's, by `section blockId`, the arrangement's, or the AI instructions' (since 0.8.0). */
   private storedMakers(slot: string): string[] | undefined {
     if (slot === LAYOUT_KEY) return this.state.layout;
+    if (slot === INSTRUCTIONS_KEY) return this.state.instructions;
     const [section, block] = splitKey(slot);
     return this.state.makers[section]?.[block];
   }
 
   /** Keeps a slot's makers in local state, or forgets them when there are none. */
   private storeMakers(slot: string, makers: string[] | undefined): void {
-    if (slot === LAYOUT_KEY) {
-      if (makers?.length) this.state.layout = makers;
-      else delete this.state.layout;
+    if (slot === LAYOUT_KEY || slot === INSTRUCTIONS_KEY) {
+      const field = slot === LAYOUT_KEY ? 'layout' : 'instructions';
+      if (makers?.length) this.state[field] = makers;
+      else delete this.state[field];
       return;
     }
     const [section, block] = splitKey(slot);
@@ -3253,11 +3473,64 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     return [...firsts].sort((a, b) => a[1] - b[1]).map(([key]) => key);
   }
 
-  /** An actor's maker key; an AI's name is kept with it, so its changes can be named. */
+  /** An actor's maker key; an AI's name is kept with it, so its changes can be named, and whoever it is, as noteActor. */
   private noteMaker(actor: Actor): string {
-    const key = makerKey(actor);
+    const key = this.noteActor(actor);
     if (actor.kind === 'agent') this.state.names = { ...this.state.names, [key]: actor.agent };
     return key;
+  }
+
+  // ---------------------------------------------------------------------------
+  // People (since 0.8.0)
+
+  /** An actor's maker key: a person's, or the own person's when nobody is named; an AI's by its connection and visit. */
+  private keyOf(actor: Actor): string {
+    return actor.kind === 'agent' ? aiKey(actor) : this.personKey(actor.person);
+  }
+
+  /** A person's maker key: by their GitHub number, or the own person's for one without (a laptop's) or nobody named. */
+  private personKey(person?: Person): string {
+    return person?.id ? `${PERSON_PREFIX}${person.id}` : this.ownKey;
+  }
+
+  /**
+   * An actor's maker key, keeping what the host says of them: a person's name, email and username,
+   * so commits and replies name them; and for an AI, the person it works for.
+   */
+  private noteActor(actor: Actor): string {
+    const key = this.keyOf(actor);
+    const person = actor.person;
+    const personKey = actor.kind === 'agent' ? (person ? this.personKey(person) : undefined) : key;
+    // The own person's details are the host's, kept as the notebook opens (upgradeState).
+    if (person && personKey && personKey !== this.ownKey) {
+      const kept = this.state.people?.[personKey];
+      const fresh: Person = { name: person.name, email: person.email, ...(person.id ? { id: person.id } : {}), ...(person.login ? { login: person.login } : {}) };
+      if (!kept || JSON.stringify(kept) !== JSON.stringify(fresh)) {
+        this.state.people = { ...this.state.people, [personKey]: fresh };
+        this.repoChanged();
+      }
+    }
+    if (actor.kind === 'agent' && personKey) {
+      const app = connectionKey(key);
+      if (this.state.aiPeople?.[app] !== personKey) {
+        this.state.aiPeople = { ...this.state.aiPeople, [app]: personKey };
+        this.repoChanged();
+      }
+    }
+    return key;
+  }
+
+  /** Whose a maker's work is, by a person's maker key: the person's own, or for an AI the person it works for, the own person where that isn't known. */
+  private personOf(key: string): string {
+    if (isPerson(key)) return key;
+    if (isAi(key)) return this.state.aiPeople?.[connectionKey(key)] ?? this.ownKey;
+    return this.ownKey; // an AI from before 0.6.0, when there was one person
+  }
+
+  /** A person as commits name them, by their maker key, when they are known here. */
+  private personDetails(key: string): Person | undefined {
+    if (key === this.ownKey) return this.own;
+    return this.state.people?.[key];
   }
 
   /**
@@ -3285,16 +3558,16 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /**
    * Takes a section out of the working state and returns where its file was. Its removal is the
-   * person's, even where an agent edited its blocks, so an agent's commit never commits a deletion
-   * the agent didn't make.
+   * person's who deleted it, `by`, even where an agent edited its blocks, so an agent's commit never
+   * commits a deletion the agent didn't make.
    */
-  private dropSection(id: string): string {
+  private dropSection(id: string, by: string): string {
     const rel = this.files.get(id)!;
     clearTimeout(this.writeTimers.get(id));
     this.writeTimers.delete(id);
     const n = this.nextChange();
-    for (const block of this.blocksAtHead(id)) this.noteChange(`${id} ${block.id}`, PERSON_KEY, n);
-    this.changeLog.recordDeletedSection(id, PERSON_KEY, Date.now());
+    for (const block of this.blocksAtHead(id)) this.noteChange(`${id} ${block.id}`, by, n);
+    this.changeLog.recordDeletedSection(id, by, Date.now());
     this.sections.delete(id);
     this.files.delete(id);
     this.onDisk.delete(id);
@@ -3777,16 +4050,63 @@ function withoutId({ id: _id, ...version }: Block): Omit<Block, 'id'> {
   return version;
 }
 
-/** An actor's maker key: the person, or an AI by its connection, with its visit when it passed one (`ai:<connection>#v7k2`). */
-function makerKey(actor: Actor): string {
-  if (actor.kind === 'person') return PERSON_KEY;
+/**
+ * Renames a maker key everywhere local state keeps one (since 0.8.0, for the upgrade of a cloud
+ * room's plain `person` to its owner's number): makers, the arrangement's and the instructions',
+ * kept versions, moves, what chats are told, and each person's own records.
+ */
+function renameMaker(state: LocalState, from: string, to: string): void {
+  const swap = (key: string) => (key === from ? to : key);
+  const list = (keys: string[] | undefined) => keys && keys.reduce<string[]>((makers, key) => lastMaker(makers, swap(key)), []);
+  for (const blocks of Object.values(state.makers)) for (const [block, keys] of Object.entries(blocks)) blocks[block] = list(keys)!;
+  if (state.layout) state.layout = list(state.layout);
+  if (state.instructions) state.instructions = list(state.instructions);
+  for (const record of state.conflicts ?? []) {
+    record.by = swap(record.by);
+    if (record.for !== undefined) record.for = swap(record.for);
+    if (record.savedBy !== undefined) record.savedBy = swap(record.savedBy);
+  }
+  for (const move of Object.values(state.moves ?? {})) move.by = swap(move.by);
+  for (const visit of Object.values(state.visits ?? {})) {
+    for (const note of visit.heard ?? []) if (note.by !== undefined) note.by = swap(note.by);
+    for (const went of visit.went ?? []) went.by = swap(went.by);
+  }
+  const moved = <T>(records: Record<string, T> | undefined, join: (kept: T, old: T) => T): Record<string, T> | undefined => {
+    if (!records || !(from in records)) return records;
+    const { [from]: old, ...rest } = records;
+    return { ...rest, [to]: rest[to] === undefined ? old! : join(rest[to]!, old!) };
+  };
+  state.leftOut = moved(state.leftOut, (kept, old) => [...new Set([...kept, ...old])]);
+  state.tickedBy = moved(state.tickedBy, (kept, old) => [...new Set([...kept, ...old])]);
+  state.visitedBy = moved(state.visitedBy, (kept, old) => Math.max(kept, old));
+  state.people = moved(state.people, (kept) => kept);
+  if (state.aiPeople) for (const [app, person] of Object.entries(state.aiPeople)) state.aiPeople[app] = swap(person);
+}
+
+/** An AI's maker key: its connection, with its visit when it passed one (`ai:<connection>#v7k2`). */
+function aiKey(actor: AgentActor): string {
   return actor.visit ? `ai:${actor.connection}#${actor.visit}` : `ai:${actor.connection}`;
+}
+
+/** A person at work: the one named, or with nobody named, the notebook's own person. */
+function personActor(person?: Person): PersonActor {
+  return person ? { kind: 'person', person } : { kind: 'person' };
+}
+
+/** Whether a maker key is a person's: plain `person`, or `person:<GitHub number>` (since 0.8.0). */
+function isPerson(key: string): boolean {
+  return key === PERSON_KEY || key.startsWith(PERSON_PREFIX);
+}
+
+/** A person's GitHub number from their maker key; none for plain `person`. */
+function personIdOf(key: string): string | undefined {
+  return key.startsWith(PERSON_PREFIX) ? key.slice(PERSON_PREFIX.length) : undefined;
 }
 
 /** An AI as its app's shared visit, v0, whatever visit it came with. */
 function sharedVisit(agent: AgentRef): AgentActor {
-  const { agent: name, connection } = agentActor(agent);
-  return { kind: 'agent', agent: name, connection };
+  const { agent: name, connection, person } = agentActor(agent);
+  return { kind: 'agent', agent: name, connection, ...(person ? { person } : {}) };
 }
 
 /** The app a maker key belongs to: the key of its connection's shared visit, v0. */
@@ -3946,8 +4266,25 @@ function blocksOf(text: string | undefined): Block[] {
   return parseSection(text ?? '').blocks;
 }
 
-/** The editor acts for the person, and so does undo. */
-const PERSON = { kind: 'person' } as const;
+/** A person as a Git author or co-author: their name and email, which is all Git keeps. */
+function gitAuthor({ name, email }: Person): Person {
+  return { name, email };
+}
+
+/** Records by person with one person's list set, or theirs dropped when it is empty; undefined when none is left. */
+function keepFor<T>(records: Record<string, T[]> | undefined, key: string, list: T[]): Record<string, T[]> | undefined {
+  const { [key]: _old, ...rest } = records ?? {};
+  const kept = list.length ? { ...rest, [key]: list } : rest;
+  return Object.keys(kept).length ? kept : undefined;
+}
+
+/** Records by person, each list changed by `change`, without those left empty; undefined when none is left. */
+function keepEach<T>(records: Record<string, T[]> | undefined, change: (list: T[], key: string) => T[]): Record<string, T[]> | undefined {
+  const kept = Object.entries(records ?? {})
+    .map(([key, list]) => [key, change(list, key)] as const)
+    .filter(([, list]) => list.length);
+  return kept.length ? Object.fromEntries(kept) : undefined;
+}
 
 /**
  * How many of the blocks a commit changed (`was` → `made`) aren't back as they were in `result`:

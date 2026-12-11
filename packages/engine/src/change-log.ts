@@ -21,7 +21,7 @@ export const LOG_DIR = `${LAYOUT.local}/log`;
 export interface LogEntry {
   /** Its number on the notebook's change count, which orders every change. */
   n: number;
-  /** Who made it, by maker key: `person`, or an AI as `ai:<connection>` with its visit. */
+  /** Who made it, by maker key: a person (`person:<number>`, or plain `person` on a laptop), or an AI as `ai:<connection>` with its visit. */
   by: string;
   /** When, in milliseconds since 1970. */
   at: number;
@@ -191,6 +191,31 @@ export class ChangeLog {
   firstAdded(section: string): LogEntry | undefined {
     const added = Object.values(this.sections.get(section)?.blocks ?? {}).flatMap((entries) => entries.filter((entry) => entry.how === 'added'));
     return added.sort((a, b) => a.n - b.n)[0];
+  }
+
+  /**
+   * Renames a maker in every entry, as when a cloud room's plain `person` becomes its owner's
+   * `person:<number>` (since 0.8.0). Returns whether anything changed.
+   */
+  renameMaker(from: string, to: string): boolean {
+    let renamed = false;
+    for (const [section, log] of this.sections) {
+      let here = false;
+      for (const entries of Object.values(log.blocks)) {
+        for (const entry of entries) {
+          if (entry.by !== from) continue;
+          entry.by = to;
+          here = true;
+        }
+      }
+      if (log.deleted?.by === from) {
+        log.deleted.by = to;
+        here = true;
+      }
+      if (here) this.touched(section);
+      renamed ||= here;
+    }
+    return renamed;
   }
 
   /** Everyone with a change in the log, by maker key, so their names are kept for replies. */

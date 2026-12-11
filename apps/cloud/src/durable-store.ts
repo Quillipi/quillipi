@@ -32,10 +32,15 @@ export const CHUNK_BYTES = 512 * 1024;
  * keeps in them (the working files, the engine's local state, the mirror's state). 1 is the shape
  * rooms kept from step 2.4, including those from before it was recorded. 2 (0.6.0): the engine's
  * local state names each uncommitted block's makers by their connection (`makers`, which version 1
- * called `touches`), and the engine moves a room's state forward when it opens it. A release that
- * changes the shape raises this and moves older rooms forward when it opens them.
+ * called `touches`), and the engine moves a room's state forward when it opens it. 3 (0.8.0): a
+ * person is a maker by their GitHub number, `person:<number>`, where `person` stood for the one
+ * owner, and what each person left out, ticked and last visited is kept per person; the engine
+ * renames the owner's `person` everywhere in local state and the change log when it opens the room
+ * (engine.ts, upgradeState). An older release would read `person:<number>` as an AI's key and could
+ * commit a person's words as an AI, so it must refuse the room. A release that changes the shape
+ * raises this and moves older rooms forward when it opens them.
  */
-export const ROOM_STORAGE = 2;
+export const ROOM_STORAGE = 3;
 
 /** A table every version keeps, holding the storage version under the key `storage`. */
 const META = 'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)';

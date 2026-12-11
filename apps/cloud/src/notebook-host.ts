@@ -7,7 +7,7 @@
  * the notebook's card on Home, sent at most every few seconds.
  */
 import type { Actor, AgentRef, AiMode, BackupState, NotebookSummary, PendingChange, Person, RecentEdit, SectionMark, ServerMessage, TreeItem } from '@inklog/core';
-import { EditorApi, type EditorCall, type EditorReply, Engine, LAYOUT, UserError, initNotebook, runTool } from '@inklog/engine';
+import { EditorApi, type EditorCall, type EditorReply, Engine, LAYOUT, type Update, UserError, initNotebook, runTool } from '@inklog/engine';
 import type { DurableStore } from './durable-store.js';
 import type { Directory } from './library.js';
 import type { Mirror } from './mirror.js';
@@ -46,10 +46,11 @@ export interface NotebookHostOptions {
   /** Asks for flushReport() to run no later than `time` (the Durable Object's alarm). */
   schedule?: (time: number) => Promise<void>;
   /**
-   * Sends a message to every open editor but `except`: a section changed elsewhere, or the
-   * notebook's info. In a Durable Object, its hibernating WebSockets.
+   * Sends an update to every open editor but `except`: a section changed elsewhere, or the
+   * notebook's info, each as its own person sees it (Update, since 0.8.0). In a Durable Object, its
+   * hibernating WebSockets, each of which keeps its person.
    */
-  broadcast?: (message: ServerMessage, except?: unknown) => void;
+  broadcast?: (update: Update, except?: unknown) => void;
   now?: () => number;
 }
 
@@ -74,6 +75,11 @@ export class NotebookHost {
   constructor(
     readonly store: DurableStore,
     readonly name: string,
+    /**
+     * The Quillipi's owner, with their GitHub number and username where they are set up: the
+     * notebook's own person, whom its engine knows by that number (since 0.8.0), and who makes a
+     * new notebook's first commit.
+     */
     private readonly person: Person,
     /** The GitHub mirror, when the GitHub App is set up. */
     readonly mirror?: Mirror,
@@ -141,31 +147,33 @@ export class NotebookHost {
   }
 
   /**
-   * One call from the editor (editor-api.ts), the same calls the laptop answers. Like a tool call,
-   * everything it changed is saved before the reply goes back, and a commit is then pushed.
+   * One call from the editor (editor-api.ts), the same calls the laptop answers, by `by`, the person
+   * signed in (since 0.8.0). Like a tool call, everything it changed is saved before the reply goes
+   * back, and a commit is then pushed.
    */
-  async editorCall(call: EditorCall, sharedInstructions?: string): Promise<EditorReply> {
+  async editorCall(call: EditorCall, by: Person, sharedInstructions?: string): Promise<EditorReply> {
     await this.mirror?.ready();
     const editor = await this.editor();
     this.shared = sharedInstructions;
     try {
-      return await editor.call(call);
+      return await editor.call(call, by);
     } finally {
       await this.settle();
     }
   }
 
   /**
-   * A message from an open editor's live connection, `from`: its reply, or nothing. The reply goes
-   * to `send` the moment it is worked out, before anything else can happen in the room, so a save's
-   * answer always reaches the editor before news of a change made after it: the editor relies on
-   * that to know which changes its save took in (core/after-save.ts). Saves are not flushed one by
-   * one; the engine writes a section 300 ms after its last change, and a room doesn't nap while
-   * that timer waits. The typing signal has no reply and changes nothing to report.
+   * A message from an open editor's live connection, `from`, whose person is `by` (since 0.8.0): its
+   * reply, or nothing. The reply goes to `send` the moment it is worked out, before anything else
+   * can happen in the room, so a save's answer always reaches the editor before news of a change
+   * made after it: the editor relies on that to know which changes its save took in
+   * (core/after-save.ts). Saves are not flushed one by one; the engine writes a section 300 ms after
+   * its last change, and a room doesn't nap while that timer waits. The typing signal has no reply
+   * and changes nothing to report.
    */
-  async editorMessage(text: string, from: unknown, send?: (reply: ServerMessage) => void): Promise<ServerMessage | undefined> {
+  async editorMessage(text: string, from: unknown, by: Person, send?: (reply: ServerMessage) => void): Promise<ServerMessage | undefined> {
     await this.mirror?.ready();
-    const reply = (await this.editor()).receive(text, from);
+    const reply = (await this.editor()).receive(text, from, by);
     if (!reply) return undefined;
     send?.(reply);
     await this.reportSoon();
@@ -178,7 +186,8 @@ export class NotebookHost {
       await this.mirror?.step();
     } finally {
       await this.reportSoon();
-      if (this.editorApi) this.options.broadcast?.({ type: 'repo', info: this.editorApi.info() });
+      const editor = this.editorApi;
+      if (editor) this.options.broadcast?.((viewer) => ({ type: 'repo', info: editor.info(viewer) }));
     }
   }
 
@@ -266,7 +275,7 @@ export class NotebookHost {
     if ((await this.store.read(LAYOUT.meta)) === undefined) {
       await initNotebook(this.store, { name: this.name, person: this.person });
     }
-    const engine = await Engine.fromStore(this.store, this.name);
+    const engine = await Engine.fromStore(this.store, this.name, { owner: this.person });
     engine.on('section', ({ id, actor }) => this.noteEdit(id, actor));
     this.editorApi = new EditorApi(engine, {
       // The editor shows how the backup stands, beside the notebook's info.
@@ -280,7 +289,8 @@ export class NotebookHost {
 
   /** Remembers who edited a section and when, in the room's own storage, so a nap doesn't forget it. */
   private noteEdit(id: string, actor: Actor): void {
-    const edit = { id, by: actor.kind === 'agent' ? actor.agent : this.person.name, agent: actor.kind === 'agent', at: (this.options.now ?? Date.now)() };
+    const by = actor.kind === 'agent' ? actor.agent : (actor.person ?? this.person).name;
+    const edit = { id, by, agent: actor.kind === 'agent', at: (this.options.now ?? Date.now)() };
     const kept = [edit, ...this.recentEdits().filter((earlier) => earlier.id !== id)].slice(0, RECENT_KEPT);
     this.store.setMeta(RECENT_KEY, JSON.stringify(kept));
   }

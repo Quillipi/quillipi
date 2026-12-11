@@ -4,6 +4,36 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.8.0 (2026-12-11)
+
+**People in the engine**: every change, commit, kept version and undo now belongs to a person, by
+their GitHub account, or to an AI working for one. This is what Teams is built on; with one person,
+you, nothing on screen changes.
+
+- **Each person's own changes.** Every uncommitted block records the people who changed it, by their
+  GitHub account's number, and each AI by its connection, with the person it works for. Your commit
+  takes your own changes and your AIs' by default, as before, while a change someone else made,
+  alone or with you, starts unticked until you tick it. What each person leaves out, ticks and last
+  saw is kept for them alone, and someone else changing a change you ticked unticks it again.
+- **Commits name their people.** A commit is made as the person who committed, and an AI's commit,
+  or one held for review and then approved, as the person the AI works for. Every other person whose
+  work it holds gets a `Co-authored-by: Name <email>` line after the InkLog-Agent lines, which GitHub
+  shows as a co-author, and History says `Karan with Priya (ChatGPT)`. An AI still commits only the
+  blocks no person also changed, and its reply names the people it left them for.
+- **Kept versions and undo per person.** Where two people's saves change the same words, the
+  earlier writer's version is kept for them; an AI's is kept, as before, for the person whose save
+  replaced it, and the AI is told who. Every undo, approval and rejection is the person's who did
+  it, and the AIs whose work it took out are told their name. An AI is told who is typing in a
+  block (`Priya is typing in it now`), and `here now` lists each person typing.
+- **Each live connection knows its person.** Quillipi tells a notebook who is signed in on every
+  call, saying so itself whatever the browser sends, and a notebook answers nothing that doesn't
+  say. An editor left open from before the update reconnects on its own.
+- **Upgrade: every notebook moves to storage version 3** (the library stays at 2). When a notebook
+  first opens, your changes and choices in it become yours by your GitHub account, uncommitted work
+  included. Going back to 0.7.4 afterwards leaves your notebooks closed, saying why, until you update
+  again; nothing is lost. Nothing to set up. The laptop program is unchanged for you: its one person
+  is the folder's Git settings, as before.
+
 ## 0.7.4 (2026-12-10)
 
 **What each AI may do, and where**: every AI app and access key has a mode and the notebooks it may

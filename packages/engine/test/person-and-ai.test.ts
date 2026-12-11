@@ -45,7 +45,7 @@ class Window {
   /** The person changes a block's text, or deletes it with null, telling Quillipi they are typing there. */
   type(id: string, text: string | null): void {
     this.current = text === null ? this.current.filter((block) => block.id !== id) : this.current.map((block) => (block.id === id ? { ...block, text } : block));
-    if (this.online) this.api.receive(JSON.stringify({ type: 'typing', section: 'plan', blocks: [id] }), this);
+    if (this.online) this.api.receive(JSON.stringify({ type: 'typing', section: 'plan', blocks: [id] }), this, KARAN);
   }
 
   /** A save, as the editor sends it; `answer` runs the reply's rules, or the save stays on its way. */
@@ -53,7 +53,7 @@ class Window {
     if (!this.online) throw new Error('offline');
     const sent = { blocks: this.current, base: this.synced.blocks, pinned: [...this.pins.keys()] };
     const message = { type: 'save', request: this.request++, section: 'plan', base: this.synced.version, blocks: sent.blocks, ...(this.pins.size ? { from: [...this.pins.values()] } : {}) };
-    const reply = this.api.receive(JSON.stringify(message), this) as Extract<ServerMessage, { type: 'saved' }>;
+    const reply = this.api.receive(JSON.stringify(message), this, KARAN) as Extract<ServerMessage, { type: 'saved' }>;
     expect(reply.type).toBe('saved');
     return { sent, reply };
   }
@@ -114,7 +114,8 @@ async function planned(windows = 1) {
   const [, intro, second] = engine.section('plan')!.blocks.map((block) => block.id);
   const api = new EditorApi<Window>(engine);
   const open = Array.from({ length: windows }, () => new Window(api));
-  api.listen((message, except) => {
+  api.listen((update, except) => {
+    const message = update(KARAN);
     if (message.type !== 'section' || message.section !== 'plan') return;
     for (const window of open) if (window !== except && window.online) window.heard.push({ version: message.version, blocks: message.blocks });
   });
@@ -180,9 +181,9 @@ describe('the typing signal', () => {
 
   it('ignores blocks a section does not have, and sections that are not there', async () => {
     const { engine, api, ids } = await planned();
-    api.receive(JSON.stringify({ type: 'typing', section: 'plan', blocks: ['notthere', 42] }), undefined as never);
-    api.receive(JSON.stringify({ type: 'typing', section: 'nope', blocks: [ids.intro] }), undefined as never);
-    expect(api.receive(JSON.stringify({ type: 'typing', section: 'plan', blocks: 'all' }), undefined as never)).toBeUndefined();
+    api.receive(JSON.stringify({ type: 'typing', section: 'plan', blocks: ['notthere', 42] }), undefined as never, KARAN);
+    api.receive(JSON.stringify({ type: 'typing', section: 'nope', blocks: [ids.intro] }), undefined as never, KARAN);
+    expect(api.receive(JSON.stringify({ type: 'typing', section: 'plan', blocks: 'all' }), undefined as never, KARAN)).toBeUndefined();
     expect(await edit(engine, CLAUDE, 'vcla1', ids.intro, now(engine, ids.intro)!, 'Fine.')).toMatch(/^✓/);
   });
 });
@@ -390,10 +391,19 @@ describe('versions kept for the person', () => {
   it('lists them without their text, gives one in full, and lets the person dismiss it', async () => {
     const { engine, api, ids } = await clashed();
     const [kept] = engine.info().conflicts!;
-    expect(kept).toEqual({ id: expect.stringMatching(/^[a-z2-9]{8}$/), section: 'plan', block: ids.intro, after: ids.heading, how: 'replaced', by: { kind: 'agent', name: 'Claude via claude.ai' }, at: Date.parse('2026-12-07T10:02:00Z') });
+    expect(kept).toEqual({
+      id: expect.stringMatching(/^[a-z2-9]{8}$/),
+      section: 'plan',
+      block: ids.intro,
+      after: ids.heading,
+      how: 'replaced',
+      by: { kind: 'agent', name: 'Claude via claude.ai' },
+      savedBy: { kind: 'person', name: 'Karan' },
+      at: Date.parse('2026-12-07T10:02:00Z'),
+    });
     const call = (method: string, address: string, body = '') => {
       const [path, query = ''] = address.split('?');
-      return api.call({ method, path: path!, query: new URLSearchParams(query), body: async () => new TextEncoder().encode(body) });
+      return api.call({ method, path: path!, query: new URLSearchParams(query), body: async () => new TextEncoder().encode(body) }, KARAN);
     };
     expect(await call('GET', `conflict?id=${kept!.id}`)).toMatchObject({ status: 200, json: { theirs: { id: ids.intro, type: 'p', text: 'Quillipi is rapid0 and cheap for small teams.' }, base: { id: ids.intro, text: INTRO } } });
     expect(await call('POST', 'conflict', JSON.stringify({ id: kept!.id }))).toEqual({ status: 200, json: { ok: true } });
@@ -517,7 +527,7 @@ describe('saves with starting versions', () => {
   it('refuses a save whose starting versions are not blocks, and changes nothing', async () => {
     const { api, engine } = await planned();
     const before = engine.section('plan')!;
-    const reply = api.receive(JSON.stringify({ type: 'save', request: 7, section: 'plan', base: before.version, blocks: before.blocks, from: [{ id: 1 }] }), undefined as never);
+    const reply = api.receive(JSON.stringify({ type: 'save', request: 7, section: 'plan', base: before.version, blocks: before.blocks, from: [{ id: 1 }] }), undefined as never, KARAN);
     expect(reply).toEqual({ type: 'error', request: 7, error: 'That save’s starting versions were not a list of blocks.' });
     expect(engine.section('plan')).toEqual(before);
   });

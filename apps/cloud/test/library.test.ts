@@ -271,3 +271,44 @@ describe("the library's storage version", () => {
     expect(library.actorFor({ person: '583231', client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' })).toMatchObject({ kind: 'agent', agent: 'ChatGPT' });
   });
 });
+
+describe('the people (0.8.0)', () => {
+  const OWNER = { GITHUB_USER_ID: '583231', GITHUB_USER_LOGIN: 'OctoCat', OWNER_NAME: 'The Octocat', OWNER_EMAIL: '583231+OctoCat@users.noreply.github.com' };
+
+  it('keeps the owner as the first person, from the settings, the Worker’s winning, and follows changes to them', () => {
+    const sql = nodeSql();
+    const first = new Library(sql, { rooms: rooms().stub });
+    first.keepSettings({});
+    expect(first.person('583231')).toBeUndefined();
+    first.keepSettings(OWNER);
+    expect(first.person('583231')).toEqual({ id: '583231', login: 'OctoCat', name: 'The Octocat', email: '583231+OctoCat@users.noreply.github.com' });
+    // Kept in the library, so a Worker with none of them still has its owner; a Worker variable wins over what is kept.
+    const again = new Library(sql, { rooms: rooms().stub });
+    again.keepSettings({ OWNER_NAME: 'Octo Cat' });
+    expect(again.person('583231')).toMatchObject({ name: 'Octo Cat', login: 'OctoCat' });
+    expect(again.person('1234')).toBeUndefined();
+    // The people are a new table, which leaves the storage version as it was: 0.7.4 still opens the library.
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('2');
+  });
+
+  it('keeps the owner once the setup is done', () => {
+    const shelf = library();
+    shelf.keepSettings({});
+    const setup = shelf.startSetup({ step: 'organization' } as never);
+    expect(shelf.finishSetup(setup, OWNER)).toBe(true);
+    expect(shelf.person('583231')).toMatchObject({ name: 'The Octocat' });
+  });
+
+  it('names the person signed in for a notebook’s room only when the notebook is here, and the person an AI works for', async () => {
+    const shelf = library();
+    shelf.keepSettings(OWNER);
+    expect(shelf.personFor('plan', '583231')).toBeUndefined();
+    await shelf.create({ title: 'Plan', by: 'The Octocat' });
+    expect(shelf.personFor('plan', '583231')).toMatchObject({ id: '583231', name: 'The Octocat' });
+    expect(shelf.personFor('plan', '1234')).toBeUndefined();
+    const { actor } = shelf.access({ person: '583231', client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' });
+    expect(actor).toMatchObject({ kind: 'agent', agent: 'ChatGPT', person: { id: '583231', name: 'The Octocat', email: OWNER.OWNER_EMAIL } });
+    // An AI whose person isn't known here works for the notebook's own person.
+    expect(shelf.access({ person: 'owner', client: 'https://claude.ai/oauth/client.json', app: 'Claude' }).actor).not.toHaveProperty('person');
+  });
+});

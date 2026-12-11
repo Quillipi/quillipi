@@ -6,23 +6,35 @@
  *
  *     InkLog-Agent: ChatGPT
  *     InkLog-Co-Agent: Claude via claude.ai
+ *     Co-authored-by: Priya Shah <1234+priya@users.noreply.github.com>
  *
  * `InkLog-Agent` names the AI that made the commit; each `InkLog-Co-Agent` names another AI whose
  * changes it holds. A person's commit that holds AIs' work has only the co-agent lines. Commits
  * from before 0.6.2 have one InkLog-Agent line, which reads the same way.
+ *
+ * `Co-authored-by` names each other person whose work the commit holds, their own or their AIs'
+ * (since 0.8.0): the commit's Git author is whoever made it, and GitHub shows these people beside
+ * them, as it does for any commit with these lines.
  */
+import type { Person } from './protocol.js';
 
 export interface Credit {
   /** The AI that made the commit; none when a person made it. */
   agent?: string;
   /** Other AIs whose changes the commit holds, the first to change first. */
   coAgents: string[];
+  /** Other people whose work the commit holds, the first to change first (since 0.8.0). */
+  coAuthors?: Person[];
 }
 
 const AGENT = 'InkLog-Agent';
 const CO_AGENT = 'InkLog-Co-Agent';
+/** GitHub's own trailer for a commit's other authors; Git reads a trailer's key in any case. */
+const CO_AUTHOR = 'Co-authored-by';
 /** A trailer line: a key of letters, digits and dashes, then ": " and its value. */
 const TRAILER = /^([A-Za-z0-9][A-Za-z0-9-]*): (.+)$/;
+/** A co-author as the trailer names them: a name, then an email in angle brackets. */
+const CO_AUTHOR_VALUE = /^(.+?)\s*<([^<>\s]+)>$/;
 /** One or more blank lines, which end a paragraph. */
 const PARAGRAPH_BREAK = /\r?\n(?:[ \t]*\r?\n)+/g;
 
@@ -31,15 +43,21 @@ export function withCredit(message: string, credit: Credit): string {
   const lines = [
     ...(credit.agent && oneName(credit.agent) ? [`${AGENT}: ${oneName(credit.agent)}`] : []),
     ...credit.coAgents.filter((name) => oneName(name)).map((name) => `${CO_AGENT}: ${oneName(name)}`),
+    ...(credit.coAuthors ?? []).flatMap((person) => {
+      const line = coAuthorLine(person);
+      return line ? [line] : [];
+    }),
   ];
   const text = message.trimEnd();
   return lines.length ? `${text}\n\n${lines.join('\n')}` : text;
 }
 
 /**
- * A commit message's credit, and the message without it. Only a last paragraph made wholly of
- * trailer lines is read, as Git reads trailers, so the same words inside a message credit nobody.
- * Other trailers there, such as GitHub's Co-authored-by, stay in the message.
+ * A commit message's credit, and the message without its InkLog lines. Only a last paragraph made
+ * wholly of trailer lines is read, as Git reads trailers, so the same words inside a message credit
+ * nobody. Other trailers there stay in the message, and so do Co-authored-by lines, which are also
+ * read as co-authors (since 0.8.0): the History panel shows them in the message, as it always has,
+ * until it shows a commit's people itself (Design: Teams).
  */
 export function readCredit(text: string): { message: string } & Credit {
   const trimmed = text.trimEnd();
@@ -52,16 +70,30 @@ export function readCredit(text: string): { message: string } & Credit {
 
   let agent: string | undefined;
   const coAgents: string[] = [];
+  const coAuthors: Person[] = [];
   const kept: string[] = [];
   trailers.forEach((trailer, index) => {
     const [, key, value] = trailer!;
+    const author = key!.toLowerCase() === CO_AUTHOR.toLowerCase() ? CO_AUTHOR_VALUE.exec(value!.trim()) : null;
     if (key === AGENT && agent === undefined) agent = value!.trim();
     else if (key === CO_AGENT) coAgents.push(value!.trim());
-    else kept.push(lines[index]!);
+    else {
+      if (author) coAuthors.push({ name: author[1]!.trim(), email: author[2]! });
+      kept.push(lines[index]!);
+    }
   });
-  if (agent === undefined && !coAgents.length) return { message: trimmed, coAgents: [] };
+  const people = coAuthors.length ? { coAuthors } : {};
+  if (agent === undefined && !coAgents.length) return { message: trimmed, coAgents: [], ...people };
   const body = trimmed.slice(0, start).trimEnd();
-  return { message: kept.length ? `${body}\n\n${kept.join('\n')}` : body, ...(agent ? { agent } : {}), coAgents };
+  return { message: kept.length ? `${body}\n\n${kept.join('\n')}` : body, ...(agent ? { agent } : {}), coAgents, ...people };
+}
+
+/** A co-author's trailer, or nothing for a person whose name or email can't go on one line. */
+function coAuthorLine({ name, email }: Person): string | undefined {
+  const who = oneName(name).replace(/[<>]/g, '');
+  const address = email.trim();
+  if (!who || !/^[^<>\s]+@[^<>\s]+$/.test(address)) return undefined;
+  return `${CO_AUTHOR}: ${who} <${address}>`;
 }
 
 /** A name on one line, as a trailer needs. */

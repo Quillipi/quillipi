@@ -505,11 +505,20 @@ function mapReads(engine: Engine, args: Record<string, unknown>): string[] {
   return Array.isArray(args.read) ? args.read.filter((path): path is string => typeof path === 'string').map((path) => sectionRef(engine, path)) : [];
 }
 
-/** Who made a commit, after its author, for history: the AI, and the other AIs it credits, such as " (ChatGPT, with Claude via claude.ai)". */
+/**
+ * Who made a commit, after its author, for history: the other people it credits (since 0.8.0), then
+ * the AI and the other AIs, such as " with Priya (ChatGPT, with Claude via claude.ai)".
+ */
 function madeBy(commit: CommitSummary): string {
+  const people = commit.coAuthors?.length ? ` with ${andNames(commit.coAuthors)}` : '';
   const others = commit.coAgents?.length ? `with ${commit.coAgents.join(', ')}` : '';
   const who = [commit.agent, others].filter(Boolean).join(', ');
-  return who ? ` (${who})` : '';
+  return `${people}${who ? ` (${who})` : ''}`;
+}
+
+/** Names for a sentence: "Priya", "Priya and Ravi", "Priya, Ravi and Sam". */
+function andNames(names: readonly string[]): string {
+  return names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
 
 /** For an AI whose commits wait for the person (since 0.7.4): every commit it makes, by any tool, is held for review. */

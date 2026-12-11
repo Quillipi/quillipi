@@ -196,7 +196,8 @@ describe('an access key at the door', () => {
     const ops = [{ op: 'insert', after: block(about, 'About').id, text: 'n8n was here.' }];
     expect(text(await n8n.callTool({ name: 'patch', arguments: { notebook: NOTEBOOK, path: 'about', ops, commit: 'n8n was here', visit } }))).toMatch(/✓ committed #2: n8n was here/);
     expect(text(await n8n.callTool({ name: 'history', arguments: { notebook: NOTEBOOK, limit: 1, visit } }))).toMatch(/^#2 · .* · The Octocat \(n8n\): n8n was here$/m);
-    expect(c.notebooks.actors.at(-1)).toEqual({ kind: 'agent', agent: 'n8n', connection: key.id });
+    // It works for the person who made the key, the owner, as the library names them (since 0.8.0).
+    expect(c.notebooks.actors.at(-1)).toEqual({ kind: 'agent', agent: 'n8n', connection: key.id, person: { id: '583231', login: 'OctoCat', name: 'The Octocat', email: 'k@example.com' } });
     expect({ gets: c.kv.gets, puts: c.kv.puts, lists: c.kv.lists }).toEqual(kv);
 
     // The Agents page lists it as a key, used, and never shows the key again.

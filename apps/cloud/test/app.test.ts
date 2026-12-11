@@ -403,6 +403,21 @@ describe("the app's calls", () => {
     expect((await browser.post('/api/n/gym-rollup/commit', { message: 'x' }, 'https://evil.example')).status).toBe(403);
   });
 
+  it('reach the room as the person signed in, whom the library names, whatever the browser says in the header (0.8.0)', async () => {
+    const { a, browser } = await signedIn();
+    await browser.post('/api/notebooks', { title: 'Gym rollup' });
+    // A browser on Quillipi's own page could send any header: the Worker sets this one itself.
+    const forged = encodeURIComponent(JSON.stringify({ id: '666', name: 'Mallory', email: 'm@example.com' }));
+    const made = await browser.open('/api/n/gym-rollup/sections', { method: 'POST', headers: { 'content-type': 'application/json', 'quillipi-person': forged }, body: JSON.stringify({ title: 'Plan' }) });
+    expect(await made.json()).toEqual({ id: 'plan' });
+    const repo = (await (await browser.open('/api/n/gym-rollup/repo')).json()) as { person: unknown; pending: { section: string; makers: unknown[] }[] };
+    expect(repo.person).toEqual({ id: '583231', login: 'OctoCat', name: 'The Octocat', email: 'k@example.com' });
+    expect(repo.pending.find((change) => change.section === 'plan')!.makers).toEqual([{ kind: 'person', name: 'The Octocat', id: '583231' }]);
+    // The room itself answers nobody the Worker didn't name.
+    const room = a.cloud.bindings.NOTEBOOK as { get: (id: string) => { fetch: (request: Request) => Promise<Response> } };
+    expect((await room.get('gym-rollup').fetch(new Request(`${ORIGIN}/api/n/gym-rollup/repo`))).status).toBe(403);
+  });
+
   it("show the AI view with the owner's instructions for every notebook, from the library", async () => {
     const { a, browser } = await signedIn();
     await browser.post('/api/notebooks', { title: 'Gym rollup' });

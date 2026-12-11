@@ -10,7 +10,7 @@
  * It also keeps Quillipi's settings (settings.ts). It sees the same variables and secrets as the
  * Worker, so whenever it opens it keeps a copy of the non-secret ones.
  */
-import type { AccessKey, AgentActor, AgentConnection, AiMode, KvUsage, NotebookCard, NotebookSummary, RightsChange } from '@inklog/core';
+import type { AccessKey, AgentActor, AgentConnection, AiMode, KvUsage, NotebookCard, NotebookSummary, Person, RightsChange } from '@inklog/core';
 import { DurableObject } from 'cloudflare:workers';
 import { durableSql } from './durable-store.js';
 import type { Env } from './env.js';
@@ -118,6 +118,11 @@ export class LibraryObject extends DurableObject<Env> {
 
   add(details: AddedNotebook): Promise<{ card: NotebookCard; status: string }> {
     return this.open().add(details);
+  }
+
+  /** Who is calling a notebook's room from the app, when the notebook is here (since 0.8.0): the Worker tells the room. */
+  personFor(notebook: string, person: string): Person | undefined {
+    return this.open().personFor(notebook, person);
   }
 
   /** A room's report after a change. */

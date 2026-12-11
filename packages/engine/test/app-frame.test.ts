@@ -138,15 +138,15 @@ describe('editing the details from the editor', () => {
     const { engine } = await notebook();
     const api = new EditorApi<string>(engine);
     const sent: string[] = [];
-    api.listen((message) => sent.push(message.type));
+    api.listen((update) => sent.push(update(OWNER).type));
     const body = new TextEncoder().encode(JSON.stringify({ name: 'Gym roll-up', colour: '#2e8b57' }));
-    const reply = await api.call({ method: 'POST', path: 'details', query: new URLSearchParams(), body: async () => body });
+    const reply = await api.call({ method: 'POST', path: 'details', query: new URLSearchParams(), body: async () => body }, OWNER);
     expect(reply).toMatchObject({ status: 200, json: { commit: { number: 2 } } });
     const bad = new TextEncoder().encode(JSON.stringify({ colour: 'green' }));
-    expect(await api.call({ method: 'POST', path: 'details', query: new URLSearchParams(), body: async () => bad })).toMatchObject({ status: 400 });
+    expect(await api.call({ method: 'POST', path: 'details', query: new URLSearchParams(), body: async () => bad }, OWNER)).toMatchObject({ status: 400 });
     // A flush tells open editors what a timer would have, so a cloud room that flushes after every call still updates them.
     await engine.flush();
     expect(sent).toContain('repo');
-    expect(api.info()).toMatchObject({ name: 'Gym roll-up', colour: '#2e8b57' });
+    expect(api.info(OWNER)).toMatchObject({ name: 'Gym roll-up', colour: '#2e8b57' });
   });
 });

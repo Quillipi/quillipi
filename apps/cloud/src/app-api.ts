@@ -15,13 +15,15 @@
  * - Quillipi's settings, as the owner may see them (GET /api/settings): where each comes from, and
  *   no secret's value.
  * - A notebook's own calls, files and live editor connection, /api/n/<id>/…, which go to its room
- *   (notebook-object.ts), where the same EditorApi as on the laptop answers them.
+ *   (notebook-object.ts), where the same EditorApi as on the laptop answers them, as the person
+ *   signed in, whom the library names and the Worker tells the room (since 0.8.0).
  *
  * Calls that change something, and live connections, must come from Quillipi's own address: the
  * cookie alone would let another site's form or script act for the owner.
  */
 import { type AccessKey, type AgentConnection, type AgentsData, type HomeData, type Me, type Updates, estimateTokens, isAiMode } from '@inklog/core';
 import { library } from './door.js';
+import { withPerson } from './editor-door.js';
 import type { Env, Served } from './env.js';
 import { fingerprint, newKey } from './keys.js';
 import { type Session, readSession } from './session.js';
@@ -58,7 +60,7 @@ async function route(request: Request, url: URL, env: Env, { user, login }: Sess
   // Both are set once Quillipi is set up; until then the GitHub name stands in for the owner's.
   const me: Me = { login, name: env.OWNER_NAME ?? login, github: env.GITHUB_OWNER ?? '' };
 
-  if (path.startsWith('/api/n/')) return notebookCall(request, path, env);
+  if (path.startsWith('/api/n/')) return notebookCall(request, path, env, user);
   if (path === '/api/library/ws') {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return json({ error: 'Open this as a WebSocket.' }, 426);
     return library(env).fetch(request);
@@ -174,8 +176,12 @@ async function route(request: Request, url: URL, env: Env, { user, login }: Sess
   return json({ error: 'Not found.' }, 404);
 }
 
-/** A call to one notebook goes to its room, only when the library has it, so an unknown name makes nothing. */
-async function notebookCall(request: Request, path: string, env: Env): Promise<Response> {
+/**
+ * A call to one notebook goes to its room, only when the library has it, so an unknown name makes
+ * nothing, and as the person signed in, `user` (since 0.8.0): the library says who they are in the
+ * same call, and the room is told, whatever the browser sent.
+ */
+async function notebookCall(request: Request, path: string, env: Env, user: string): Promise<Response> {
   const [encoded] = path.slice('/api/n/'.length).split('/');
   let id: string;
   try {
@@ -183,8 +189,9 @@ async function notebookCall(request: Request, path: string, env: Env): Promise<R
   } catch {
     return json({ error: 'Not found.' }, 404);
   }
-  if (!(await library(env).card(id))) return json({ error: `No notebook "${id}".` }, 404);
-  return env.NOTEBOOK.get(env.NOTEBOOK.idFromName(id)).fetch(request);
+  const person = await library(env).personFor(id, user);
+  if (!person) return json({ error: `No notebook "${id}".` }, 404);
+  return env.NOTEBOOK.get(env.NOTEBOOK.idFromName(id)).fetch(withPerson(request, person));
 }
 
 /**

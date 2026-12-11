@@ -4,19 +4,22 @@
  * folder is on the laptop. Its SQLite database keeps the notebook when the object sleeps, and its
  * alarm runs the GitHub mirror's steps in the background.
  *
- * The editor reaches it at /api/n/<id>/… (the Worker checks the browser's sign-in first): its calls
- * through fetch, and its live connection as a WebSocket that hibernates. While a room naps, its
- * memory goes but the connections stay open; the next message wakes it and the engine opens again,
- * and saves based on versions from before are answered as stale (engine.ts), so no words are lost.
+ * The editor reaches it at /api/n/<id>/… (the Worker checks the browser's sign-in first, and says
+ * whose request it is, editor-door.ts): its calls through fetch, and its live connection as a
+ * WebSocket that hibernates. Each live connection keeps its person through a nap (its attachment)
+ * and is tagged with them, so one person's connections can be found (since 0.8.0). While a room
+ * naps, its memory goes but the connections stay open; the next message wakes it and the engine
+ * opens again, and saves based on versions from before are answered as stale (engine.ts), so no
+ * words are lost.
  *
  * Its settings (who its commits are made as, and the GitHub App for its mirror) are read when it
  * wakes: the Worker's own variables, and from the library what they don't hold (settings.ts).
  */
 import { type AgentRef, type Person, type ServerMessage, parseMeta } from '@inklog/core';
-import { LAYOUT } from '@inklog/engine';
+import { LAYOUT, type Update } from '@inklog/engine';
 import { DurableObject } from 'cloudflare:workers';
 import { DurableStore, durableSql } from './durable-store.js';
-import { answerEditor } from './editor-door.js';
+import { answerEditor, asPerson, personFrom } from './editor-door.js';
 import type { Env } from './env.js';
 import { GitHubApp } from './github.js';
 import { LIBRARY_NAME } from './library.js';
@@ -57,28 +60,38 @@ export class NotebookObject extends DurableObject<Env> {
     return mirror ? mirror.retry() : 'The GitHub mirror is not set up here: the GitHub App, its private key and the organization for notebooks are needed.';
   }
 
-  /** The editor's calls and its live connection, at /api/n/<id>/…. */
+  /** The editor's calls and its live connection, at /api/n/<id>/…, by the person the Worker names. */
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const [encoded, ...rest] = url.pathname.slice('/api/n/'.length).split('/');
     const notebook = decodeURIComponent(encoded ?? '');
+    const person = personFrom(request);
+    if (!person) return Response.json({ error: 'Quillipi didn’t say who this is. Sign in again.' }, { status: 403 });
     const host = await this.hostFor(notebook);
     if (rest.join('/') === 'ws') {
       if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return Response.json({ error: 'Open this as a WebSocket.' }, { status: 426 });
       const { 0: client, 1: server } = new WebSocketPair();
-      // Tagged with the notebook, so a message that wakes the room knows which one it is for.
-      this.ctx.acceptWebSocket(server, [notebook]);
+      // Tagged with the notebook, so a message that wakes the room knows which one it is for, and
+      // with its person, whose it stays through naps in its attachment.
+      this.ctx.acceptWebSocket(server, [notebook, personTag(person)]);
+      server.serializeAttachment({ person } satisfies Attachment);
       return new Response(null, { status: 101, webSocket: client });
     }
-    return answerEditor(host, request, () => this.library().instructions());
+    return answerEditor(host, request, person, () => this.library().instructions());
   }
 
-  /** A message from an open editor: a save, answered on the same connection, or the typing signal. */
+  /**
+   * A message from an open editor: a save, answered on the same connection, or the typing signal, as
+   * its person. A connection without one, which only a release before 0.8.0 could have opened, is
+   * closed, and the editor opens a new one.
+   */
   override async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const [notebook] = this.ctx.getTags(socket);
     if (!notebook) return;
+    const person = personOf(socket);
+    if (!person) return socket.close(1008, 'Open the notebook again.');
     const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-    await (await this.hostFor(notebook)).editorMessage(text, socket, (reply) => socket.send(JSON.stringify(reply)));
+    await (await this.hostFor(notebook)).editorMessage(text, socket, person, (reply) => socket.send(JSON.stringify(reply)));
   }
 
   override async webSocketClose(socket: WebSocket, code: number): Promise<void> {
@@ -118,7 +131,7 @@ export class NotebookObject extends DurableObject<Env> {
     return new NotebookHost(store, notebook, ownerOf(env), this.mirrorFor(env, store, notebook), {
       report: (summary) => library.update(notebook, summary),
       schedule: (time) => this.wakeAt(time),
-      broadcast: (message, except) => this.broadcast(message, except),
+      broadcast: (update, except) => this.broadcast(update, except),
     });
   }
 
@@ -137,11 +150,19 @@ export class NotebookObject extends DurableObject<Env> {
     return this.env.LIBRARY.get(this.env.LIBRARY.idFromName(LIBRARY_NAME));
   }
 
-  /** Tells every open editor but `except`. A connection that has gone is skipped; Cloudflare closes it. */
-  private broadcast(message: ServerMessage, except?: unknown): void {
-    const text = JSON.stringify(message);
+  /**
+   * Tells every open editor but `except`, each as its person sees it, worked out once per person. A
+   * connection that has gone, or that has no person, is skipped; Cloudflare closes it.
+   */
+  private broadcast(update: Update, except?: unknown): void {
+    const texts = new Map<string, string>();
     for (const socket of this.ctx.getWebSockets()) {
       if (socket === except) continue;
+      const person = personOf(socket);
+      if (!person) continue;
+      const tag = personTag(person);
+      const text = texts.get(tag) ?? JSON.stringify(update(person) satisfies ServerMessage);
+      texts.set(tag, text);
       try {
         socket.send(text);
       } catch {
@@ -171,10 +192,29 @@ export class NotebookObject extends DurableObject<Env> {
   }
 }
 
-/** Who a room's commits are made as: Quillipi's owner, who must be known by now. */
+/**
+ * The notebook's own person in a room: Quillipi's owner, who must be known by now, with their GitHub
+ * number and username, by which its engine knows them (since 0.8.0).
+ */
 function ownerOf(env: Env): Person {
-  const { OWNER_NAME: name, OWNER_EMAIL: email } = env;
+  const { OWNER_NAME: name, OWNER_EMAIL: email, GITHUB_USER_ID: id, GITHUB_USER_LOGIN: login } = env;
   if (!name || !email) throw new Error('Quillipi isn’t set up yet: who owns it (OWNER_NAME and OWNER_EMAIL) isn’t known.');
-  return { name, email };
+  return { name, email, ...(id ? { id } : {}), ...(login ? { login } : {}) };
+}
+
+/** What a live connection keeps through a room's nap: whose it is (since 0.8.0). */
+interface Attachment {
+  person: Person;
+}
+
+/** A live connection's person, from its attachment; undefined for one opened before 0.8.0. */
+function personOf(socket: WebSocket): Person | undefined {
+  const attachment = socket.deserializeAttachment() as Partial<Attachment> | null;
+  return asPerson(attachment?.person);
+}
+
+/** The tag that finds one person's live connections: their GitHub number, or their email where they have none. */
+function personTag(person: Person): string {
+  return person.id ? `person:${person.id}` : `person-email:${person.email}`.slice(0, 256);
 }
 
