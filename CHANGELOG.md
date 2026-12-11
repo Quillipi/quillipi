@@ -4,6 +4,18 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.8.2 (2026-12-11)
+
+The last code scanning alert after 0.8.1. Nothing to set up, no setting or notebook changes, and
+the storage versions stay the same.
+
+- **A drawing's labels get only checked numbers.** Each shape's label was drawn from a copy of the
+  shape with its checked position laid over it (`{ ...element, x, y, w, h }`), and code scanning
+  followed the shape's own values through that copy into the drawing (alert #19). Those values
+  were always replaced, so nothing could get through; now the label gets the label, the kind and
+  the checked frame alone. Every drawing comes out exactly as before, checked on 2,000 random
+  canvases.
+
 ## 0.8.1 (2026-12-11)
 
 Security fixes for every alert GitHub's code scanning and Dependabot raised on 0.8.0. Nothing to

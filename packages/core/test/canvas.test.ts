@@ -59,6 +59,10 @@ describe('drawing a canvas', () => {
     expect([...tags].sort()).toEqual(['defs', 'g', 'line', 'marker', 'path', 'polygon', 'rect', 'svg', 'text']);
     expect(svg).toContain('data-el="k1&quot;&gt;&lt;img');
     expect(svg).toContain('data-handle="k1&quot;&gt;&lt;img');
+    // Every position is a number, labels' included (0.8.2: a label gets only the checked frame).
+    const places = [...svg.matchAll(/ (?:x|y|x1|y1|x2|y2|cx|cy|width|height)="([^"]*)"/g)].map((match) => match[1]);
+    expect(places.length).toBeGreaterThan(10);
+    for (const place of places) expect(Number.isFinite(Number(place)), place).toBe(true);
   });
 
   it("escapes the palette's colours too, and draws ordinary ones as they are (0.8.1)", () => {

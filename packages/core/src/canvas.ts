@@ -380,7 +380,7 @@ function drawShape(element: FramedElement, palette: Palette, options: RenderOpti
     outline = `<image href="${href}" x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice"/><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="${palette.line}" stroke-width="0.8"/>`;
   }
 
-  const label = element.kind === 'image' || options.editing === element.id ? '' : drawLabel({ ...element, x, y, w, h }, palette);
+  const label = element.kind === 'image' || options.editing === element.id ? '' : drawLabel(element.label, element.kind, { x, y, w, h }, palette);
   const selection = options.selected?.has(element.id)
     ? `<rect x="${x - 4}" y="${y - 4}" width="${w + 8}" height="${h + 8}" rx="6" fill="none" stroke="${palette.accent}" stroke-width="1.2" stroke-dasharray="4 3"/>` +
       `<rect data-handle="${id}" x="${x + w - 3}" y="${y + h - 3}" width="10" height="10" rx="2" fill="${palette.accent}"/>`
@@ -388,11 +388,17 @@ function drawShape(element: FramedElement, palette: Palette, options: RenderOpti
   return `<g data-el="${id}">${outline}${label}${selection}</g>`;
 }
 
-function drawLabel(element: CanvasShape, palette: Palette): string {
-  const lines = wrapLabel(element.label, element.w - (element.kind === 'diamond' ? 28 : 12), Math.max(1, Math.floor((element.h - 6) / 15)));
-  const top = element.y + element.h / 2 - ((lines.length - 1) * 15) / 2;
+/**
+ * A shape's label, centred in its frame. It gets only the frame's checked numbers, never the
+ * element itself (since 0.8.2): a copy such as `{ ...element, x }` still carried the element's own
+ * values in code scanning's eyes, so it reported them reaching the drawing (alert #19).
+ */
+function drawLabel(label: string, kind: CanvasShape['kind'], frame: Frame, palette: Palette): string {
+  const { x, y, w, h } = frame;
+  const lines = wrapLabel(label, w - (kind === 'diamond' ? 28 : 12), Math.max(1, Math.floor((h - 6) / 15)));
+  const top = y + h / 2 - ((lines.length - 1) * 15) / 2;
   return lines
-    .map((line, i) => `<text x="${element.x + element.w / 2}" y="${top + i * 15}" text-anchor="middle" dominant-baseline="central" fill="${palette.ink}">${escapeXml(line)}</text>`)
+    .map((line, i) => `<text x="${x + w / 2}" y="${top + i * 15}" text-anchor="middle" dominant-baseline="central" fill="${palette.ink}">${escapeXml(line)}</text>`)
     .join('');
 }
 
