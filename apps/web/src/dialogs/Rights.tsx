@@ -11,6 +11,8 @@ import { useState } from 'react';
 import { api } from '../api';
 import { reconnectsFor } from '../rights';
 import { Button } from '../ui/Button';
+import { notebookLabel } from '../spaces';
+import { useShelf } from '../store';
 import { Dialog, DialogActions } from '../ui/Dialog';
 
 /** The connection the dialog is for: an app's or a key's. */
@@ -26,6 +28,7 @@ const option =
   'flex cursor-pointer items-start gap-3 rounded-xl border border-border px-3.5 py-2.5 transition-colors hover:bg-muted has-checked:border-brand/45 has-checked:bg-brand-soft has-focus-visible:ring-2 has-focus-visible:ring-ring';
 
 export function RightsDialog({ target, cards, onClose, onDone }: { target: RightsTarget; cards: readonly NotebookCard[]; onClose(): void; onDone(): void }) {
+  const orgs = useShelf((state) => state.orgs);
   const [mode, setMode] = useState<AiMode>(target.mode);
   const [all, setAll] = useState(!target.notebooks);
   const [chosen, setChosen] = useState(() => new Set(target.notebooks ?? []));
@@ -103,7 +106,7 @@ export function RightsDialog({ target, cards, onClose, onDone }: { target: Right
                     <input type="checkbox" checked={chosen.has(card.id)} onChange={(event) => toggle(card.id, event.target.checked)} className="size-4 shrink-0 accent-brand" />
                     <span className="size-2.5 shrink-0 rounded-full" style={{ background: card.colour }} aria-hidden="true" />
                     <span className="truncate">
-                      {card.title}
+                      {notebookLabel(card, orgs)}
                       {card.archived && <span className="text-muted-foreground"> · archived</span>}
                     </span>
                   </label>

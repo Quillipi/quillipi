@@ -30,7 +30,7 @@ describe('a new notebook from a chat', () => {
   it('is ready at once, and its repo appears in the organization with exactly the cloud’s history', async () => {
     const { github, cloud, tool } = setup();
     const made = await tool('create_notebook', { title: 'Test idea', about: 'A place to try one-click notebooks' });
-    expect(made).toMatch(/^Made notebook "Test idea" with the ID test-idea\. Pass notebook: "test-idea" to the other tools\. Its private GitHub repo octo-notebooks\/test-idea is being made in the background\.\n\n/);
+    expect(made).toMatch(/^Made notebook "Test idea" as test-idea\. Pass notebook: "test-idea" to the other tools\. Its private GitHub repo octo-notebooks\/test-idea is being made in the background\.\n\n/);
     // Its map and About section come with the reply, so Claude can write at once.
     expect(made).toContain('Test idea · 1 sections');
     expect(made).toMatch(/^about "About"/m);
@@ -130,7 +130,7 @@ describe('a new notebook from a chat', () => {
     const old = cloud.room('plan');
     await old.host.store.commit(new Map([['inklog.json', '{"name":"plan","tree":[]}\n']]), 'Start plan', OWNER);
     expect(await old.host.create({ title: 'Plan' })).toBe('taken');
-    expect(await tool('create_notebook', { title: 'Plan' })).toContain('with the ID plan-2.');
+    expect(await tool('create_notebook', { title: 'Plan' })).toContain('as plan-2.');
     expect((await old.host.store.log()).map((commit) => commit.message)).toEqual(['Start plan']);
   });
 
@@ -148,7 +148,7 @@ describe('a new notebook from a chat', () => {
     const cloud = new FakeCloud();
     const env = { GITHUB_OWNER: ORG, ...cloud.bindings } as unknown as Env;
     const made = await callTool(env, CLAUDE, 'create_notebook', { title: 'Test idea' });
-    expect(made).toMatch(/^Made notebook "Test idea" with the ID test-idea\. Pass notebook: "test-idea" to the other tools\. It isn’t backed up to GitHub: the GitHub App isn’t set up here\.\n\n/);
+    expect(made).toMatch(/^Made notebook "Test idea" as test-idea\. Pass notebook: "test-idea" to the other tools\. It isn’t backed up to GitHub: the GitHub App isn’t set up here\.\n\n/);
   });
 
   it('keeps working while the App is not on the organization yet, and catches up once it is', async () => {

@@ -6,6 +6,11 @@
  * comes from the library's cards, one request when the app opens and live after that, so no
  * notebook is woken to draw it.
  *
+ * Each space has its Home (since 0.9.0): yours at /, an organization's at /o/acme, the same page
+ * holding that space's notebooks. An organization's band is in its colour, with its plan, who is in
+ * it and its Settings, as chosen from previews on 2026-12-12. The space's name on the band switches
+ * space too.
+ *
  * A click on a notebook's folder opens the notebook. New notebook is one press away in three
  * places: the band, the last folder, and the panel.
  *
@@ -15,21 +20,25 @@
 import type { NotebookCard, RecentEdit, SectionMark } from '@inklog/core';
 import { ArrowUpDown, Check, ChevronDown, ChevronRight, Ellipsis, FileText, Plus, Search } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { Problem } from '../App';
+import { Notice, Problem } from '../App';
 import { api } from '../api';
 import { follow } from '../frame/Rail';
 import { Band, TopBar } from '../frame/TopBar';
 import { cn } from '../lib/cn';
 import { listed } from '../makers';
 import { type NotebookOrder, backups, getStarted, madeByAgent, plural, sortNotebooks } from '../news';
-import { href } from '../router';
+import { useHere, SpaceChip } from '../frame/SpaceSwitcher';
+import { href, useRoute } from '../router';
+import { type Here, addressOf, inSpace, mayManage, orgLine, spaceName, spacesToMakeIn } from '../spaces';
 import { loadHome, useShelf } from '../store';
-import { Button, buttonStyles } from '../ui/Button';
+import { Button, ButtonLink, buttonStyles } from '../ui/Button';
 import { AgentMark, Ago, Face, Kbd, Pill, WetDot } from '../ui/Marks';
 import { MenuButton } from '../ui/Menu';
 import { NotebookFolder } from '../ui/NotebookFolder';
 import { NotebookTile } from '../ui/NotebookTile';
+import { OrgTile } from '../ui/SpaceTile';
 import { GetStarted } from './GetStarted';
+import { Settings as SettingsIcon, FolderInput } from 'lucide-react';
 
 export function Home() {
   const cards = useShelf((state) => state.cards);
@@ -43,15 +52,68 @@ export function Home() {
     loadHome().catch(setError);
   }, []);
 
+  const here = useHere();
+  const route = useRoute();
+  const orgs = useShelf((state) => state.orgs);
   if (error) return <Problem error={error} />;
-  const live = cards.filter((card) => !card.archived);
+  // An organization's Home once you are known to be in it.
+  if (route.page === 'home' && route.org && !orgs.some((org) => org.slug === route.org)) {
+    return loaded ? (
+      <Notice title="Nothing is here">
+        <p>This organization isn't one of yours, or its address changed.</p>
+        <p>
+          <a href="/">Go to your Home</a>
+        </p>
+      </Notice>
+    ) : (
+      <Notice>Opening…</Notice>
+    );
+  }
+  const live = cards.filter((card) => !card.archived && inSpace(card, here));
+  // Get started is about the Quillipi itself, so it is on your own Home.
   const progress = getStarted(cards, aiConnected, updates);
 
   return (
     <main className="flex min-h-0 flex-1 flex-col">
       <TopBar>{loaded && <Backups cards={live} />}</TopBar>
+      <SpaceBand here={here} />
+      <div className="scroll-quiet min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+        <div className="mx-auto flex max-w-[1180px] flex-col gap-10 px-6 py-7 max-md:gap-8 max-md:px-4 max-md:py-5">
+          {!loaded ? (
+            <p className="text-muted-foreground">Opening…</p>
+          ) : (
+            <>
+              {here.kind === 'person' && progress.show && <GetStarted progress={progress} updates={updates} firstAi={firstAi} alone={!live.length} />}
+              {live.length > 0 ? (
+                <>
+                  <RecentlyEdited cards={live} />
+                  <Notebooks cards={live} here={here} />
+                  <Sections cards={live} />
+                </>
+              ) : (
+                here.kind === 'org' && <EmptyOrg here={here} />
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </main>
+  );
+}
+
+/**
+ * The band under the top bar: the space you are in, which switches space, then Home; for an
+ * organization its band takes its colour, says its plan and who is in it, and leads to its Settings.
+ */
+function SpaceBand({ here }: { here: Here }) {
+  if (here.kind === 'person') {
+    return (
       <Band>
-        <nav aria-label="Where you are" className="text-[14px] font-medium">
+        <nav aria-label="Where you are" className="flex min-w-0 items-center gap-1.5 text-[14px] font-medium">
+          <SpaceChip here={here} />
+          <span className="text-muted-foreground" aria-hidden="true">
+            /
+          </span>
           <span aria-current="page">Home</span>
         </nav>
         <span className="flex-1" />
@@ -59,25 +121,60 @@ export function Home() {
           <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" /> New notebook
         </Button>
       </Band>
-      <div className="scroll-quiet min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-        <div className="mx-auto flex max-w-[1180px] flex-col gap-10 px-6 py-7 max-md:gap-8 max-md:px-4 max-md:py-5">
-          {!loaded ? (
-            <p className="text-muted-foreground">Opening…</p>
-          ) : (
-            <>
-              {progress.show && <GetStarted progress={progress} updates={updates} firstAi={firstAi} alone={!live.length} />}
-              {live.length > 0 && (
-                <>
-                  <RecentlyEdited cards={live} />
-                  <Notebooks cards={live} />
-                  <Sections cards={live} />
-                </>
-              )}
-            </>
-          )}
-        </div>
+    );
+  }
+  const { org } = here;
+  return (
+    <Band className="relative overflow-hidden" style={{ background: `linear-gradient(90deg, color-mix(in srgb, ${org.colour} 13%, var(--surface)), color-mix(in srgb, ${org.colour} 4%, var(--surface)) 60%)` }}>
+      <span className="absolute inset-y-0 left-0 w-1" style={{ background: org.colour }} aria-hidden="true" />
+      <nav aria-label="Where you are" className="flex min-w-0 items-center gap-1.5 text-[14px] font-medium">
+        <SpaceChip here={here} />
+        <span className="text-muted-foreground" aria-hidden="true">
+          /
+        </span>
+        <span aria-current="page">Home</span>
+      </nav>
+      <span className="truncate text-[12.5px] text-muted-foreground max-sm:hidden">{orgLine(org)}</span>
+      <span className="flex-1" />
+      <ButtonLink href={href({ page: 'settings', org: org.slug })} onClick={follow} variant="outline">
+        <SettingsIcon className="size-4" aria-hidden="true" /> Settings
+      </ButtonLink>
+      {org.role !== 'guest' && (
+        <Button variant="primary" onClick={create}>
+          <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" /> New notebook
+        </Button>
+      )}
+    </Band>
+  );
+}
+
+/** An organization with no notebooks yet: make one there, or move one of yours in. */
+function EmptyOrg({ here }: { here: Extract<Here, { kind: 'org' }> }) {
+  const cards = useShelf((state) => state.cards);
+  const yours = cards.filter((card) => !card.archived && card.space?.kind !== 'org');
+  return (
+    <section aria-label={`${here.org.name} has no notebooks yet`} className="grid place-items-center rounded-[24px] border border-dashed border-border px-6 py-14 text-center">
+      <OrgTile org={here.org} size={56} />
+      <h2 className="mt-4 text-[18px] font-semibold tracking-[-0.015em]">No notebooks in {here.org.name} yet</h2>
+      <p className="mt-1.5 max-w-md text-[14px] leading-relaxed text-muted-foreground">
+        Make one here, or move one of yours in with Move to… on its menu. Its history and GitHub repo come with it.
+      </p>
+      <div className="mt-5 flex flex-wrap justify-center gap-2">
+        <Button variant="primary" onClick={create}>
+          <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" /> New notebook
+        </Button>
+        {yours.length > 0 && (
+          <MenuButton
+            label="Move one of your notebooks here"
+            className={buttonStyles({ variant: 'outline' })}
+            align="center"
+            items={yours.slice(0, 12).map((card) => ({ label: card.title, icon: <FolderInput />, onSelect: () => useShelf.getState().setMoving(card) }))}
+          >
+            <FolderInput className="size-4" aria-hidden="true" /> Move one in
+          </MenuButton>
+        )}
       </div>
-    </main>
+    </section>
   );
 }
 
@@ -156,7 +253,7 @@ function RecentlyEdited({ cards }: { cards: NotebookCard[] }) {
       <ul className="grid grid-cols-4 gap-5 max-lg:grid-cols-2 max-md:gap-3">
         {edits.map(({ card, edit }) => (
           <li key={`${card.id}/${edit.id}`} className="min-w-0">
-            <a className="group block rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4" href={href({ page: 'section', id: card.id, section: edit.id })} onClick={follow}>
+            <a className="group block rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4" href={href({ page: 'section', id: addressOf(card), section: edit.id })} onClick={follow}>
               <span className="relative block h-[128px] overflow-hidden rounded-2xl bg-surface px-3.5 pt-3.5 ring-1 ring-border max-md:h-[104px]" aria-hidden="true">
                 <span className="flex h-full flex-col gap-2 rounded-t-xl bg-background px-3.5 pt-3.5 shadow-[0_0_0_1px_rgb(27_24_38/5%),0_10px_24px_-10px_rgb(27_24_38/22%)] transition-transform duration-200 ease-out group-hover:-translate-y-1 group-hover:blur-[1.5px]">
                   <span className="flex items-center gap-2">
@@ -196,7 +293,7 @@ const ORDERS: { order: NotebookOrder; label: string }[] = [
 const ORDER_KEY = 'inklog:notebook-order';
 
 /** The notebooks as folders, like Cloud Dock's Shared Folders. The first is the deep violet one. A click opens the notebook. */
-function Notebooks({ cards }: { cards: NotebookCard[] }) {
+function Notebooks({ cards, here }: { cards: NotebookCard[]; here: Here }) {
   const [order, setOrder] = useState<NotebookOrder>(() => {
     const saved = localStorage.getItem(ORDER_KEY);
     return saved === 'title' || saved === 'made' ? saved : 'changed';
@@ -225,7 +322,7 @@ function Notebooks({ cards }: { cards: NotebookCard[] }) {
       <ul className="grid grid-cols-[repeat(auto-fill,minmax(184px,1fr))] gap-x-5 gap-y-7 pt-1 max-md:grid-cols-2 max-md:gap-x-3 max-md:gap-y-5">
         {sorted.map((card, index) => (
           <li key={card.id} className="min-w-0">
-            <NotebookCardFolder card={card} deep={index === 0} />
+            <NotebookCardFolder card={card} deep={index === 0} here={here} />
           </li>
         ))}
         <li className="min-w-0">
@@ -250,9 +347,13 @@ function Notebooks({ cards }: { cards: NotebookCard[] }) {
   );
 }
 
-function NotebookCardFolder({ card, deep }: { card: NotebookCard; deep: boolean }) {
+function NotebookCardFolder({ card, deep, here }: { card: NotebookCard; deep: boolean; here: Here }) {
   const lastVisit = useShelf((state) => state.lastVisit);
   const me = useShelf((state) => state.me);
+  const orgs = useShelf((state) => state.orgs);
+  const manage = mayManage(here);
+  // Move to… once there is somewhere else to go.
+  const elsewhere = spacesToMakeIn(orgs).length > 1;
   const summary = card.summary;
   const byAgent = summary?.agentCommits.some((commit) => lastVisit === undefined || commit.at > lastVisit) ?? false;
   const newFromChat = card.from === 'new' && madeByAgent(card, me?.name) && Date.now() - card.createdAt < 24 * 60 * 60 * 1000;
@@ -279,7 +380,7 @@ function NotebookCardFolder({ card, deep }: { card: NotebookCard; deep: boolean 
   );
   return (
     <NotebookFolder
-      href={href({ page: 'notebook', id: card.id, folder: '' })}
+      href={href({ page: 'notebook', id: addressOf(card), folder: '' })}
       onClick={follow}
       tone={deep ? 'deep' : 'light'}
       icon={<NotebookTile colour={card.colour} size={38} />}
@@ -293,6 +394,7 @@ function NotebookCardFolder({ card, deep }: { card: NotebookCard; deep: boolean 
         </>
       }
       menu={
+        manage && (
         <MenuButton
           label={`More for ${card.title}`}
           align="end"
@@ -301,11 +403,13 @@ function NotebookCardFolder({ card, deep }: { card: NotebookCard; deep: boolean 
             deep ? 'text-white/70 hover:bg-white/12 hover:text-white' : 'text-muted-foreground hover:bg-black/[0.06] hover:text-foreground',
           )}
           items={[
-            { label: 'Archive', hint: 'Hidden from Home and from AIs’ list', onSelect: () => void api.archive(card.id, true).then((next) => useShelf.getState().putCard(next)) },
+            ...(manage && elsewhere ? [{ label: 'Move to…', hint: `Out of ${spaceName(here)}`, icon: <FolderInput />, onSelect: () => useShelf.getState().setMoving(card) }] : []),
+            ...(manage ? [{ label: 'Archive', hint: 'Hidden from Home and from AIs’ list', onSelect: () => void api.archive(card.id, true).then((next) => useShelf.getState().putCard(next)) }] : []),
           ]}
         >
           <Ellipsis className="size-4" aria-hidden="true" />
         </MenuButton>
+        )
       }
     />
   );
@@ -482,7 +586,7 @@ function Sections({ cards }: { cards: NotebookCard[] }) {
                         <AgentMark label="" />
                       </span>
                       <span className="flex min-w-0 flex-col">
-                        <a className={ROW_LINK} href={href({ page: 'notebook', id: card.id, folder: '' })} onClick={follow}>
+                        <a className={ROW_LINK} href={href({ page: 'notebook', id: addressOf(card), folder: '' })} onClick={follow}>
                           <span className="mr-1.5 font-mono text-[12px] font-normal text-faint">#{commit.number}</span>
                           {commit.message}
                         </a>
@@ -545,7 +649,7 @@ function SectionName({ card, id, title, folder }: { card: NotebookCard; id: stri
         <FileText className="size-[18px]" />
       </span>
       <span className="flex min-w-0 flex-col">
-        <a className={ROW_LINK} href={href({ page: 'section', id: card.id, section: id })} onClick={follow}>
+        <a className={ROW_LINK} href={href({ page: 'section', id: addressOf(card), section: id })} onClick={follow}>
           {title}
         </a>
         <span className="truncate text-[12.5px] text-muted-foreground">

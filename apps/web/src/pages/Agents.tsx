@@ -25,6 +25,7 @@ import { RightsDialog, type RightsTarget } from '../dialogs/Rights';
 import { Band, TopBar } from '../frame/TopBar';
 import { cn } from '../lib/cn';
 import { byYou, kvWarning, modeName, notebooksText, rightsText } from '../rights';
+import { notebookLabel } from '../spaces';
 import { loadHome, useShelf } from '../store';
 import { Button } from '../ui/Button';
 import { Dialog, DialogActions, Field, inputStyles } from '../ui/Dialog';
@@ -69,7 +70,12 @@ export function Agents() {
   const notebooks = cards.filter((card) => !card.archived);
   const chosen = fallback ?? [...notebooks].sort((a, b) => a.createdAt - b.createdAt)[0]?.id;
   const signedIn = connections?.filter((connection) => connection.signedIn).length ?? 0;
-  const titleOf = (id: string) => cards.find((card) => card.id === id)?.title ?? id;
+  // Every space's notebooks are listed together, so an organization's carry its name (since 0.9.0).
+  const orgs = useShelf((state) => state.orgs);
+  const titleOf = (id: string) => {
+    const card = cards.find((each) => each.id === id);
+    return card ? notebookLabel(card, orgs) : id;
+  };
   const warning = kvWarning(kv);
 
   return (
@@ -206,7 +212,7 @@ export function Agents() {
               >
                 {notebooks.map((card) => (
                   <option key={card.id} value={card.id}>
-                    {card.title}
+                    {titleOf(card.id)}
                   </option>
                 ))}
               </select>

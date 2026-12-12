@@ -1,17 +1,20 @@
 /**
- * The rail, as in Cloud Dock: Quillipi's drop, then the places that span every notebook as white
- * tiles; the one you are on is a dark tile with a violet marker at the rail's edge. A place appears
- * only when its page exists (Inbox and Settings come later), and the laptop program, which serves
- * one notebook, has only the notebook's own. A tile's tooltip names it. On a phone the same places
- * are a bar along the bottom, named under their icons.
+ * The rail, as in Cloud Dock: Quillipi's drop, then in the cloud the space you are in (since 0.9.0,
+ * SpaceSwitcher.tsx), then the places as white tiles; the one you are on is a dark tile with a violet
+ * marker at the rail's edge. Home is the Home of the space you are in. A place appears only when its
+ * page exists (Inbox and Settings come later), and the laptop program, which serves one notebook,
+ * has only the notebook's own. A tile's tooltip names it. On a phone the same places are a bar along
+ * the bottom, named under their icons, and the space switches from Home's band.
  */
 import { Bot, FilePlus2, FolderPlus, House, type LucideIcon, NotebookPen, NotebookText, Plus } from 'lucide-react';
 import { cn } from '../lib/cn';
-import { href, navigate, notebookOf, useRoute } from '../router';
+import { href, navigate, notebookOf, orgOf, useRoute } from '../router';
+import { homeOf } from '../spaces';
 import { lastNotebook, useApp, useShelf } from '../store';
 import { type MenuItem, MenuButton } from '../ui/Menu';
 import { Drop } from '../ui/NotebookTile';
 import { Tooltip } from '../ui/Tooltip';
+import { RailSwitcher, useHere } from './SpaceSwitcher';
 
 const TILE =
   'relative grid size-11 place-items-center rounded-[14px] bg-white text-[#5f5c73] shadow-tile ring-1 ring-black/[0.03] outline-none transition-[background-color,color,transform,box-shadow] duration-150 hover:-translate-y-px hover:text-[#1b1826] focus-visible:ring-2 focus-visible:ring-ring max-md:size-auto max-md:w-full max-md:flex-col max-md:gap-0.5 max-md:rounded-xl max-md:bg-transparent max-md:py-1.5 max-md:shadow-none max-md:ring-0 max-md:hover:translate-y-0';
@@ -24,7 +27,9 @@ export function Rail() {
   const current = notebookOf(route);
   const notebook = current ?? lastNotebook();
   const cloud = host === 'cloud';
-  const start = cloud ? '/' : notebook ? href({ page: 'notebook', id: notebook, folder: '' }) : '/';
+  const here = useHere();
+  const home = href(homeOf(here));
+  const start = cloud ? home : notebook ? href({ page: 'notebook', id: notebook, folder: '' }) : '/';
 
   return (
     <nav aria-label="Places" className="flex shrink-0 items-center gap-2.5 max-md:h-[calc(4rem+env(safe-area-inset-bottom))] max-md:justify-around max-md:gap-1 max-md:border-t max-md:border-black/5 max-md:bg-white max-md:px-2 max-md:pb-[env(safe-area-inset-bottom)] md:w-[68px] md:flex-col md:py-4">
@@ -32,7 +37,8 @@ export function Rail() {
         <Drop size={30} />
       </a>
       <span className="my-0.5 h-px w-6 bg-linear-to-r from-transparent via-brand/45 to-transparent max-md:hidden" aria-hidden="true" />
-      {cloud && <Place icon={House} label="Home" to="/" current={route.page === 'home'} />}
+      {cloud && <RailSwitcher />}
+      {cloud && <Place icon={House} label="Home" to={home} current={route.page === 'home' && route.org === orgOf(homeOf(here))} />}
       {notebook && <Place icon={NotebookText} label="Notebook" to={href({ page: 'notebook', id: notebook, folder: '' })} current={current !== undefined} />}
       {cloud && <Place icon={Bot} label="Agents" to="/agents" current={route.page === 'agents'} />}
       <NewMenu folder={route.page === 'notebook' ? route.folder : ''} inNotebook={current !== undefined} />

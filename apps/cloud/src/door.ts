@@ -6,6 +6,11 @@
  * (library.ts) says which room that is and which connection is calling, and the call goes to that
  * notebook's Durable Object as that connection. The door has one tool of its own, create_notebook.
  *
+ * Notebooks are named by their address (since 0.9.0): `inklog` among the person's own, `acme/roadmap`
+ * in an organization, and an AI reaches only those its person may see. A name a notebook had before
+ * it moved, or before its organization's address changed, still reaches it, and the reply begins by
+ * saying its new name.
+ *
  * What each connection may do (since 0.7.4; before, only an access key could be read only) is
  * asked of the library on every request, so a change on the Agents page applies from the AI's very
  * next call: Read only gets only the tools that read, and a call to any other is refused here and
@@ -41,6 +46,7 @@ export const CREATE_NOTEBOOK = {
   schema: {
     title: z.string().max(MAX_TITLE).optional().describe('Such as "Gym rollup"'),
     about: z.string().max(300).optional().describe('One line on what it is for'),
+    in: z.string().max(60).optional().describe('An organization\'s address, such as "acme", to make it there; else it is yours'),
     github: z.string().optional().describe("A repo's name, to add instead of making one"),
     ...VISIT_ARG,
   },
@@ -110,11 +116,13 @@ export async function callTool(env: Env, who: Caller | AgentRef, tool: string, a
   if (tool === 'create_notebook') return createNotebook(env, who, (args ?? {}) as NewNotebook);
   const { notebook, ...toolArgs } = (args ?? {}) as { notebook?: string };
   // map names the notebooks, so an app that kept the instructions from when it connected still learns of new ones.
-  const { id, shared, directory, actor, mode } = await library(env).route(notebook, tool === 'map', isCaller(who) ? who : undefined);
+  const { id, name, renamed, shared, directory, actor, mode } = await library(env).route(notebook, tool === 'map', isCaller(who) ? who : undefined);
   const agent = actor ?? agentActor(who as AgentRef);
   const refusal = mode && refusalFor(tool, { actor: agent, mode });
   if (refusal) throw new UserError(refusal);
-  return room(env, id).runTool(id, agent, tool, toolArgs, { shared, directory, ...(mode ? { mode } : {}) });
+  const reply = await room(env, id).runTool(id, agent, tool, toolArgs, { shared, directory, name, ...(mode ? { mode } : {}) });
+  // An old name still works, and the AI is told the new one first, so it uses that from now on.
+  return renamed ? `Note: "${renamed}" is now called "${name}". Pass notebook: "${name}" from now on.\n\n${reply}` : reply;
 }
 
 /** Why this connection may not use a tool, or undefined when it may. */
@@ -156,30 +164,38 @@ interface NewNotebook {
   title?: string;
   about?: string;
   github?: string;
+  in?: string;
   visit?: string;
 }
 
-async function createNotebook(env: Env, who: Caller | AgentRef, { title, about, github, visit }: NewNotebook): Promise<string> {
+/**
+ * Makes a notebook for an AI: in its person's own notebooks, or in an organization they are in
+ * (`in`, its address; since 0.9.0), made by that person as far as the room's first commit and the
+ * audit log are concerned, credited to the AI.
+ */
+async function createNotebook(env: Env, who: Caller | AgentRef, { title, about, github, in: org, visit }: NewNotebook): Promise<string> {
   const access = isCaller(who) ? await library(env).access(who) : undefined;
   const actor = access?.actor ?? agentActor(who as AgentRef);
   const refusal = access && refusalFor('create_notebook', access);
   if (refusal) throw new UserError(refusal);
+  const person = isCaller(who) ? who.person : undefined;
   if (github !== undefined) {
-    const { card, status } = await library(env).add({ repo: github, by: actor.agent, byAgent: true });
+    const { card, status } = await library(env).add({ repo: github, by: actor.agent, byAgent: true, ...(person ? { person } : {}) });
     return `Added notebook ${card.id} from GitHub. ${status} Tools wait until the import is done; pass notebook: "${card.id}".`;
   }
   if (!title?.trim()) throw new Error('Give the new notebook a title, or `github` to add one from GitHub.');
-  const card = await library(env).create({ title, ...(about ? { about } : {}), by: actor.agent, byAgent: true });
-  const { shared, directory } = await library(env).route(card.id, true);
+  const space = org === undefined ? undefined : await library(env).spaceFor(person, org);
+  const card = await library(env).create({ title, ...(about ? { about } : {}), by: actor.agent, byAgent: true, ...(person ? { person } : {}), ...(space ? { space } : {}) });
+  const { name, shared, directory } = await library(env).route(card.id, true, isCaller(who) ? who : undefined);
   // Its map and its About section come with the reply, so the AI can write at once without another
   // call, as the chat's visit when it passed one, which carries on in the new notebook.
-  const map = await room(env, card.id).runTool(card.id, actor, 'map', { read: ['about'], ...(visit ? { visit } : {}) }, { shared, directory, ...(access ? { mode: access.mode } : {}) });
+  const map = await room(env, card.id).runTool(card.id, actor, 'map', { read: ['about'], ...(visit ? { visit } : {}) }, { shared, directory, name, ...(access ? { mode: access.mode } : {}) });
   // The room has a GitHub mirror only with the App, its key and the organization (notebook-object.ts).
   const backup =
     env.GITHUB_APP_ID && env.GITHUB_APP_PRIVATE_KEY && env.GITHUB_OWNER
       ? `Its private GitHub repo ${env.GITHUB_OWNER}/${card.id} is being made in the background.`
       : 'It isn’t backed up to GitHub: the GitHub App isn’t set up here.';
-  return `Made notebook "${card.title}" with the ID ${card.id}. Pass notebook: "${card.id}" to the other tools. ${backup}\n\n${map}`;
+  return `Made notebook "${card.title}" as ${name}. Pass notebook: "${name}" to the other tools. ${backup}\n\n${map}`;
 }
 
 function room(env: Env, id: string) {
@@ -216,10 +232,10 @@ function isCaller(who: Caller | AgentRef): who is Caller {
  * notebook.
  */
 async function instructionsFor(env: Env, access: Access | undefined): Promise<string> {
-  const directory = await library(env).directory(access?.notebooks);
+  const directory = await library(env).directory(access?.notebooks, access?.actor.person?.id);
   const text = instructions(notebooksOf(directory));
-  const list = directory.notebooks.map((notebook) => `${notebook.id} ("${notebook.title}")`).join(', ');
-  const here = list ? `Notebooks here: ${list}. Tools work in ${directory.default} unless you pass \`notebook\`.` : '';
+  const list = directory.notebooks.map((notebook) => `${notebook.name} ("${notebook.title}")`).join(', ');
+  const here = list ? `Notebooks here: ${list}. Tools work in ${directory.defaultName} unless you pass \`notebook\`.` : '';
   if (canMakeNotebooks(access)) return `${text}\n\n${here ? `${here} To make a new one, use create_notebook.` : 'Make a notebook with create_notebook.'}`;
   return [text, here, limits(access!)].filter(Boolean).join('\n\n');
 }
@@ -236,8 +252,8 @@ function limits({ mode, notebooks }: Access): string {
   return `${what}${only} ${CHOSEN_BY_PEOPLE}`;
 }
 
-function notebooksOf({ notebooks, default: fallback }: Directory) {
-  return { ids: notebooks.map((notebook) => notebook.id), ...(fallback ? { fallback } : {}) };
+function notebooksOf({ notebooks, defaultName }: Directory) {
+  return { ids: notebooks.map((notebook) => notebook.name), ...(defaultName ? { fallback: defaultName } : {}) };
 }
 
 /** An app's `initialize`, which opens a connection and is answered with the instructions; undefined for any other request. */

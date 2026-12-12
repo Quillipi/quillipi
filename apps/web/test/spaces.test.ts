@@ -1,0 +1,110 @@
+/**
+ * Spaces in the app (0.9.0): addresses for an organization's pages and notebooks, the space you are
+ * in, which notebooks are in it, how they are named, and the audit log's sentences.
+ */
+import type { AuditEntry, NotebookCard, Org } from '@inklog/core';
+import { describe, expect, it } from 'vitest';
+import { calls } from '../src/api';
+import { auditText } from '../src/audit';
+import { type Route, href, notebookOf, orgOf, parseRoute } from '../src/router';
+import { addressOf, avatarUrl, cardAt, homeOf, inSpace, initialsOf, mayManage, notebookLabel, orgLine, spaceHere, spaceName, spaceOfCard, spacesToMakeIn } from '../src/spaces';
+
+const acme: Org = {
+  id: 'k3f9b2m4',
+  slug: 'acme',
+  name: 'Acme',
+  colour: '#0f8b8d',
+  role: 'owner',
+  members: 1,
+  plan: { name: 'teams', state: 'early-access', price: 29, currency: 'USD', members: 10, guests: 10, since: 1 },
+  made: 1,
+};
+const beta: Org = { ...acme, id: 'p7q2r9s4', slug: 'beta', name: 'Beta', role: 'guest', members: 4 };
+
+function card(id: string, over: Partial<NotebookCard> = {}): NotebookCard {
+  return { id, title: id, colour: '#2f5bd3', createdBy: 'The Octocat', createdAt: 1, from: 'new', archived: false, updatedAt: 1, ...over };
+}
+
+describe('addresses', () => {
+  it('read and write an organization’s Home, settings and notebooks, and round-trip', () => {
+    const routes: Route[] = [
+      { page: 'home', org: 'acme' },
+      { page: 'settings', org: 'acme' },
+      { page: 'notebook', id: 'acme/roadmap', folder: '' },
+      { page: 'notebook', id: 'acme/roadmap', folder: 'plans/later' },
+      { page: 'section', id: 'acme/roadmap', section: 'pricing' },
+      { page: 'notebook', id: 'inklog', folder: '' },
+    ];
+    for (const route of routes) expect(parseRoute(href(route))).toEqual(route);
+    expect(href({ page: 'notebook', id: 'acme/roadmap', folder: '' })).toBe('/o/acme/n/roadmap');
+    expect(href({ page: 'section', id: 'acme/roadmap', section: 'plan' })).toBe('/o/acme/n/roadmap/s/plan');
+    expect(href({ page: 'home', org: 'acme' })).toBe('/o/acme');
+    expect(href({ page: 'home' })).toBe('/');
+    for (const unknown of ['/o', '/o/acme/x', '/o/acme/n', '/o/acme/settings/x', '/n/a%2Fb', '/o/a%2Fb/n/c']) expect(parseRoute(unknown)).toEqual({ page: 'unknown' });
+    expect(notebookOf(parseRoute('/o/acme/n/roadmap/s/plan'))).toBe('acme/roadmap');
+    expect(orgOf(parseRoute('/o/acme/n/roadmap/s/plan'))).toBe('acme');
+    expect(orgOf(parseRoute('/o/acme/settings'))).toBe('acme');
+    expect(orgOf(parseRoute('/n/inklog'))).toBeUndefined();
+    expect(orgOf({ page: 'agents' })).toBeUndefined();
+  });
+
+  it('reach a notebook’s calls by its address', () => {
+    expect(calls('inklog')).toBe('/api/n/inklog');
+    expect(calls('acme/roadmap')).toBe('/api/o/acme/n/roadmap');
+    expect(calls('acme/a b')).toBe('/api/o/acme/n/a%20b');
+  });
+});
+
+describe('the space you are in', () => {
+  it('follows the address, and on Agents the one you were in last', () => {
+    const orgs = [acme, beta];
+    expect(spaceHere(parseRoute('/o/acme/n/roadmap'), orgs)).toEqual({ kind: 'org', org: acme });
+    expect(spaceHere(parseRoute('/n/inklog'), orgs)).toEqual({ kind: 'person' });
+    expect(spaceHere(parseRoute('/agents'), orgs, 'beta')).toEqual({ kind: 'org', org: beta });
+    expect(spaceHere(parseRoute('/agents'), orgs)).toEqual({ kind: 'person' });
+    // An organization you aren't in, or no longer, is no space of yours.
+    expect(spaceHere(parseRoute('/o/gone'), orgs)).toEqual({ kind: 'person' });
+    expect(homeOf({ kind: 'org', org: acme })).toEqual({ page: 'home', org: 'acme' });
+    expect(spaceName({ kind: 'person' })).toBe('Your notebooks');
+  });
+
+  it('holds its own notebooks: an organization’s by its ID, yours every other', () => {
+    const roadmap = card('acme-roadmap', { space: { kind: 'org', id: acme.id }, name: 'roadmap', address: 'acme/roadmap' });
+    const inklog = card('inklog', { space: { kind: 'person', id: '583231' }, name: 'inklog', address: 'inklog' });
+    const old = card('old'); // a card from before 0.9.0, before the library wrote its space
+    expect([roadmap, inklog, old].filter((each) => inSpace(each, { kind: 'person' })).map((each) => each.id)).toEqual(['inklog', 'old']);
+    expect([roadmap, inklog, old].filter((each) => inSpace(each, { kind: 'org', org: acme })).map((each) => each.id)).toEqual(['acme-roadmap']);
+    expect(addressOf(roadmap)).toBe('acme/roadmap');
+    expect(addressOf(old)).toBe('old');
+    expect(cardAt([roadmap, inklog], 'acme/roadmap')).toBe(roadmap);
+    expect(cardAt([roadmap, inklog], 'acme-roadmap')).toBe(roadmap); // a link from before it moved
+    expect(notebookLabel(roadmap, [acme])).toBe('Acme / acme-roadmap');
+    expect(notebookLabel(inklog, [acme])).toBe('inklog');
+    expect(spaceOfCard(roadmap, [acme])).toEqual({ kind: 'org', org: acme });
+    expect(spaceOfCard(roadmap, [])).toEqual({ kind: 'person' });
+  });
+
+  it('says where notebooks can be made and moved, and who manages them', () => {
+    expect(spacesToMakeIn([acme, beta])).toEqual([{ kind: 'person' }, { kind: 'org', org: acme }]);
+    expect(mayManage({ kind: 'person' })).toBe(true);
+    expect(mayManage({ kind: 'org', org: acme })).toBe(true);
+    expect(mayManage({ kind: 'org', org: { ...acme, role: 'member' } })).toBe(false);
+    expect(orgLine(acme)).toBe('Teams, early access · Just you');
+    expect(orgLine(beta)).toBe('Teams, early access · 4 people');
+    expect(initialsOf({ name: 'Karan Bhutak', login: 'Ki-karan' })).toBe('KB');
+    expect(initialsOf({ name: '', login: 'octocat' })).toBe('O');
+    expect(avatarUrl({ id: '583231' })).toBe('https://avatars.githubusercontent.com/u/583231?s=64&v=4');
+    expect(avatarUrl({ id: '../x' })).toBeUndefined();
+  });
+});
+
+describe('the audit log', () => {
+  it('says each entry in a sentence, you first', () => {
+    const entry = (over: Partial<AuditEntry>): AuditEntry => ({ id: 1, at: 1, who: { kind: 'person', id: '583231', name: 'Karan Bhutak' }, what: 'org made', ...over });
+    expect(auditText(entry({ name: 'Acme', now: 'Teams, free during early access' }), '583231')).toBe('You made Acme, on Teams (free during early access).');
+    expect(auditText(entry({ what: 'org renamed', was: 'Acme', now: 'Acme Inc' }), '1')).toBe('Karan Bhutak renamed it from Acme to Acme Inc.');
+    expect(auditText(entry({ what: 'org address', was: 'acme', now: 'acme-inc' }))).toBe('Karan Bhutak changed its address from acme to acme-inc.');
+    expect(auditText(entry({ what: 'notebook moved in', name: 'Pricing', was: 'Karan Bhutak’s notebooks' }), '583231')).toBe('You moved Pricing in, from Karan Bhutak’s notebooks.');
+    expect(auditText(entry({ what: 'notebook made', name: 'Roadmap', who: { kind: 'ai', name: 'Claude via claude.ai', person: '583231' } }), '583231')).toBe('Claude via claude.ai, for you, made the notebook Roadmap.');
+  });
+});

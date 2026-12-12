@@ -4,6 +4,45 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.9.0 (2026-12-12)
+
+**Organizations**, the first part of Teams (step T2a): spaces of their own for a team's notebooks,
+each with its Home, its settings and its plan. For now only you can sign in, so every organization
+holds just you; inviting people comes next (T2b). Nothing to set up, and the storage versions stay
+the same, so going back to 0.8.2 still opens everything.
+
+- **The space switcher.** The space you are in sits at the top of the rail: your own notebooks, or
+  an organization. Pressed, it lists your spaces with your role in each, and Make an organization.
+  Home, the panel and New notebook follow the space you are in; on a phone the space's name on
+  Home's band opens the same list as a sheet.
+- **Make an organization**, in two short steps: its name, its address (`acme`, made from the name
+  until you change it, and checked as you type) and its colour; then the Teams plan: $29 a month
+  per team, free during early access, kept for life by the teams that join now, with nothing
+  charged without asking; up to 10 members and 10 guests. Start free makes it, with you as its
+  Owner, and opens its Home.
+- **An organization's Home** is your Home in its colour: a band in its colour with its plan and who
+  is in it, its notebooks as folders, New notebook to make one there, and Settings. Its Settings
+  have General (its name, address and colour, and deleting it once it holds no notebooks), Plan,
+  and the Audit log: who made it, renamed it, changed its address or colour, made a notebook in it
+  or moved one in or out, for 90 days, which nobody can edit.
+- **Notebooks in organizations.** A notebook in Acme is at `/o/acme/n/roadmap` in the app, and is
+  `acme/roadmap` for AIs. Its GitHub repo gets a permanent name when it is made, `acme-roadmap`,
+  which never changes. Your notebooks stay as they were: `/n/inklog`, and `inklog` for AIs.
+- **Move to…** on a notebook's menu, on Home or its overview, moves it into an organization or back.
+  Only where it lives changes: its history, its repo and what your AIs may do with it stay. An AI
+  that uses its old name still reaches it, and is told its new name first; old links still open it.
+- **For AIs.** `create_notebook` takes `in`, an organization's address, to make the notebook there;
+  `map` and the instructions name organizations' notebooks by their addresses. An AI reaches only
+  the notebooks its person may see, ready for the people T2b brings.
+- **An organization's address** can change; its old one keeps reaching it, for links and AIs, for 90
+  days, and nobody else can take it until then.
+- **Each person sees only their own.** Every answer the app, the door and Home's live connection give
+  holds only the notebooks the person may see: their own and their organizations'. Another person's
+  notebook answers as one that doesn't exist. With one person nothing is hidden; this is what lets
+  T2b open the door to others.
+- **Going back to 0.8.2** still opens everything: organizations' notebooks show as yours, by their
+  repo names, and AIs reach them that way.
+
 ## 0.8.2 (2026-12-11)
 
 The last code scanning alert after 0.8.1. Nothing to set up, no setting or notebook changes, and

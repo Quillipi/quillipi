@@ -120,9 +120,9 @@ describe('finding notebooks', () => {
     expect(() => lib.route()).toThrow('There are no notebooks yet. Make one with create_notebook.');
     await lib.create({ title: 'First', by: 'k' });
     await lib.create({ title: 'Gym rollup', by: 'k' });
-    expect(lib.route()).toEqual({ id: 'first' });
+    expect(lib.route()).toEqual({ id: 'first', name: 'first' });
     // map names the notebooks, so a route for it carries them.
-    expect(lib.route('first', true)).toEqual({ id: 'first', directory: { notebooks: [{ id: 'gym-rollup', title: 'Gym rollup' }, { id: 'first', title: 'First' }], default: 'first' } });
+    expect(lib.route('first', true)).toEqual({ id: 'first', name: 'first', directory: { notebooks: [{ id: 'gym-rollup', name: 'gym-rollup', title: 'Gym rollup' }, { id: 'first', name: 'first', title: 'First' }], default: 'first', defaultName: 'first' } });
     expect(lib.route('gym-rollup').id).toBe('gym-rollup');
     expect(lib.route('Gym Rollup').id).toBe('gym-rollup');
     expect(lib.route(' GYM-ROLLUP ').id).toBe('gym-rollup');
@@ -177,7 +177,7 @@ describe("the owner's instructions for every notebook", () => {
     const lib = library();
     await lib.create({ title: 'Plan', by: 'k' });
     lib.setInstructions('Write completely and correctly.');
-    expect(lib.route('plan')).toEqual({ id: 'plan', shared: 'Write completely and correctly.' });
+    expect(lib.route('plan')).toEqual({ id: 'plan', name: 'plan', shared: 'Write completely and correctly.' });
   });
 });
 
@@ -229,13 +229,15 @@ describe("the library's Durable Object", () => {
     const gone = () => {
       throw new Error('closed');
     };
-    const sockets = [{ send: (message: string) => void sent[0]!.push(message) }, { send: gone }, { send: (message: string) => void sent[1]!.push(message) }];
+    // Connections opened before 0.9.0 keep no person; only the owner could open one, so they hear what the owner does.
+    const before = { deserializeAttachment: () => null };
+    const sockets = [{ ...before, send: (message: string) => void sent[0]!.push(message) }, { ...before, send: gone }, { ...before, send: (message: string) => void sent[1]!.push(message) }];
     const ctx = { storage: { sql: { exec: (query: string, ...bindings: never[]) => sql.exec(query, ...bindings) }, transactionSync: (body: () => unknown) => sql.transaction(body) }, getWebSockets: () => sockets };
     const room = { create: async () => 'made', adopt: async () => 'ok', runTool: async () => 'map' };
-    const env = { NOTEBOOK: { idFromName: (name: string) => name, get: () => room } };
+    const env = { NOTEBOOK: { idFromName: (name: string) => name, get: () => room }, GITHUB_USER_ID: '583231', OWNER_NAME: 'The Octocat', OWNER_EMAIL: '583231+OctoCat@users.noreply.github.com' };
     const library = new LibraryObject(ctx as never, env as never);
     const card = await library.create({ title: 'Plan', by: 'The Octocat' });
-    expect(sent[0]).toEqual([JSON.stringify({ type: 'card', card })]);
+    expect(sent[0]).toEqual([JSON.stringify({ type: 'card', card: { ...card, address: 'plan' } })]);
     expect(sent[1]).toEqual(sent[0]);
     expect(library.ping()).toBe('ok');
   });
@@ -299,13 +301,14 @@ describe('the people (0.8.0)', () => {
     expect(shelf.person('583231')).toMatchObject({ name: 'The Octocat' });
   });
 
-  it('names the person signed in for a notebook’s room only when the notebook is here, and the person an AI works for', async () => {
+  it('names the person signed in for a notebook’s room only when the notebook is here and theirs, and the person an AI works for', async () => {
     const shelf = library();
     shelf.keepSettings(OWNER);
-    expect(shelf.personFor('plan', '583231')).toBeUndefined();
+    expect(shelf.openFor('583231', 'plan')).toBeUndefined();
     await shelf.create({ title: 'Plan', by: 'The Octocat' });
-    expect(shelf.personFor('plan', '583231')).toMatchObject({ id: '583231', name: 'The Octocat' });
-    expect(shelf.personFor('plan', '1234')).toBeUndefined();
+    expect(shelf.openFor('583231', 'plan')).toMatchObject({ room: 'plan', person: { id: '583231', name: 'The Octocat' } });
+    // Another person, here or not, reaches nothing of the owner's (since 0.9.0).
+    expect(shelf.openFor('1234', 'plan')).toBeUndefined();
     const { actor } = shelf.access({ person: '583231', client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' });
     expect(actor).toMatchObject({ kind: 'agent', agent: 'ChatGPT', person: { id: '583231', name: 'The Octocat', email: OWNER.OWNER_EMAIL } });
     // An AI whose person isn't known here works for the notebook's own person.

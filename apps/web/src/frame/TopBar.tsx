@@ -56,8 +56,12 @@ export function PanelButton({ className }: { className?: string }) {
 }
 
 /** The strip under a top bar: where you are on the left, the page's actions on the right. */
-export function Band({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn('flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-y border-border bg-surface px-5 py-2 max-md:px-3', className)}>{children}</div>;
+export function Band({ children, className, style }: { children: ReactNode; className?: string; style?: React.CSSProperties }) {
+  return (
+    <div className={cn('flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-y border-border bg-surface px-5 py-2 max-md:px-3', className)} style={style}>
+      {children}
+    </div>
+  );
 }
 
 /** What happened while you were away: on Home across every notebook, inside a notebook in it. */

@@ -35,6 +35,8 @@ packages/core     Pure TypeScript, no I/O.
   ai.ts             the text agents read: map, read, search, related blocks
   text.ts           small text helpers that walk a text once, such as trimEnds
   protocol.ts       what the program and the editor send each other
+  spaces.ts         where a notebook lives (since 0.9.0): a person's own or an organization's; its
+                    room, name and address; organizations, their roles, plan and audit log's entries
 
 packages/engine   The engine, the agent tools and the stores. Runs anywhere JavaScript runs:
                   Node, a browser or a Cloudflare Worker, so the laptop and the cloud share it.
@@ -72,10 +74,14 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
   undo.ts           the words on the card that undoes one AI's changes (History's Now)
   rights.ts         what each AI may do, as the Agents page and the bell say it: modes, notebooks,
                     the log's lines, and the Workers KV warning
+  spaces.ts         the space you are in (yours or an organization's), which notebooks are in it,
+                    and how they are named and reached (since 0.9.0)
+  audit.ts          an organization's audit log in sentences
   index.css         the look: colours and type as tokens for Tailwind, and a few base rules
   editor/editor.css the document's own styles: the page, figures, the margin, the drawing editor
-  frame/            the rail, the panel, the switcher, the notebook's tree (NotebookTree), the
-                    top bar, and the History panel (HistoryPanel)
+  frame/            the rail, the space switcher (SpaceSwitcher, since 0.9.0), the panel, the
+                    notebook switcher, the notebook's tree (NotebookTree), the top bar, and the
+                    History panel (HistoryPanel)
   tree/             the animated-file-tree component (AnimatedTree.tsx) and the tree's moves
                     as pure functions (model.ts)
   installable.ts    the app installed (step 3.5): the service worker, updates after a deploy,
@@ -85,10 +91,13 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
   public/           the manifest, the app icons (icons/, drawn from icons/*.svg) and the
                     header rules Cloudflare applies to the app's files (_headers)
   ui/               the primitives, on Radix: Button, Menu, Dialog, Tooltip; the marks; the
-                    notebook's tile and folder (NotebookFolder)
+                    notebook's tile and folder (NotebookFolder); a space's tile (SpaceTile) and
+                    the Teams plan's card (PlanCard)
   dialogs/          New notebook, naming, moving and deleting, the AI instructions editor, New
-                    key, and what an AI may do (Rights)
-  pages/            Home, a notebook's overview, a section, Agents
+                    key, what an AI may do (Rights), Make an organization (MakeOrg), Move to…
+                    (MoveNotebook), and an organization's address as it is typed (address.tsx)
+  pages/            Home (yours or an organization's), a notebook's overview, a section, Agents,
+                    and an organization's Settings (OrgSettings)
   components/       the tabs, the toolbar, the breadcrumb and the views
 
 apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner's own account
@@ -104,7 +113,10 @@ apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner'
   src/library.ts         the library: a card for every notebook, permanent IDs, New notebook,
                          adding from GitHub, the instructions for every notebook, last visits,
                          the AI apps' connections, what each may do with the log of changes to
-                         it, and Workers KV's operations by day
+                         it, Workers KV's operations by day, and since 0.9.0 where each notebook
+                         lives and who may see it: every answer holds only a person's own
+  src/orgs.ts            organizations, their members and roles, the addresses they gave up, and
+                         their audit logs (since 0.9.0)
   src/library-object.ts  the library's Durable Object, one in the cloud, with Home's live news
   src/notebook-object.ts the Durable Object that owns one notebook, one instance per notebook
   src/notebook-host.ts   the notebook's store, engine and mirror, opened on first use, and its
@@ -709,6 +721,76 @@ nobody named ────── the notebook's own person: a laptop's one person
   `person` becomes `person:<number>`, in local state (makers, the arrangement's and the instructions',
   kept versions, moves, what chats are told) and in the change log (`ChangeLog.renameMaker`). It runs
   at every open and changes nothing a second time. A laptop keeps plain `person`.
+
+### Organizations and spaces (since 0.9.0)
+
+Step T2a of Design: Teams (the InkLog notebook). A notebook belongs to a person, as their own, or to
+an organization, whose members share it. Like the order register's shop taking on company accounts:
+each company gets a cabinet of its own (an organization), its registers (notebooks) go in it, and a
+staff member sees the cabinets they hold a card for. T2a builds the cabinets; only the owner can sign
+in yet, so every organization holds just them. T2b brings the people.
+
+```
+a notebook ── room (permanent, unique in the Quillipi) ── its Durable Object, its GitHub repo, its card's key
+           ── space: { person: <GitHub number> } or { org: <permanent ID> }
+           ── name, unique in its space ── its address: `inklog` (yours), `acme/roadmap` (an organization's)
+
+app      /n/inklog · /o/acme · /o/acme/settings · /o/acme/n/roadmap/s/plan
+calls    /api/n/inklog/… · /api/o/acme/n/roadmap/… ──► library.openFor(person, address) ──► the room, as /api/n/<room>/…
+AIs      notebook: "acme/roadmap" ──► library.route(name, …, caller) ──► only the caller's person's notebooks
+```
+
+- **Rooms, names and addresses** (`core/spaces.ts`). A notebook's room never changes: it is its
+  Durable Object's name, its GitHub repo's name and its card's key. Its name is unique in its space;
+  a card from before 0.9.0 is the owner's own, named by its room, which the library writes into it
+  when it opens (`fillSpaces`, once, idempotent). A new notebook's room is its name for the owner's
+  own notebooks, as before, and the organization's address and its name in one (`acme-roadmap`),
+  counting -2, -3 across the Quillipi from the title's plain name; anyone else's own (T2b) gets
+  their username first. Its address is its name among a person's own, and the organization's
+  address and its name in one (`notebookAddress`).
+- **Organizations** (`apps/cloud/src/orgs.ts`, in the library's database): `orgs` (permanent ID,
+  address, name, colour, its maker, its plan as JSON), `members` (organization, person, role,
+  joined), `old_slugs` (an address an organization gave up, its own for 90 days) and `audit` (every
+  organization's log, by space, 90 days and at most 5,000 entries each). Making one makes its maker
+  its Owner and starts the Teams plan on early access (`TEAMS_PRICE` $29, 10 members, 10 guests),
+  which the code asks about, never a payment provider (TD16). Only Owners and Admins change it; only
+  Owners delete it, with its name typed, and in T2a only when it holds no notebooks, archived ones
+  included; deleting one with notebooks, with 30 days to undo it, is T3's. To anyone not in it, an
+  organization doesn't exist: every refusal says 'No such organization.'
+- **Who sees what** (`library.ts`, `canSee`): a person's own notebooks, and those of every
+  organization they are in as Owner, Admin or Member; a guest sees only notebooks shared with them,
+  which T3 brings. Nobody sees another person's own notebooks, Owners included. Every answer holds
+  only what the person may see: Home (`cardsFor`, `orgsOf`), a notebook's calls (`openFor`, which
+  also finds a notebook by its room, for links from before it moved), the door (`route` and
+  `directory` filter by the caller's person; an unknown or unseen name lists only theirs), and
+  Home's live connection (`messageFor`, per person: a card they may see, with its address; a card
+  that moved out of their sight, as removed; an organization as they see it; the first AI to the
+  owner). The Worker tells the library whose live connection it is, as it tells a room (the header
+  `quillipi-person`); the connection keeps its person through a nap.
+- **Moving** (`library.move`): only the card's space and name change, so the room, history, repo
+  and what AIs may do with it stay. The person must manage it where it is (their own, or as the
+  organization's Owner or Admin) and be able to make notebooks where it goes. Both organizations'
+  audit logs say so, and Home's connections of those who no longer see it are told it went. A name
+  from before still reaches it: by its room, or through an address its organization gave up; the
+  door then begins its reply with `Note: "pricing" is now called "acme/pricing". Pass notebook:
+  "acme/pricing" from now on.` (`Route.renamed`).
+- **AIs** (`door.ts`): `create_notebook` takes `in`, an organization's address, to make the
+  notebook there (`spaceFor`); its reply names the address. `map` and the instructions list
+  notebooks by their addresses (`Directory`'s `name` and `defaultName`; the room's `RoomContext.name`
+  says which one map is in). The room's first commit is made as the person who made the notebook, or
+  whom the AI works for (`NewNotebookDetails.by`).
+- **The app.** The router reads `/o/<org>`, `/o/<org>/settings` and `/o/<org>/n/<name>…`, and a
+  notebook's route `id` is its address, so every page inside a notebook works unchanged. The space
+  you are in follows the address; Agents, which spans every space, keeps the last one. The space
+  switcher sits at the top of the rail (on a phone, the space's name on Home's band opens it as a
+  sheet); Home, the panel and New notebook follow the space; an organization's Home has its band in
+  its colour; its Settings have General, Plan and Audit log. These screens were chosen from previews
+  on 2026-12-12.
+- **No storage raise.** The library stays at 2 and rooms at 3: the new tables and the cards' new
+  fields are ones 0.8.2 never reads. Going back to 0.8.2, organizations' notebooks show as the
+  owner's, by their rooms, which they are while only the owner can be in one. T2b raises the
+  library to 3, when other people's own notebooks and invites appear, which 0.8.2 would show to the
+  owner.
 
 ### The editor's addresses
 
@@ -1505,7 +1587,9 @@ and a room's engine keeps makers in its local state (`makers`, which was `touche
 rooms are 3: a person is a maker by their GitHub number, which 0.7.4 would take for an AI's key (and
 could then commit a person's words as an AI), and what each person left out, ticked and last visited
 is kept per person; the engine renames the owner's plain `person` when it opens a room (People in the
-engine). The library stays 2: its new table of people is one 0.7.4 never reads. A change an older
+engine). The library stays 2: its new table of people is one 0.7.4 never reads. 0.9.0 adds the
+organizations' tables and each card's space, name and address, which 0.8.2 never reads, so both stay
+where they were (Organizations and spaces). A change an older
 release would simply not read doesn't raise them: 0.6.3 added the access keys' two columns
 to `connections` (`addColumns`, on every open, as new tables are made), which 0.6.2 never reads,
 so 0.6.2 still opens a library 0.6.3 saved, where keys don't work. 0.7.4 added two more columns
@@ -1547,10 +1631,14 @@ more AIs, is where it is going. What is in place for that, and what comes next:
 - **In place since 0.8.0**: people in the engine (T1 of Design: Teams): makers, commits, ticks, kept
   versions, undo, typing and live connections per person, by GitHub number; Co-authored-by for other
   people; the library's people; rooms at storage 3.
-- **Next**, in Design: Teams (the InkLog notebook): organizations, members, invites and sign-in for
-  invited people (T2); who may do what in each notebook (T3); AIs in teams (T4); live editing like
-  Word (T5); review and the Inbox (T6); then ready for teams (T7). Workers KV's free plan allows 1,000
-  writes a day, which a team's sign-ins would reach (Risks there).
+- **In place since 0.9.0**: organizations and spaces (T2a): organizations with their members,
+  plans, old addresses and audit logs; notebooks made in them and moved between spaces; addresses
+  like `acme/roadmap` for the app and AIs; and every answer holding only what its person may see.
+- **Next**, in Design: Teams (the InkLog notebook): invites, joining and sign-in for invited people,
+  sessions that end at once, People, leaving and removal (T2b); who may do what in each notebook
+  (T3); AIs in teams (T4); live editing like Word (T5); review and the Inbox (T6); then ready for
+  teams (T7). Workers KV's free plan allows 1,000 writes a day, which a team's sign-ins would reach
+  (Risks there).
 
 ## Editor
 
@@ -1803,6 +1891,16 @@ are remembered per notebook in local storage.
   publishes a version once, and only where the pin sends copies. The storage
   versions are in `durable-store.test.ts` and `library.test.ts`, including a database a newer
   Quillipi wrote, left untouched.
+- Organizations and spaces (0.9.0): `apps/cloud/test/orgs.test.ts` has making one (its Owner, its
+  plan, its audit log's first entry), addresses checked, taken and suggested, renaming, a new
+  address with the old one reaching it for 90 days and freed after, only Owners and Admins changing
+  it, notebooks named in their space with rooms of their own, made only where the person may, who
+  sees what (a second person put in an organization's members table by hand, as T2b's invites will:
+  nothing of the owner's reaches them, and each Home hears only its own), moving both ways with
+  both logs and the old name telling AIs the new one, deleting only an empty one, the upgrade of
+  cards from 0.8.2, and end to end the app's calls and the door with real rooms.
+  `apps/web/test/spaces.test.ts` has the router's organization addresses, the calls' paths, the space
+  you are in and its notebooks, and the audit log's sentences.
 - By hand for 0.3.0: the release built twice is the same file; a copy made from `deploy/`, with
   Wrangler from its own lockfile, builds from it and uploads exactly what a deploy from source
   does, and runs under `wrangler dev`; `deploy.mjs` and `publish.mjs` ran against stand-ins for

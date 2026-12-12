@@ -15,3 +15,4 @@ export * from './patch.js';
 export * from './stable.js';
 export * from './text.js';
 export * from './protocol.js';
+export * from './spaces.js';

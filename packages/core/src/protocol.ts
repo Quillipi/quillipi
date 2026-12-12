@@ -5,6 +5,7 @@
 import type { Block } from './blocks.js';
 import type { Change } from './diff.js';
 import type { TreeItem } from './layout.js';
+import type { Org, Space } from './spaces.js';
 
 export type Author = 'person' | 'agent';
 
@@ -451,6 +452,15 @@ export interface NotebookCard {
   /** The room's latest report; missing until the room has reported once. */
   summary?: NotebookSummary;
   updatedAt: number;
+  /**
+   * Where it lives (since 0.9.0, spaces.ts): its person's own notebooks or an organization's. Cards
+   * from before are the owner's own, which the library writes into them when it opens.
+   */
+  space?: Space;
+  /** Its name in its space, unique there; missing for a card from before 0.9.0, named by its ID (its room). */
+  name?: string;
+  /** How the app and AIs reach it, `inklog` or `acme/roadmap`: added by the library each time it sends a card, never kept. */
+  address?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -460,6 +470,8 @@ export interface NotebookCard {
 export interface Me {
   login: string;
   name: string;
+  /** Their GitHub account's number (since 0.9.0), by which Quillipi knows them. */
+  id?: string;
   /** The GitHub organization that holds the notebooks' repos. */
   github: string;
 }
@@ -480,6 +492,8 @@ export interface HomeData {
   updates?: Updates;
   /** AIs that connected and access keys made since the last visit, which ring the bell (since 0.7.4). */
   rights?: RightsChange[];
+  /** The organizations the person is in (since 0.9.0); `cards` holds their notebooks too, each with its space. */
+  orgs?: Org[];
 }
 
 /** A copy's update check: its GitHub repository, and whether its last build found the workflow there. */
@@ -605,7 +619,16 @@ export interface KvUsage {
 export const KV_FREE_A_DAY: Readonly<Record<Exclude<keyof KvUsage, 'day'>, number>> = { reads: 100_000, writes: 1_000, deletes: 1_000, lists: 1_000 };
 
 /**
- * What the library tells Home's live connection: every card when it connects, then each change,
- * and `ai` the first time an AI app connects.
+ * What the library tells Home's live connection: every card the person may see when it connects,
+ * then each change, and `ai` the first time an AI app connects; and since 0.9.0 the person's
+ * organizations. Each person hears only what they may see.
  */
-export type LibraryMessage = { type: 'cards'; cards: NotebookCard[] } | { type: 'card'; card: NotebookCard } | { type: 'removed'; id: string } | { type: 'ai'; name?: string };
+export type LibraryMessage =
+  | { type: 'cards'; cards: NotebookCard[] }
+  | { type: 'card'; card: NotebookCard }
+  | { type: 'removed'; id: string }
+  | { type: 'ai'; name?: string }
+  /** The person's organizations when the connection opens, then each change (since 0.9.0). */
+  | { type: 'orgs'; orgs: Org[] }
+  | { type: 'org'; org: Org }
+  | { type: 'org-removed'; id: string };

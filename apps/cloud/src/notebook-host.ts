@@ -31,13 +31,16 @@ export interface RoomContext {
   shared?: string;
   directory?: Directory;
   mode?: AiMode;
+  /** The notebook's address, as AIs name it (since 0.9.0): `inklog`, or `acme/roadmap` in an organization. Its room's name when left out. */
+  name?: string;
 }
 
-/** What New notebook gives a room to start with. */
+/** What New notebook gives a room to start with, and who made it, for its first commit (since 0.9.0; before, the owner). */
 export interface NewNotebookDetails {
   title: string;
   about?: string;
   colour?: string;
+  by?: Person;
 }
 
 export interface NotebookHostOptions {
@@ -101,7 +104,7 @@ export class NotebookHost {
    */
   async create(details: NewNotebookDetails): Promise<'made' | 'taken'> {
     if ((await this.store.read(LAYOUT.meta)) !== undefined || this.store.commitCount() > 0 || this.engine) return 'taken';
-    await initNotebook(this.store, { name: details.title, person: this.person, starter: 'about', about: details.about, colour: details.colour });
+    await initNotebook(this.store, { name: details.title, person: details.by ?? this.person, starter: 'about', about: details.about, colour: details.colour });
     await this.mirror?.begin();
     await this.reportSoon();
     return 'made';
@@ -119,10 +122,11 @@ export class NotebookHost {
    * Runs an agent's tool call. Everything it changed is saved before the reply goes back, and any
    * new commit is then pushed to GitHub. With a mirror, the first call imports the notebook.
    */
-  async runTool(agent: AgentRef, tool: string, args: unknown, { shared, directory, mode }: RoomContext = {}): Promise<string> {
+  async runTool(agent: AgentRef, tool: string, args: unknown, { shared, directory, mode, name }: RoomContext = {}): Promise<string> {
     await this.mirror?.ready();
     const engine = await this.open();
-    const notebooks = directory && { ids: directory.notebooks.map((notebook) => notebook.id), fallback: directory.default, here: this.name };
+    // map names the notebooks by their addresses, this one among them.
+    const notebooks = directory && { ids: directory.notebooks.map((notebook) => notebook.name), fallback: directory.defaultName, here: name ?? this.name };
     try {
       // map shows how the mirror stands when it needs a person, and names the notebooks.
       return await runTool(engine, agent, tool, args, { sharedInstructions: shared, notice: tool === 'map' ? this.mirror?.notice() : undefined, notebooks, ...(mode ? { mode } : {}) });

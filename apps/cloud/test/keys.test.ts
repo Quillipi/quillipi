@@ -31,7 +31,10 @@ const KEY_SHAPE = /^qpk_[A-Za-z0-9_-]{43}$/;
 
 function library(clock = { now: Date.UTC(2026, 11, 1) }, sql = nodeSql()): { library: Library; clock: { now: number } } {
   const rooms = { create: async () => 'made' as const, adopt: async () => 'Imported.' };
-  return { library: new Library(sql, { rooms, now: () => clock.now }), clock };
+  const shelf = new Library(sql, { rooms, now: () => clock.now });
+  // The owner is known, as in a Quillipi that is set up: their notebooks are theirs (since 0.9.0).
+  shelf.keepSettings({ GITHUB_USER_ID: OWNER, GITHUB_USER_LOGIN: 'OctoCat', OWNER_NAME: 'The Octocat', OWNER_EMAIL: '583231+OctoCat@users.noreply.github.com' });
+  return { library: shelf, clock };
 }
 
 describe('access keys in the library', () => {
@@ -46,7 +49,7 @@ describe('access keys in the library', () => {
     // Connected AIs lists the apps; a key has its own card.
     expect(shelf.agents(OWNER, [])).toEqual([]);
     // Its calls are made as its connection, by its name.
-    expect(shelf.actorFor({ person: OWNER, client: `key:${key.id}`, app: 'n8n' })).toEqual({ kind: 'agent', agent: 'n8n', connection: key.id });
+    expect(shelf.actorFor({ person: OWNER, client: `key:${key.id}`, app: 'n8n' })).toEqual({ kind: 'agent', agent: 'n8n', connection: key.id, person: { id: OWNER, login: 'OctoCat', name: 'The Octocat', email: '583231+OctoCat@users.noreply.github.com' } });
     // Only a fingerprint is taken: the key itself never reaches the library.
     expect(() => shelf.makeKey(OWNER, 'Leaky', 'edit', 'qpk_not-a-fingerprint', [])).toThrow('kept as its SHA-256');
   });

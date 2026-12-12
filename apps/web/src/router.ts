@@ -1,28 +1,47 @@
 /**
  * Where the app is, from its address, so back, forward and reload work and an address can be shared:
  *
- *   /                      Home
- *   /agents                Agents
- *   /n/<id>                a notebook's overview
- *   /n/<id>/f/<a>/<b>      the overview of the folder a/b in it
- *   /n/<id>/s/<section>    a section, in the editor
+ *   /                            your Home: your own notebooks
+ *   /agents                      Agents
+ *   /n/<name>                    one of your own notebooks' overview
+ *   /n/<name>/f/<a>/<b>          the overview of the folder a/b in it
+ *   /n/<name>/s/<section>        a section, in the editor
+ *   /o/<org>                     an organization's Home (since 0.9.0)
+ *   /o/<org>/settings            its settings
+ *   /o/<org>/n/<name>…           one of its notebooks, its folders and sections, as above
+ *
+ * A notebook's `id` in a route is its address (spaces.ts in core): `inklog` among your own, or
+ * `acme/roadmap` in an organization, the same name AIs use.
  */
 import { useSyncExternalStore } from 'react';
 
 export type Route =
-  | { page: 'home' }
+  | { page: 'home'; org?: string }
   | { page: 'agents' }
+  | { page: 'settings'; org: string }
   | { page: 'notebook'; id: string; folder: string }
   | { page: 'section'; id: string; section: string }
   | { page: 'unknown' };
 
 export function parseRoute(pathname: string): Route {
   const parts = pathname.split('/').filter(Boolean).map(decode);
-  if (parts.some((part) => part === undefined)) return { page: 'unknown' };
-  const [first, id, kind, ...rest] = parts as string[];
+  if (parts.some((part) => part === undefined || part.includes('/'))) return { page: 'unknown' };
+  const [first, ...more] = parts as string[];
   if (!first) return { page: 'home' };
-  if (first === 'agents' && !id) return { page: 'agents' };
-  if (first !== 'n' || !id) return { page: 'unknown' };
+  if (first === 'agents' && !more.length) return { page: 'agents' };
+  if (first === 'n') return notebookRoute(more);
+  if (first !== 'o' || !more[0]) return { page: 'unknown' };
+  const [org, what, ...rest] = more as [string, ...string[]];
+  if (!what) return { page: 'home', org };
+  if (what === 'settings' && !rest.length) return { page: 'settings', org };
+  if (what !== 'n') return { page: 'unknown' };
+  const route = notebookRoute(rest);
+  return route.page === 'notebook' || route.page === 'section' ? { ...route, id: `${org}/${route.id}` } : route;
+}
+
+/** A notebook's part of an address: its name, then a folder or a section. */
+function notebookRoute([id, kind, ...rest]: string[]): Route {
+  if (!id) return { page: 'unknown' };
   if (!kind) return { page: 'notebook', id, folder: '' };
   if (kind === 'f' && rest.length) return { page: 'notebook', id, folder: rest.join('/') };
   if (kind === 's' && rest.length === 1) return { page: 'section', id, section: rest[0]! };
@@ -32,20 +51,38 @@ export function parseRoute(pathname: string): Route {
 export function href(route: Route): string {
   switch (route.page) {
     case 'home':
+      return route.org ? `/o/${encodeURIComponent(route.org)}` : '/';
     case 'unknown':
       return '/';
     case 'agents':
       return '/agents';
+    case 'settings':
+      return `/o/${encodeURIComponent(route.org)}/settings`;
     case 'notebook':
-      return `/n/${encodeURIComponent(route.id)}${route.folder ? `/f/${route.folder.split('/').map(encodeURIComponent).join('/')}` : ''}`;
+      return `${notebookPath(route.id)}${route.folder ? `/f/${route.folder.split('/').map(encodeURIComponent).join('/')}` : ''}`;
     case 'section':
-      return `/n/${encodeURIComponent(route.id)}/s/${encodeURIComponent(route.section)}`;
+      return `${notebookPath(route.id)}/s/${encodeURIComponent(route.section)}`;
   }
 }
 
-/** The notebook a route is in, if any. */
+/** Where a notebook is in the app, from its address: /n/inklog, or /o/acme/n/roadmap. */
+function notebookPath(address: string): string {
+  const at = address.indexOf('/');
+  if (at < 0) return `/n/${encodeURIComponent(address)}`;
+  return `/o/${encodeURIComponent(address.slice(0, at))}/n/${encodeURIComponent(address.slice(at + 1))}`;
+}
+
+/** The notebook a route is in, by its address, if any. */
 export function notebookOf(route: Route): string | undefined {
   return route.page === 'notebook' || route.page === 'section' ? route.id : undefined;
+}
+
+/** The organization a route is in, by its address: its Home, its settings or one of its notebooks; undefined for your own. */
+export function orgOf(route: Route): string | undefined {
+  if (route.page === 'home' || route.page === 'settings') return route.org;
+  const notebook = notebookOf(route);
+  const at = notebook?.indexOf('/') ?? -1;
+  return notebook && at > 0 ? notebook.slice(0, at) : undefined;
 }
 
 // The browser's side: the address now, and telling the app when it changes. Guarded, so the

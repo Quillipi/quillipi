@@ -3,7 +3,7 @@
  * what is shown; it starts afresh whenever another notebook opens. `useShelf` is everything around
  * the notebooks: who is signed in and, in the cloud, the library's cards, kept live.
  */
-import type { HomeData, Me, NotebookCard, RepoInfo, RightsChange, Updates } from '@inklog/core';
+import type { HomeData, Me, NotebookCard, Org, RepoInfo, RightsChange, Updates } from '@inklog/core';
 import { create } from 'zustand';
 import { api } from './api';
 import type { SaveState } from './editor/sync';
@@ -205,6 +205,11 @@ interface ShelfState {
   rights: RightsChange[];
   /** The New notebook dialog, opened from the rail, Home, the switcher and the New tile. */
   creating: boolean;
+  /** The organizations you are in (since 0.9.0), by name, kept live by the library's connection. */
+  orgs: Org[];
+  /** Make an organization's dialog, opened from the space switcher; and a notebook being moved to another space. */
+  makingOrg: boolean;
+  moving?: NotebookCard;
   setHome(home: HomeData): void;
   setCards(cards: NotebookCard[]): void;
   putCard(card: NotebookCard): void;
@@ -212,6 +217,11 @@ interface ShelfState {
   setAiConnected(name?: string): void;
   setUpdates(updates: Updates | undefined): void;
   setCreating(creating: boolean): void;
+  setOrgs(orgs: Org[]): void;
+  putOrg(org: Org): void;
+  removeOrg(id: string): void;
+  setMakingOrg(making: boolean): void;
+  setMoving(card?: NotebookCard): void;
 }
 
 export const useShelf = create<ShelfState>()((set) => ({
@@ -221,15 +231,27 @@ export const useShelf = create<ShelfState>()((set) => ({
   aiConnected: false,
   rights: [],
   creating: false,
-  setHome: ({ me, cards, lastVisit, default: fallback, aiConnected, firstAi, updates, rights }) =>
-    set({ me, cards: sortCards(cards), loaded: true, homeLoaded: true, lastVisit, default: fallback, aiConnected, firstAi, updates, rights: rights ?? [] }),
+  orgs: [],
+  makingOrg: false,
+  setHome: ({ me, cards, lastVisit, default: fallback, aiConnected, firstAi, updates, rights, orgs }) =>
+    set({ me, cards: sortCards(cards), loaded: true, homeLoaded: true, lastVisit, default: fallback, aiConnected, firstAi, updates, rights: rights ?? [], ...(orgs ? { orgs: sortOrgs(orgs) } : {}) }),
   setCards: (cards) => set({ cards: sortCards(cards), loaded: true }),
   putCard: (card) => set((state) => ({ cards: sortCards([card, ...state.cards.filter((other) => other.id !== card.id)]) })),
   removeCard: (id) => set((state) => ({ cards: state.cards.filter((card) => card.id !== id) })),
   setAiConnected: (name) => set((state) => ({ aiConnected: true, firstAi: state.firstAi ?? name })),
   setUpdates: (updates) => set({ updates }),
   setCreating: (creating) => set({ creating }),
+  setOrgs: (orgs) => set({ orgs: sortOrgs(orgs) }),
+  putOrg: (org) => set((state) => ({ orgs: sortOrgs([org, ...state.orgs.filter((other) => other.id !== org.id)]) })),
+  removeOrg: (id) => set((state) => ({ orgs: state.orgs.filter((org) => org.id !== id) })),
+  setMakingOrg: (makingOrg) => set({ makingOrg }),
+  setMoving: (moving) => set({ moving }),
 }));
+
+/** Organizations by name, as the library lists them. */
+function sortOrgs(orgs: Org[]): Org[] {
+  return [...orgs].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.id.localeCompare(b.id));
+}
 
 /**
  * Home's data, asked for once per app load, by Home or by Agents (for the default notebook):

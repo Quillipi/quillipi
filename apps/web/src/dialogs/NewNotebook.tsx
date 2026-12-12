@@ -1,7 +1,8 @@
 /**
- * New notebook: a title, what it is for (optional) and a colour, picked for you and changeable.
- * Beside them, its folder as Home will show it, with the title as you type and the colour's
- * tile; the permanent ID shows under the title, with -2 when the ID is taken, as the library will
+ * New notebook: a title, what it is for (optional) and a colour, picked for you and changeable, and
+ * where it goes (since 0.9.0): the space you are in, or another of yours. Beside them, its folder as
+ * Home will show it, with the title as you type and the colour's tile; its address shows under the
+ * title, `roadmap` or `acme/roadmap`, with -2 when that name is taken there, as the library will
  * make it. Create opens the new notebook's overview at once, ready to write in; its GitHub repo is
  * made in the background.
  *
@@ -11,7 +12,9 @@ import { MAX_ABOUT, MAX_NOTEBOOK_TITLE, NOTEBOOK_COLOURS, colourFor, notebookId,
 import { Check } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../api';
+import { useHere } from '../frame/SpaceSwitcher';
 import { navigate } from '../router';
+import { type Here, addressOf, inSpace, spaceName, spacesToMakeIn } from '../spaces';
 import { useShelf } from '../store';
 import { Button } from '../ui/Button';
 import { Dialog, DialogActions, Field, inputStyles } from '../ui/Dialog';
@@ -21,6 +24,10 @@ import { NotebookTile } from '../ui/NotebookTile';
 export function NewNotebook({ onClose }: { onClose(): void }) {
   const cards = useShelf((state) => state.cards);
   const github = useShelf((state) => state.me?.github);
+  const orgs = useShelf((state) => state.orgs);
+  const here = useHere();
+  const spaces = spacesToMakeIn(orgs);
+  const [where, setWhere] = useState<Here>(() => spaces.find((space) => key(space) === key(here)) ?? { kind: 'person' });
   const [mode, setMode] = useState<'new' | 'github'>('new');
   const [title, setTitle] = useState('');
   const [about, setAbout] = useState('');
@@ -29,8 +36,10 @@ export function NewNotebook({ onClose }: { onClose(): void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
-  const taken = new Set(cards.map((card) => card.id));
+  // Names are unique in their space; the room and repo the library picks is its own business.
+  const taken = new Set(cards.filter((card) => inSpace(card, where)).map((card) => card.name ?? card.id));
   const id = notebookTitle(title) ? notebookId(title, (candidate) => taken.has(candidate)) : '';
+  const address = id && where.kind === 'org' ? `${where.org.slug}/${id}` : id;
   const colour = chosen ?? colourFor(id || 'notebook');
 
   const create = async (event: React.FormEvent) => {
@@ -38,10 +47,13 @@ export function NewNotebook({ onClose }: { onClose(): void }) {
     setBusy(true);
     setError(undefined);
     try {
-      const card = mode === 'new' ? await api.createNotebook({ title: notebookTitle(title), ...(about.trim() ? { about } : {}), colour }) : await api.addNotebook(repo.trim());
+      const card =
+        mode === 'new'
+          ? await api.createNotebook({ title: notebookTitle(title), ...(about.trim() ? { about } : {}), colour, ...(where.kind === 'org' ? { org: where.org.id } : {}) })
+          : await api.addNotebook(repo.trim());
       useShelf.getState().putCard(card);
       onClose();
-      navigate({ page: 'notebook', id: card.id, folder: '' });
+      navigate({ page: 'notebook', id: addressOf(card), folder: '' });
     } catch (failure) {
       setError((failure as Error).message);
       setBusy(false);
@@ -67,14 +79,29 @@ export function NewNotebook({ onClose }: { onClose(): void }) {
                 <p className="mt-1.5 min-h-[34px] text-[12px] leading-snug text-muted-foreground" aria-live="polite">
                   {id ? (
                     <>
-                      <code className="rounded-md bg-secondary px-1.5 py-0.5 font-mono text-[11.5px] text-foreground">{id}</code>{' '}
-                      {id !== plain ? `${plain} is taken, so it gets this one: its address and GitHub repo name, which never changes.` : 'Its address and GitHub repo name; it never changes.'}
+                      <code className="rounded-md bg-secondary px-1.5 py-0.5 font-mono text-[11.5px] text-foreground">{address}</code>{' '}
+                      {id !== plain ? `${plain} is taken there, so it gets this name: its address, which AIs use too.` : 'Its address, which AIs use too.'}
                     </>
                   ) : (
-                    'Its ID, made from the title, will show here.'
+                    'Its address, made from the title, will show here.'
                   )}
                 </p>
               </div>
+              {spaces.length > 1 && (
+                <Field label="In">
+                  <select
+                    value={key(where)}
+                    onChange={(event) => setWhere(spaces.find((space) => key(space) === event.target.value) ?? { kind: 'person' })}
+                    className={`${inputStyles} cursor-pointer`}
+                  >
+                    {spaces.map((space) => (
+                      <option key={key(space)} value={key(space)}>
+                        {spaceName(space)}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
               <Field label="What is it for?" hint="Optional">
                 <input value={about} maxLength={MAX_ABOUT} placeholder="One line" onChange={(event) => setAbout(event.target.value)} className={inputStyles} />
               </Field>
@@ -90,7 +117,7 @@ export function NewNotebook({ onClose }: { onClose(): void }) {
                 </div>
               </fieldset>
             </div>
-            <div className="rounded-2xl bg-surface p-4 pt-5 ring-1 ring-border max-sm:hidden" aria-hidden="true">
+            <div className="rounded-2xl bg-surface p-4 pt-5 ring-1 ring-border max-sm:hidden" aria-hidden="true" title={spaceName(where)}>
               <NotebookFolder tone="deep" icon={<NotebookTile colour={colour} size={38} />} title={notebookTitle(title) || 'New notebook'} meta={about.trim() || 'As Home will show it'} sheets={['Start here', 'About']} />
             </div>
           </div>
@@ -121,4 +148,9 @@ export function NewNotebook({ onClose }: { onClose(): void }) {
       </form>
     </Dialog>
   );
+}
+
+/** A space as the picker keeps it. */
+function key(space: Here): string {
+  return space.kind === 'org' ? `org:${space.org.id}` : 'mine';
 }

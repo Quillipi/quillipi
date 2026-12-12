@@ -1,28 +1,34 @@
 /**
  * The switcher, the panel's header inside a notebook: the notebook's colour tile and name, and in
- * the cloud a searchable list of every notebook with when it was last changed, then New notebook
- * and Home. The laptop program serves one notebook, so there it is only the name.
+ * the cloud a searchable list of every notebook with when it was last changed, grouped by space
+ * (since 0.9.0: yours first, then each organization's), then New notebook and Home. The laptop
+ * program serves one notebook, so there it is only the name.
  */
 import { ChevronsUpDown, House, Plus, Search } from 'lucide-react';
 import { Popover } from 'radix-ui';
-import { useId, useState } from 'react';
+import { Fragment, useId, useState } from 'react';
 import { cn } from '../lib/cn';
 import { navigate, notebookOf, useRoute } from '../router';
+import { addressOf, cardAt, homeOf, orgOfCard } from '../spaces';
 import { useApp, useShelf } from '../store';
 import { Ago, WetDot } from '../ui/Marks';
 import { NotebookTile } from '../ui/NotebookTile';
+import { OrgTile } from '../ui/SpaceTile';
+import { useHere } from './SpaceSwitcher';
 
 export function Switcher() {
   const route = useRoute();
   const id = notebookOf(route)!;
   const info = useApp((state) => state.info);
   const cards = useShelf((state) => state.cards);
+  const orgs = useShelf((state) => state.orgs);
+  const here = useHere();
   const cloud = useShelf((state) => state.host) === 'cloud';
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [at, setAt] = useState(0);
   const listId = useId();
-  const colour = info?.colour ?? cards.find((card) => card.id === id)?.colour ?? '#7350f2';
+  const colour = info?.colour ?? cardAt(cards, id)?.colour ?? '#7350f2';
   const name = info?.name ?? id;
 
   const title = (
@@ -34,11 +40,20 @@ export function Switcher() {
   if (!cloud) return <span className="flex min-w-0 flex-1 items-center gap-2.5 px-1">{title}</span>;
 
   const words = query.trim().toLowerCase();
-  const notebooks = cards.filter((card) => !card.archived && (!words || card.title.toLowerCase().includes(words)));
+  // Yours first, then each organization's, by name; within a space as the library orders them.
+  const spaceRank = (card: (typeof cards)[number]) => {
+    const org = orgOfCard(card, orgs);
+    return org ? orgs.indexOf(org) + 1 : 0;
+  };
+  const notebooks = cards
+    .filter((card) => !card.archived && (!words || card.title.toLowerCase().includes(words)))
+    .map((card, order) => ({ card, order }))
+    .sort((a, b) => spaceRank(a.card) - spaceRank(b.card) || a.order - b.order)
+    .map(({ card }) => card);
   const choices = [
-    ...notebooks.map((card) => () => navigate({ page: 'notebook', id: card.id, folder: '' })),
+    ...notebooks.map((card) => () => navigate({ page: 'notebook', id: addressOf(card), folder: '' })),
     () => useShelf.getState().setCreating(true),
-    () => navigate('/'),
+    () => navigate(homeOf(here)),
   ];
   const choose = (index: number) => {
     setOpen(false);
@@ -94,14 +109,27 @@ export function Switcher() {
             />
           </label>
           <ul id={listId} role="listbox" aria-label="Notebooks" className="scroll-quiet max-h-[min(50vh,360px)] overflow-y-auto">
-            {notebooks.map((card, index) => (
-              <li key={card.id} id={`${listId}-${index}`} role="option" aria-selected={index === at} aria-current={card.id === id ? 'true' : undefined} className={option} onPointerMove={() => setAt(index)} onClick={() => choose(index)}>
+            {notebooks.map((card, index) => {
+              const org = orgOfCard(card, orgs);
+              const starts = index === 0 || orgOfCard(notebooks[index - 1]!, orgs) !== org;
+              const current = addressOf(card) === id;
+              return (
+                <Fragment key={card.id}>
+                {starts && orgs.length > 0 && (
+                  <li role="presentation" className="flex items-center gap-2 px-2.5 pt-2 pb-1 text-[11px] font-semibold tracking-wider text-[#9390a6] uppercase">
+                    {org && <OrgTile org={org} size={16} />}
+                    {org ? org.name : 'Your notebooks'}
+                  </li>
+                )}
+              <li id={`${listId}-${index}`} role="option" aria-selected={index === at} aria-current={current ? 'true' : undefined} className={option} onPointerMove={() => setAt(index)} onClick={() => choose(index)}>
                 <NotebookTile colour={card.colour} size={24} />
-                <span className={cn('min-w-0 flex-1 truncate', card.id === id && 'font-semibold')}>{card.title}</span>
+                <span className={cn('min-w-0 flex-1 truncate', current && 'font-semibold')}>{card.title}</span>
                 {card.summary?.uncommitted ? <WetDot count={card.summary.uncommitted} /> : null}
                 <span className="shrink-0 text-[12px] text-[#9390a6]">{card.summary?.last ? <Ago at={card.summary.last.at} /> : null}</span>
               </li>
-            ))}
+                </Fragment>
+              );
+            })}
             {!notebooks.length && <li className="px-2.5 py-2 text-[13px] text-[#6c6980]">No notebook matches.</li>}
             <li role="separator" className="mx-1 my-1.5 h-px bg-[#eceaf2]" />
             <li id={`${listId}-${notebooks.length}`} role="option" aria-selected={at === notebooks.length} className={option} onPointerMove={() => setAt(notebooks.length)} onClick={() => choose(notebooks.length)}>

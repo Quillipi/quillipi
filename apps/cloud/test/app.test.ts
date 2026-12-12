@@ -124,7 +124,7 @@ describe('signing the browser in', () => {
     // GitHub's token was used once, to ask who signed in.
     expect(a.github.requests).toEqual(['POST /login/oauth/access_token', 'GET /user']);
 
-    expect(await (await browser.open('/api/me')).json()).toEqual({ login: 'OctoCat', name: 'The Octocat', github: 'octo-notebooks' });
+    expect(await (await browser.open('/api/me')).json()).toEqual({ login: 'OctoCat', name: 'The Octocat', github: 'octo-notebooks', id: '583231' });
     // Signed in, the sign-in page goes straight on.
     expect((await browser.open('/signin?next=%2Fagents')).headers.get('location')).toBe('/agents');
   });
@@ -253,7 +253,7 @@ describe('signing the browser in', () => {
 
     const browser = new Browser(a);
     expect((await browser.signIn('/agents')).headers.get('location')).toBe('/agents');
-    expect(await (await browser.open('/api/me')).json()).toEqual({ login: 'OctoCat', name: 'The Octocat', github: 'octo-notebooks' });
+    expect(await (await browser.open('/api/me')).json()).toEqual({ login: 'OctoCat', name: 'The Octocat', github: 'octo-notebooks', id: '583231' });
     expect(await (await browser.post('/api/notebooks', { title: 'Gym rollup' })).json()).toMatchObject({ id: 'gym-rollup', createdBy: 'The Octocat' });
 
     const { settings } = (await (await browser.open('/api/settings')).json()) as { settings: SettingView[] };
@@ -361,7 +361,7 @@ describe("the app's calls", () => {
     expect(await (await browser.post('/api/notebooks', { title: '   ' })).json()).toEqual({ error: 'A new notebook needs a title.' });
 
     const first = (await (await browser.open('/api/home')).json()) as { me: unknown; cards: { id: string }[]; lastVisit?: number; default?: string };
-    expect(first.me).toEqual({ login: 'OctoCat', name: 'The Octocat', github: 'octo-notebooks' });
+    expect(first.me).toEqual({ login: 'OctoCat', name: 'The Octocat', github: 'octo-notebooks', id: '583231' });
     expect(first.cards.map((card) => card.id).sort()).toEqual(['gym-rollup', 'gym-rollup-2']);
     expect(first.lastVisit).toBeUndefined();
     expect(first.default).toBe('gym-rollup');

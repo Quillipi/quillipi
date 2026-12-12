@@ -11,9 +11,11 @@ import { startServiceWorker } from './installable';
 import { LiveContext } from './live-context';
 import { Agents } from './pages/Agents';
 import { Home } from './pages/Home';
+import { OrgSettings } from './pages/OrgSettings';
 import { Overview } from './pages/Overview';
 import { SectionPage } from './pages/SectionPage';
-import { navigate, notebookOf, useRoute } from './router';
+import { navigate, notebookOf, orgOf, useRoute } from './router';
+import { rememberSpace } from './spaces';
 import { rememberNotebook, useApp, useShelf } from './store';
 import { Button } from './ui/Button';
 
@@ -39,6 +41,10 @@ export function App() {
         else if (message.type === 'card') shelf.putCard(message.card);
         else if (message.type === 'removed') shelf.removeCard(message.id);
         else if (message.type === 'ai') shelf.setAiConnected(message.name);
+        // Your organizations (since 0.9.0): all when the connection opens, then each change.
+        else if (message.type === 'orgs') shelf.setOrgs(message.orgs);
+        else if (message.type === 'org') shelf.putOrg(message.org);
+        else if (message.type === 'org-removed') shelf.removeOrg(message.id);
       });
     }, setError);
     return () => library?.close();
@@ -58,7 +64,13 @@ function Page() {
   const route = useRoute();
   const host = useShelf((state) => state.host);
   const id = notebookOf(route);
-  if (route.page === 'home' && host === 'cloud') return <Home />;
+  const slug = orgOf(route);
+  // The space you are in is remembered for pages that span every space, such as Agents.
+  useEffect(() => {
+    if (route.page !== 'agents' && route.page !== 'unknown') rememberSpace(slug);
+  }, [route.page, slug]);
+  if (route.page === 'home' && host === 'cloud') return <Home key={route.org ?? ''} />;
+  if (route.page === 'settings' && host === 'cloud') return <OrgSettings slug={route.org} />;
   if (route.page === 'agents' && host === 'cloud') return <Agents />;
   if (!id) return <NotFound />;
   return (

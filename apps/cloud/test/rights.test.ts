@@ -28,6 +28,8 @@ const codex = { person: OWNER, client: 'https://chatgpt.com/oauth/codex/client.j
 async function shelf(clock = { now: Date.UTC(2026, 11, 10, 12) }, sql = nodeSql()) {
   const rooms = { create: async () => 'made' as const, adopt: async () => 'Imported.' };
   const library = new Library(sql, { rooms, now: () => clock.now });
+  // The owner is known, as in a Quillipi that is set up: their notebooks are theirs (since 0.9.0).
+  library.keepSettings({ GITHUB_USER_ID: OWNER, GITHUB_USER_LOGIN: 'OctoCat', OWNER_NAME: 'The Octocat', OWNER_EMAIL: '583231+OctoCat@users.noreply.github.com' });
   for (const title of ['Plan', 'KiMet Docs', 'AIVA']) await library.create({ title, by: 'The Octocat' });
   library.setDefault('plan');
   return { library, clock, sql };
@@ -37,7 +39,7 @@ describe('what a connection may do, in the library', () => {
   it('is Read and write for a new app unless the consent page said otherwise, and a connected app keeps its own', async () => {
     const { library } = await shelf();
     expect(library.signedIn(chatgpt, 'web', [chatgpt.client], 'read')).toMatchObject({ label: 'ChatGPT', mode: 'read' });
-    expect(library.access(chatgpt)).toEqual({ actor: { kind: 'agent', agent: 'ChatGPT', connection: expect.any(String) }, mode: 'read' });
+    expect(library.access(chatgpt)).toEqual({ actor: { kind: 'agent', agent: 'ChatGPT', connection: expect.any(String), person: { id: OWNER, login: 'OctoCat', name: 'The Octocat', email: '583231+OctoCat@users.noreply.github.com' } }, mode: 'read' });
     // Signing in again with another choice keeps what was chosen for it: the page can't show that before GitHub says who it is.
     expect(library.signedIn(chatgpt, 'web', [chatgpt.client], 'edit')).toMatchObject({ mode: 'read' });
     // A connection made by a call, as for an app that signed in before 0.6.0, may read and write, as it could then.
@@ -85,7 +87,7 @@ describe('what a connection may do, in the library', () => {
     expect(library.route(undefined, true, chatgpt)).toMatchObject({
       id: 'aiva',
       mode: 'edit',
-      directory: { notebooks: expect.arrayContaining([{ id: 'aiva', title: 'AIVA' }, { id: 'kimet-docs', title: 'KiMet Docs' }]), default: 'aiva' },
+      directory: { notebooks: expect.arrayContaining([{ id: 'aiva', name: 'aiva', title: 'AIVA' }, { id: 'kimet-docs', name: 'kimet-docs', title: 'KiMet Docs' }]), default: 'aiva', defaultName: 'aiva' },
     });
     expect(library.route(undefined, true, chatgpt).directory!.notebooks).toHaveLength(2);
     expect(library.route('KiMet Docs', false, chatgpt).id).toBe('kimet-docs');

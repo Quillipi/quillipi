@@ -1,8 +1,9 @@
 /**
- * The panel in the frame, as in Cloud Dock. On Home: « to hide it, search, the Home pill with its
- * two views under it, the notebooks with New notebook, and a card at the foot with a 3D picture:
- * when an AI last worked here, or how to connect one. Inside a notebook: the switcher, the
- * notebook's tree (NotebookTree), and the card says how its backup stands.
+ * The panel in the frame, as in Cloud Dock. On Home: « to hide it with the space's name, search, the
+ * Home pill with its two views under it, the space's notebooks with New notebook (since 0.9.0, the
+ * space you are in: yours or an organization's), and a card at the foot with a 3D picture: when an
+ * AI last worked here, or how to connect one. Inside a notebook: the switcher, the notebook's tree
+ * (NotebookTree), and the card says how its backup stands.
  */
 import { type BackupState, type NotebookCard, formatAgo } from '@inklog/core';
 import { Archive, ArrowRight, ChevronRight, ChevronsLeft, FileText, House, Plus, Search as SearchIcon } from 'lucide-react';
@@ -10,12 +11,14 @@ import { type ReactNode, useState } from 'react';
 import { cn } from '../lib/cn';
 import { backupDetail } from '../news';
 import { href, useRoute } from '../router';
+import { addressOf, homeOf, inSpace, spaceName } from '../spaces';
 import { useApp, useShelf } from '../store';
 import { ChangeMarks, AgentMark } from '../ui/Marks';
 import { NotebookTile } from '../ui/NotebookTile';
 import { Tooltip } from '../ui/Tooltip';
 import { NotebookTree } from './NotebookTree';
 import { follow } from './Rail';
+import { useHere } from './SpaceSwitcher';
 import { Switcher } from './Switcher';
 
 export const PANEL_ROW = 'flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[14px] text-muted-foreground outline-none transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring touch:h-11';
@@ -25,8 +28,10 @@ export const PANEL_PILL =
 
 export function HomePanel({ onHide }: { onHide(): void }) {
   const route = useRoute();
-  const cards = useShelf((state) => state.cards);
+  const here = useHere();
+  const cards = useShelf((state) => state.cards).filter((card) => inSpace(card, here));
   const lastVisit = useShelf((state) => state.lastVisit);
+  const home = href(homeOf(here));
   const [query, setQuery] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const words = query.trim().toLowerCase();
@@ -41,23 +46,23 @@ export function HomePanel({ onHide }: { onHide(): void }) {
   return (
     <PanelShell>
       <PanelHeader onHide={onHide}>
-        <h2 className="truncate text-[17px] font-semibold tracking-[-0.015em]">Home</h2>
+        <h2 className="truncate text-[17px] font-semibold tracking-[-0.015em]">{spaceName(here)}</h2>
       </PanelHeader>
       <PanelSearch value={query} onChange={setQuery} placeholder="Search" label="Search notebooks and sections" />
       <div className="scroll-quiet -mx-1 min-h-0 flex-1 overflow-y-auto px-1 pt-3">
         {!words && (
           <nav aria-label="Home">
-            <a className={PANEL_PILL} href="/" aria-current={route.page === 'home' ? 'page' : undefined} onClick={follow}>
+            <a className={PANEL_PILL} href={home} aria-current={route.page === 'home' ? 'page' : undefined} onClick={follow}>
               <House className="size-[18px]" strokeWidth={1.9} aria-hidden="true" />
               Home
             </a>
             {live.length > 0 && (
               <div className="relative mt-1 ml-[21px] flex flex-col gap-0.5 border-l border-border pl-3">
-                <a className={PANEL_ROW} href="/#recent" onClick={(event) => jump(event, 'recent')}>
+                <a className={PANEL_ROW} href={`${home}#recent`} onClick={(event) => jump(event, 'recent')}>
                   <span className="flex-1 truncate">Recently edited</span>
                   <ChevronRight className="size-3.5 opacity-60" aria-hidden="true" />
                 </a>
-                <a className={PANEL_ROW} href="/#activity" onClick={(event) => jump(event, 'activity')}>
+                <a className={PANEL_ROW} href={`${home}#activity`} onClick={(event) => jump(event, 'activity')}>
                   <span className="flex-1 truncate">Activity</span>
                   {activity > 0 && (
                     <span className="rounded-md bg-[#ff9f5a]/15 px-1.5 py-0.5 text-[11.5px] font-semibold text-[#ffb07a]" title="Commits by AI since your last visit">
@@ -88,7 +93,7 @@ export function HomePanel({ onHide }: { onHide(): void }) {
           {words && !shown.length && !sections.length && <p className="px-2.5 py-2 text-[13px] text-muted-foreground">Nothing matches “{query.trim()}”.</p>}
           {sections.length > 0 && <PanelHeading>Sections</PanelHeading>}
           {sections.map(({ card, edit }) => (
-            <a key={`${card.id}/${edit.id}`} className={PANEL_ROW} href={href({ page: 'section', id: card.id, section: edit.id })} onClick={follow}>
+            <a key={`${card.id}/${edit.id}`} className={PANEL_ROW} href={href({ page: 'section', id: addressOf(card), section: edit.id })} onClick={follow}>
               <FileText className="size-4 shrink-0" aria-hidden="true" />
               <span className="min-w-0 flex-1 truncate">{edit.title}</span>
               <span className="max-w-[40%] truncate text-[12px] opacity-60">{card.title}</span>
@@ -118,7 +123,7 @@ function NotebookRow({ card }: { card: NotebookCard }) {
   const summary = card.summary;
   const byAgent = (summary?.agentUncommitted ?? 0) > 0 || (summary?.agentCommits.some((commit) => lastVisit === undefined || commit.at > lastVisit) ?? false);
   return (
-    <a className={PANEL_ROW} href={href({ page: 'notebook', id: card.id, folder: '' })} onClick={follow}>
+    <a className={PANEL_ROW} href={href({ page: 'notebook', id: addressOf(card), folder: '' })} onClick={follow}>
       <NotebookTile colour={card.colour} size={22} />
       <span className="min-w-0 flex-1 truncate">{card.title}</span>
       {byAgent && !summary?.uncommitted && <AgentMark label="An AI changed it since your last visit" />}

@@ -4,15 +4,18 @@
  * one, and every room tells it how it stands after a change.
  *
  * Home keeps a live connection to it (the app opens it at /api/library/ws, after browser sign-in):
- * it gets every card when it connects and each card that changes after that. The connections use
- * WebSocket hibernation, so the library costs nothing while nothing changes.
+ * it gets every card the person may see and their organizations when it connects, and each change
+ * after that which is theirs to see (since 0.9.0; library.ts, messageFor). Each connection keeps its
+ * person through a nap, as a notebook's room does. The connections use WebSocket hibernation, so
+ * the library costs nothing while nothing changes.
  *
  * It also keeps Quillipi's settings (settings.ts). It sees the same variables and secrets as the
  * Worker, so whenever it opens it keeps a copy of the non-secret ones.
  */
-import type { AccessKey, AgentActor, AgentConnection, AiMode, KvUsage, NotebookCard, NotebookSummary, Person, RightsChange } from '@inklog/core';
+import type { AccessKey, AgentActor, AgentConnection, AiMode, AuditEntry, KvUsage, NotebookCard, NotebookSummary, Org, RightsChange, Space } from '@inklog/core';
 import { DurableObject } from 'cloudflare:workers';
 import { durableSql } from './durable-store.js';
+import { personFrom } from './editor-door.js';
 import type { Env } from './env.js';
 import {
   type Access,
@@ -24,10 +27,12 @@ import {
   Library,
   type LibraryChange,
   type NewNotebook,
+  type Opened,
   type Rights,
   type Route,
   type Via,
 } from './library.js';
+import type { NewOrg, OrgChange, SlugCheck } from './orgs.js';
 import type { SettingView, Settings } from './settings.js';
 import type { SetupRecord } from './setup.js';
 import type { Admission } from './sign-in-limits.js';
@@ -35,8 +40,8 @@ import type { Admission } from './sign-in-limits.js';
 export class LibraryObject extends DurableObject<Env> {
   private library?: Library;
 
-  directory(only?: readonly string[]): Directory {
-    return this.open().directory(only);
+  directory(only?: readonly string[], person?: string): Directory {
+    return this.open().directory(only, person);
   }
 
   route(name?: string, withDirectory = false, caller?: Caller): Route {
@@ -120,9 +125,47 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().add(details);
   }
 
-  /** Who is calling a notebook's room from the app, when the notebook is here (since 0.8.0): the Worker tells the room. */
-  personFor(notebook: string, person: string): Person | undefined {
-    return this.open().personFor(notebook, person);
+  /** What a person reaches at an address in the app, and who they are, which the Worker tells the room (since 0.9.0; 0.8.0's personFor). */
+  openFor(person: string, address: string): Opened | undefined {
+    return this.open().openFor(person, address);
+  }
+
+  /** Every card the person may see, with its address, and their organizations (since 0.9.0). */
+  cardsFor(person: string): NotebookCard[] {
+    return this.open().cardsFor(person);
+  }
+
+  orgsOf(person: string): Org[] {
+    return this.open().orgsOf(person);
+  }
+
+  /** Organizations (since 0.9.0, orgs.ts): an address checked, one made, changed or deleted, its audit log, and a notebook moved between spaces. */
+  slugCheck(slug: string): SlugCheck {
+    return this.open().slugCheck(slug);
+  }
+
+  makeOrg(person: string, details: NewOrg): Org {
+    return this.open().makeOrg(person, details);
+  }
+
+  changeOrg(person: string, id: string, change: OrgChange): Org {
+    return this.open().changeOrg(person, id, change);
+  }
+
+  deleteOrg(person: string, id: string, typed: string): void {
+    this.open().deleteOrg(person, id, typed);
+  }
+
+  auditLog(person: string, id: string, limit?: number): AuditEntry[] {
+    return this.open().auditLog(person, id, limit);
+  }
+
+  spaceFor(person: string | undefined, org?: string): Space {
+    return this.open().spaceFor(person, org);
+  }
+
+  move(person: string, id: string, to: Space): NotebookCard {
+    return this.open().move(person, id, to);
   }
 
   /** A room's report after a change. */
@@ -138,12 +181,12 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().card(id);
   }
 
-  archive(id: string, archived: boolean): NotebookCard {
-    return this.open().archive(id, archived);
+  archive(id: string, archived: boolean, person?: string): NotebookCard {
+    return this.open().archive(id, archived, person);
   }
 
-  setDefault(id: string): void {
-    this.open().setDefault(id);
+  setDefault(id: string, person?: string): void {
+    this.open().setDefault(id, person);
   }
 
   instructions(): string {
@@ -216,12 +259,21 @@ export class LibraryObject extends DurableObject<Env> {
     return 'ok';
   }
 
-  /** A live connection for Home: every card now, then each change. The Worker checks who it is first. */
+  /**
+   * A live connection for Home: every card the person may see and their organizations now, then each
+   * change that is theirs to see. The Worker checks who it is first and says so, as it does to a
+   * notebook's room (editor-door.ts); the connection keeps its person through a nap.
+   */
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return new Response('Expected a WebSocket.', { status: 426 });
+    const person = personFrom(request)?.id;
+    if (!person) return new Response('Quillipi didn’t say who this is. Sign in again.', { status: 403 });
     const { 0: client, 1: server } = new WebSocketPair();
-    this.ctx.acceptWebSocket(server);
-    server.send(JSON.stringify({ type: 'cards', cards: this.open().cards() }));
+    this.ctx.acceptWebSocket(server, [`person:${person}`]);
+    server.serializeAttachment({ person } satisfies HomeAttachment);
+    const library = this.open();
+    server.send(JSON.stringify({ type: 'cards', cards: library.cardsFor(person) }));
+    server.send(JSON.stringify({ type: 'orgs', orgs: library.orgsOf(person) }));
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -250,15 +302,34 @@ export class LibraryObject extends DurableObject<Env> {
     return this.env.NOTEBOOK.get(this.env.NOTEBOOK.idFromName(id));
   }
 
-  /** Tells every open Home what changed. A connection that has gone is skipped; Cloudflare closes it. */
+  /**
+   * Tells every open Home what changed, each person only what is theirs to see (library.ts,
+   * messageFor), worked out once per person. A connection opened before 0.9.0 has no person; only
+   * the owner could open one then, so it hears what the owner does. A connection that has gone is
+   * skipped; Cloudflare closes it.
+   */
   private broadcast(change: LibraryChange): void {
-    const message = JSON.stringify(change);
+    const library = this.open();
+    const texts = new Map<string, string | undefined>();
     for (const socket of this.ctx.getWebSockets()) {
+      const person = (socket.deserializeAttachment() as Partial<HomeAttachment> | null)?.person ?? library.ownerId();
+      if (!person) continue;
+      if (!texts.has(person)) {
+        const message = library.messageFor(person, change);
+        texts.set(person, message && JSON.stringify(message));
+      }
+      const text = texts.get(person);
+      if (!text) continue;
       try {
-        socket.send(message);
+        socket.send(text);
       } catch {
         // closed while sending
       }
     }
   }
+}
+
+/** What Home's live connection keeps through the library's nap: whose it is, by GitHub number (since 0.9.0). */
+interface HomeAttachment {
+  person: string;
 }

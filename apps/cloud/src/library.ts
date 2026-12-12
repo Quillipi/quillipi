@@ -25,11 +25,23 @@
  * - And the people (since 0.8.0): each by their GitHub account's number, with their username and
  *   the name and email their commits carry. The owner is the first, kept from Quillipi's settings;
  *   an AI's actor carries the person it works for, and the app's calls to a room the person signed
- *   in, so every room knows whose each change is. Teams (T2) adds the people invited.
+ *   in, so every room knows whose each change is. Teams (T2b) adds the people invited.
+ * - And the organizations (since 0.9.0, orgs.ts), and where each notebook lives: its space, a
+ *   person's own or an organization's, with its name there and its address (spaces.ts in core). A
+ *   person sees their own notebooks and their organizations', and every answer here, to the app, to
+ *   an AI or to Home's live connection, holds only those.
  */
 import {
   type AccessKey,
   type AgentActor,
+  type AuditEntry,
+  type AuditWho,
+  type LibraryMessage,
+  type Org,
+  type Space,
+  notebookAddress,
+  sameSpace,
+  splitAddress,
   type AgentConnection,
   type AiMode,
   type KvUsage,
@@ -39,7 +51,6 @@ import {
   isAiMode,
   MAX_INSTRUCTIONS,
   MAX_NOTEBOOK_TITLE,
-  type LibraryMessage,
   type NotebookCard,
   type NotebookSummary,
   type Person,
@@ -55,6 +66,7 @@ import {
 import { UserError } from '@inklog/engine';
 import { type SqlDatabase, claimStorage } from './durable-store.js';
 import type { NewNotebookDetails } from './notebook-host.js';
+import { type NewOrg, type OrgChange, Orgs, type SlugCheck } from './orgs.js';
 import { SECRETS, SETTINGS, type SettingName, type SettingView, type Settings, isSetting, newSecret, own } from './settings.js';
 import type { SetupRecord } from './setup.js';
 import { type Admission, SignInLimits } from './sign-in-limits.js';
@@ -121,17 +133,36 @@ export interface Rooms {
   adopt(id: string): Promise<string>;
 }
 
-/** What Home is told when the library changes. */
-export type LibraryChange = Exclude<LibraryMessage, { type: 'cards' }>;
+/**
+ * A change Home's live connections hear of, each person only what they may see (messageFor): a
+ * card, with the space it left when it moved (`was`), so those who saw it there are told it went; a
+ * card taken back, with its space; the first AI; an organization changed, made or deleted, with its
+ * members then.
+ */
+export type LibraryChange =
+  | { type: 'card'; card: NotebookCard; was?: Space }
+  | { type: 'removed'; id: string; space?: Space }
+  | { type: 'ai'; name?: string }
+  | { type: 'org'; id: string }
+  | { type: 'org-removed'; id: string; members: string[] };
 
-/** What the door needs: the notebooks, and which one tools use when none is named. */
+/**
+ * What the door needs: the notebooks, each by its room (`id`) and the address AIs use (`name`,
+ * since 0.9.0), and which one tools use when none is named, by its room and its address.
+ */
 export interface Directory {
-  notebooks: { id: string; title: string }[];
+  notebooks: { id: string; name: string; title: string }[];
   default?: string;
+  defaultName?: string;
 }
 
 export interface Route {
+  /** The notebook's room. */
   id: string;
+  /** Its address, as AIs name it: `inklog`, or `acme/roadmap` in an organization (since 0.9.0). */
+  name: string;
+  /** The name the call used, when that was the notebook's address before it moved or its organization's changed, so the AI is told the new one. */
+  renamed?: string;
   /** The owner's instructions for every notebook, if there are any. */
   shared?: string;
   /** The notebooks, when asked for: map names them. */
@@ -200,13 +231,19 @@ export interface Connection {
   out?: number;
 }
 
-/** A new notebook: from the app's New notebook, or from a chat (`byAgent`), credited `by` the owner or the AI. */
+/**
+ * A new notebook: from the app's New notebook, or from a chat (`byAgent`), credited `by` the person or
+ * the AI. `person` is who makes it, or whom the AI works for (the owner when left out), and `space`
+ * where it goes: their own notebooks when left out, or an organization they may make notebooks in.
+ */
 export interface NewNotebook {
   title: string;
   about?: string;
   colour?: string;
   by: string;
   byAgent?: boolean;
+  person?: string;
+  space?: Space;
 }
 
 /** A notebook added from its repo already on GitHub, by the owner or from a chat. */
@@ -214,6 +251,14 @@ export interface AddedNotebook {
   repo: string;
   by: string;
   byAgent?: boolean;
+  /** Who adds it, or whom the AI works for: only the Quillipi's owner may, since the repos are in their organization for notebooks. */
+  person?: string;
+}
+
+/** What one person reaches at an address in the app: the notebook's room, and who they are, for the room. */
+export interface Opened {
+  room: string;
+  person: Person;
 }
 
 export interface LibraryOptions {
@@ -225,6 +270,8 @@ export interface LibraryOptions {
 export class Library {
   private readonly now: () => number;
   private readonly signIns: SignInLimits;
+  /** The organizations, their members, old addresses and audit log (since 0.9.0). */
+  readonly orgs: Orgs;
   /** The Worker's own settings, as keepSettings got them, which win over those kept here (settings.ts). */
   private worker: Settings = {};
 
@@ -267,6 +314,7 @@ export class Library {
     // The people (0.8.0): each by their GitHub account's number, with what their commits carry.
     sql.exec('CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, login TEXT, name TEXT NOT NULL, email TEXT NOT NULL, made INTEGER NOT NULL)');
     this.signIns = new SignInLimits(sql, this.now);
+    this.orgs = new Orgs(sql, this.now);
   }
 
   // Reading ---------------------------------------------------------------------
@@ -287,41 +335,58 @@ export class Library {
    * `only`, an AI's notebooks (since 0.7.4): just those, and its default is the owner's when it may
    * use that one, else the first of its own by title.
    */
-  directory(only?: readonly string[]): Directory {
+  directory(only?: readonly string[], person = this.ownerId() ?? ''): Directory {
     const notebooks = this.cards()
-      .filter((card) => !card.archived && (!only || only.includes(card.id)))
-      .map((card) => ({ id: card.id, title: card.title }));
-    const fallback = this.defaultFor(only);
-    return { notebooks, ...(fallback ? { default: fallback } : {}) };
+      .filter((card) => !card.archived && this.canSee(person, card) && (!only || only.includes(card.id)))
+      .map((card) => ({ id: card.id, name: this.addressOf(card), title: card.title }));
+    const fallback = this.defaultFor(person, only);
+    const card = fallback === undefined ? undefined : this.card(fallback);
+    return { notebooks, ...(card ? { default: card.id, defaultName: this.addressOf(card) } : {}) };
   }
 
   /**
-   * The notebook a tool call is for: the one named, by its ID or by its title, or the default.
-   * An unknown name is answered with the list, and touches no room. `withDirectory` adds the
-   * notebooks, for map, and `caller` the app's actor and mode, in the same call (access). An AI
-   * limited to some notebooks (since 0.7.4) reaches only those, is told only of those, and its
-   * default is one of them.
+   * The notebook a tool call is for: the one named, by its address (`inklog`, `acme/roadmap`), its
+   * room or its title, or the default. Only notebooks the caller's person may see are reached or
+   * named (since 0.9.0), so another person's notebook answers as one that doesn't exist. An unknown
+   * name is answered with the list, and touches no room. `withDirectory` adds the notebooks, for map,
+   * and `caller` the app's actor and mode, in the same call (access). An AI limited to some notebooks
+   * (since 0.7.4) reaches only those, is told only of those, and its default is one of them. A name
+   * the notebook had before it moved or its organization's address changed still reaches it, and the
+   * route says so (`renamed`), for the AI to be told the new one.
    */
   route(name?: string, withDirectory = false, caller?: Caller): Route {
     const shared = this.instructions();
     const access = caller ? this.access(caller) : undefined;
+    const person = caller?.person ?? this.ownerId() ?? '';
     const only = access?.notebooks;
-    const id = name === undefined ? this.defaultFor(only) : this.find(name);
-    const known = () => this.directory(only).notebooks.map((notebook) => notebook.id);
-    if (!id || (only && !only.includes(id))) {
+    let card: NotebookCard | undefined;
+    let renamed: string | undefined;
+    if (name === undefined) {
+      const id = this.defaultFor(person, only);
+      card = id === undefined ? undefined : this.card(id);
+    } else {
+      const found = this.findFor(person, name);
+      card = found?.card;
+      if (found?.how === 'old' || found?.how === 'room') renamed = name.trim();
+    }
+    if (!card || (only && !only.includes(card.id))) {
+      const known = () => this.directory(only, person).notebooks.map((notebook) => notebook.name);
       if (name === undefined) {
         throw new UserError(only ? `${access!.actor.agent} may use no notebook now. Only people choose which, on the Agents page.` : 'There are no notebooks yet. Make one with create_notebook.');
       }
-      if (id && only) {
+      if (card && only) {
         throw new UserError(`${access!.actor.agent} may use only these notebooks: ${known().join(', ')}. Only people choose which, on the Agents page.`);
       }
       const list = known();
       throw new UserError(`No notebook "${name}". ${list.length ? `The notebooks here are: ${list.join(', ')}.` : 'There are no notebooks yet. Make one with create_notebook.'}`);
     }
+    const address = this.addressOf(card);
     return {
-      id,
+      id: card.id,
+      name: address,
+      ...(renamed && renamed !== address ? { renamed } : {}),
       ...(shared ? { shared } : {}),
-      ...(withDirectory ? { directory: this.directory(only) } : {}),
+      ...(withDirectory ? { directory: this.directory(only, person) } : {}),
       ...(access ? { actor: access.actor, mode: access.mode } : {}),
     };
   }
@@ -329,22 +394,32 @@ export class Library {
   // New notebooks -------------------------------------------------------------------
 
   /**
-   * Makes a notebook: picks its permanent ID from the title, writes its card, and starts its room
-   * with an About section and a first commit. The ID is taken before the room is asked, so two
-   * New notebooks at the same moment never get the same one. `byAgent` says an AI asked, from a chat;
-   * an AI asking again within 5 minutes for the notebook it just made, with the same title and line, gets
+   * Makes a notebook: picks its name in its space and its permanent room from the title, writes its
+   * card, and starts its room with an About section and a first commit by the person who made it,
+   * or whom the AI works for. The room is taken before it is asked, so two New notebooks at the same
+   * moment never get the same one. `byAgent` says an AI asked, from a chat; an AI asking again within
+   * 5 minutes for the notebook it just made, in the same space with the same title and line, gets
    * that one rather than a second.
+   *
+   * Its name is unique in its space (`roadmap`); its room, which is also its GitHub repo, is unique in
+   * the Quillipi and never changes: the name for the owner's own notebooks, as before 0.9.0, and with
+   * its organization's address first in one (`acme-roadmap`), so the repos sort by their owner.
    */
-  async create({ title, about, colour, by, byAgent = false }: NewNotebook): Promise<NotebookCard> {
+  async create({ title, about, colour, by, byAgent = false, person, space }: NewNotebook): Promise<NotebookCard> {
     const name = notebookTitle(title);
     if (!name) throw new UserError('A new notebook needs a title.');
     if (name.length > MAX_TITLE) throw new UserError(`A title can be at most ${MAX_TITLE} characters.`);
     if (colour !== undefined && !isNotebookColour(colour)) throw new UserError(`"${colour}" is not a colour; give one as #rrggbb.`);
     const line = about === undefined ? '' : aboutLine(about);
+    const who = person ?? this.ownerId() ?? '';
+    // Before the owner is known (only under wrangler dev's routes) a notebook is theirs once they are (fillSpaces).
+    const where: Space | undefined = space ?? (who ? { kind: 'person', id: who } : undefined);
+    if (where) this.mayMakeIn(who, where);
     if (byAgent) {
       const now = this.now();
       const again = this.cards().find(
-        (card) => card.byAgent && card.createdBy === by && card.from === 'new' && !card.archived && card.title === name && (card.about ?? '') === line && now - card.createdAt < REPEAT_MS,
+        (card) =>
+          card.byAgent && card.createdBy === by && card.from === 'new' && !card.archived && card.title === name && (card.about ?? '') === line && now - card.createdAt < REPEAT_MS && (!where || sameSpace(this.spaceOf(card), where)),
       );
       if (again) return again;
     }
@@ -353,15 +428,33 @@ export class Library {
     if (madeToday >= NEW_NOTEBOOKS_PER_DAY) {
       throw new UserError(`Quillipi makes at most ${NEW_NOTEBOOKS_PER_DAY} notebooks a day, to stop a runaway agent. Try again tomorrow (UTC), or use a notebook that exists.`);
     }
+    const names = where ? this.namesIn(where) : new Set<string>();
+    const short = notebookId(name, (candidate) => names.has(candidate));
+    // The room counts its own -2, -3 across the Quillipi, from the title's plain name.
+    const plain = notebookId(name, () => false);
+    const base = where ? this.roomBase(where, plain) : plain;
+    const maker = this.person(who);
     const occupied = new Set<string>();
     for (let tries = 0; tries < ROOMS_TRIED; tries++) {
-      const id = notebookId(name, (candidate) => occupied.has(candidate) || this.card(candidate) !== undefined);
+      const id = notebookId(base, (candidate) => occupied.has(candidate) || this.card(candidate) !== undefined);
       const now = this.now();
-      const card: NotebookCard = { id, title: name, ...(line ? { about: line } : {}), colour: colour ?? colourFor(id), createdBy: by, byAgent, createdAt: now, from: 'new', archived: false, updatedAt: now };
+      const card: NotebookCard = {
+        id,
+        title: name,
+        ...(line ? { about: line } : {}),
+        colour: colour ?? colourFor(id),
+        createdBy: by,
+        byAgent,
+        createdAt: now,
+        from: 'new',
+        archived: false,
+        updatedAt: now,
+        ...(where ? { space: where, name: short } : {}),
+      };
       this.save(card);
       let made: 'made' | 'taken';
       try {
-        made = await this.options.rooms.create(id, { title: name, ...(line ? { about: line } : {}), colour: card.colour });
+        made = await this.options.rooms.create(id, { title: name, ...(line ? { about: line } : {}), colour: card.colour, ...(maker ? { by: maker } : {}) });
       } catch (error) {
         this.remove(id);
         throw error;
@@ -374,6 +467,7 @@ export class Library {
       }
       this.sql.exec('INSERT INTO made (day, count) VALUES (?, 1) ON CONFLICT (day) DO UPDATE SET count = count + 1', day);
       this.sql.exec('DELETE FROM made WHERE day < ?', day);
+      if (where?.kind === 'org') this.orgs.log(where.id, this.auditWho(who, byAgent ? by : undefined), { what: 'notebook made', name });
       const latest = this.card(id) ?? card;
       this.options.onChange?.({ type: 'card', card: latest });
       return latest;
@@ -385,14 +479,17 @@ export class Library {
    * Adds a notebook whose repo is already in the organization for notebooks, such as one moved
    * there from the laptop. Its history is imported in the background, on its first use.
    */
-  async add({ repo, by, byAgent = false }: AddedNotebook): Promise<{ card: NotebookCard; status: string }> {
+  async add({ repo, by, byAgent = false, person }: AddedNotebook): Promise<{ card: NotebookCard; status: string }> {
+    const owner = this.ownerId() ?? '';
+    if (person !== undefined && person !== owner) throw new UserError('Only the owner of this Quillipi can add notebooks from GitHub, since the repos are in their organization for notebooks.');
     const id = repo.trim().replace(/^.*\//, '');
     if (!isSectionId(id)) {
       throw new UserError(`"${id}" can't be a notebook's ID: use a repo whose name has only lowercase letters, digits and hyphens (rename it on GitHub if needed), at most 60 characters.`);
     }
     if (this.card(id)) throw new UserError(`The notebook ${id} is already here.`);
     const now = this.now();
-    const card: NotebookCard = { id, title: id, colour: colourFor(id), createdBy: by, byAgent, createdAt: now, from: 'github', archived: false, updatedAt: now };
+    const card: NotebookCard = { id, title: id, colour: colourFor(id), createdBy: by, byAgent, createdAt: now, from: 'github', archived: false, updatedAt: now, ...(owner ? { space: { kind: 'person', id: owner }, name: id } : {}) };
+    if (owner && this.namesIn({ kind: 'person', id: owner }).has(id)) throw new UserError(`You already have a notebook called ${id}. Rename that one's repo on GitHub, or this one's, then add it.`);
     this.save(card);
     let status: string;
     try {
@@ -425,17 +522,19 @@ export class Library {
     this.options.onChange?.({ type: 'card', card: next });
   }
 
-  archive(id: string, archived: boolean): NotebookCard {
-    const card = this.need(id);
+  /** Archives a notebook or brings it back; with `person`, only one who may manage it (their own, or as an organization's Owner or Admin). */
+  archive(id: string, archived: boolean, person?: string): NotebookCard {
+    const card = this.need(id, person);
+    if (person !== undefined && !this.canManage(person, card)) throw new UserError(`Only Owners and Admins of its organization can archive ${card.title}.`);
     const next = { ...card, archived, updatedAt: this.now() };
     this.save(next);
     this.options.onChange?.({ type: 'card', card: next });
     return next;
   }
 
-  /** Which notebook tools use when they name none. */
-  setDefault(id: string): void {
-    this.need(id);
+  /** Which notebook tools use when they name none; with `person`, one they can see. */
+  setDefault(id: string, person?: string): void {
+    this.need(id, person);
     this.sql.exec('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', 'default', id);
   }
 
@@ -491,6 +590,7 @@ export class Library {
     }
     if (!own(worker, 'SESSION_SECRET') && !kept.SESSION_SECRET) this.putSetting('SESSION_SECRET', newSecret());
     this.keepOwner();
+    this.fillSpaces();
   }
 
   /** Each setting as the owner may see it: where its value comes from, whether it is kept here, and no secret's value. */
@@ -581,6 +681,7 @@ export class Library {
       }
       this.endSetup(id);
       this.keepOwner();
+      this.fillSpaces();
       return true;
     });
   }
@@ -595,12 +696,16 @@ export class Library {
   }
 
   /**
-   * Who is calling a notebook's room from the app, `person` being the GitHub number the browser's
-   * session holds: that person, as commits name them, when the notebook is here and they are; else
-   * undefined, so an unknown name reaches no room. T3 adds what they may do there.
+   * What a person reaches at an address in the app (`inklog`, `acme/roadmap`, or a notebook's room,
+   * as links from before it moved): its room and who they are, as commits name them; undefined when
+   * the notebook isn't here or isn't theirs to see, so an unknown name reaches no room and another
+   * person's notebook answers as one that doesn't exist. T3 adds what they may do there.
    */
-  personFor(notebook: string, person: string): Person | undefined {
-    return this.card(notebook) ? this.person(person) : undefined;
+  openFor(person: string, address: string): Opened | undefined {
+    const found = this.findFor(person, address);
+    const who = this.person(person);
+    if (!found || found.how === 'title' || !who) return undefined;
+    return { room: found.card.id, person: who };
   }
 
   /**
@@ -622,6 +727,268 @@ export class Library {
       email,
       this.now(),
     );
+  }
+
+  // Spaces and organizations (since 0.9.0) --------------------------------------------------------
+
+  /** The Quillipi's owner, by their GitHub account's number: the Worker's setting, else the one kept here. */
+  ownerId(): string | undefined {
+    return own(this.worker, 'GITHUB_USER_ID') ?? own(this.settings(), 'GITHUB_USER_ID');
+  }
+
+  /** Where a notebook lives: its card's space, or for a card from before 0.9.0 the owner's own notebooks. */
+  spaceOf(card: NotebookCard): Space {
+    return card.space ?? { kind: 'person', id: this.ownerId() ?? '' };
+  }
+
+  /** A notebook's name in its space: its card's, or for a card from before 0.9.0 its room. */
+  nameOf(card: NotebookCard): string {
+    return card.name ?? card.id;
+  }
+
+  /** How the app and AIs reach a notebook: `inklog`, or `acme/roadmap` in an organization. */
+  addressOf(card: NotebookCard): string {
+    return notebookAddress({ id: card.id, name: this.nameOf(card), space: this.spaceOf(card) }, (org) => this.orgs.record(org)?.slug);
+  }
+
+  /** A card as the app gets it: with its space, its name and its address. */
+  present(card: NotebookCard): NotebookCard {
+    return { ...card, space: this.spaceOf(card), name: this.nameOf(card), address: this.addressOf(card) };
+  }
+
+  /**
+   * Whether a person may see a notebook: their own, or one of an organization they are in as Owner,
+   * Admin or Member. A guest sees only notebooks shared with them, which T3 brings; nobody sees
+   * another person's own notebooks, the organization's Owners included (Guarantees, Design: Teams).
+   */
+  canSee(person: string, card: NotebookCard): boolean {
+    const space = this.spaceOf(card);
+    if (space.kind === 'person') return space.id === person;
+    const role = this.orgs.role(person, space.id);
+    return role === 'owner' || role === 'admin' || role === 'member';
+  }
+
+  /** Every card the person may see, as the app gets them. */
+  cardsFor(person: string): NotebookCard[] {
+    return this.cards()
+      .filter((card) => this.canSee(person, card))
+      .map((card) => this.present(card));
+  }
+
+  /** The organizations the person is in, by name, each with their role. */
+  orgsOf(person: string): Org[] {
+    return this.orgs.of(person);
+  }
+
+  /** Whether an organization's address can be had: Make an organization and its settings check as you type. */
+  slugCheck(slug: string): SlugCheck {
+    return this.orgs.check(slug);
+  }
+
+  /** Makes an organization with the person as its Owner, on the Teams plan's early access. */
+  makeOrg(person: string, details: NewOrg): Org {
+    const org = this.orgs.make(person, this.auditWho(person), details);
+    this.options.onChange?.({ type: 'org', id: org.id });
+    return this.orgs.view(org, 'owner');
+  }
+
+  /**
+   * Changes an organization's name, address or colour (its Owners and Admins). A new address changes
+   * every one of its notebooks' addresses, so each card is sent again; the old one still reaches them
+   * for 90 days.
+   */
+  changeOrg(person: string, id: string, change: OrgChange): Org {
+    const before = this.orgs.record(id);
+    const { changed } = this.orgs.change(person, this.auditWho(person), id, change);
+    if (changed) {
+      this.options.onChange?.({ type: 'org', id });
+      if (before && change.slug !== undefined && this.orgs.record(id)?.slug !== before.slug) {
+        for (const card of this.cardsIn({ kind: 'org', id })) this.options.onChange?.({ type: 'card', card });
+      }
+    }
+    return this.orgs.viewFor(person, id)!;
+  }
+
+  /** Deletes an organization that holds no notebooks, archived ones included (its Owners, with its name typed). */
+  deleteOrg(person: string, id: string, typed: string): void {
+    const { members } = this.orgs.delete(person, id, typed, this.cardsIn({ kind: 'org', id }).length);
+    this.options.onChange?.({ type: 'org-removed', id, members });
+  }
+
+  /** An organization's audit log, newest first, for its Owners and Admins. */
+  auditLog(person: string, id: string, limit?: number): AuditEntry[] {
+    return this.orgs.audit(person, id, limit);
+  }
+
+  /**
+   * The space an organization's address names, for a notebook a person or their AI makes there
+   * (`create_notebook`'s `in`); their own notebooks when left out.
+   */
+  spaceFor(person: string | undefined, org?: string): Space {
+    person ??= this.ownerId() ?? '';
+    if (org === undefined || !org.trim()) return { kind: 'person', id: person };
+    const found = this.orgs.bySlug(org.replace(/^\/+|\/+$/g, ''));
+    if (!found || !this.orgs.role(person, found.org.id)) {
+      const yours = this.orgs.of(person).map((each) => each.slug);
+      throw new UserError(`No organization "${org}" here. ${yours.length ? `Yours are: ${yours.join(', ')}.` : 'You aren’t in any; people make one in the app.'}`);
+    }
+    return { kind: 'org', id: found.org.id };
+  }
+
+  /**
+   * Moves a notebook to another of the person's spaces: from their own notebooks into an
+   * organization, or back. Only its card changes, so its room, its history, its GitHub repo and what
+   * AIs may do with it stay as they were; its name stays unless the new space has one like it
+   * (`pricing-2`). The person must be able to manage it where it is (their own, or as the
+   * organization's Owner or Admin) and to make notebooks where it goes. Both organizations' audit
+   * logs say so, and those who could see it before and can't now are told it went.
+   */
+  move(person: string, id: string, to: Space): NotebookCard {
+    const card = this.need(id, person);
+    const from = this.spaceOf(card);
+    if (sameSpace(from, to)) throw new UserError(`${card.title} is already there.`);
+    if (!this.canManage(person, card)) throw new UserError(`Only Owners and Admins of its organization can move ${card.title}.`);
+    this.mayMakeIn(person, to);
+    const names = this.namesIn(to);
+    const name = names.has(this.nameOf(card)) ? notebookId(this.nameOf(card), (candidate) => names.has(candidate)) : this.nameOf(card);
+    const next: NotebookCard = { ...card, space: to, name, updatedAt: this.now() };
+    const who = this.auditWho(person);
+    this.sql.transaction(() => {
+      this.save(next);
+      if (from.kind === 'org') this.orgs.log(from.id, who, { what: 'notebook moved out', name: card.title, now: this.spaceName(to) });
+      if (to.kind === 'org') this.orgs.log(to.id, who, { what: 'notebook moved in', name: card.title, was: this.spaceName(from) });
+    });
+    this.options.onChange?.({ type: 'card', card: next, was: from });
+    return this.present(next);
+  }
+
+  /**
+   * What one person's live connection to Home hears of a change, or undefined when it isn't theirs
+   * to see: a card they may see, with its address; a card that moved where they can't see it, as
+   * removed; an organization they are in, as they see it.
+   */
+  messageFor(person: string, change: LibraryChange): LibraryMessage | undefined {
+    switch (change.type) {
+      case 'card':
+        if (this.canSee(person, change.card)) return { type: 'card', card: this.present(change.card) };
+        return change.was && this.mayHaveSeen(person, change.was) ? { type: 'removed', id: change.card.id } : undefined;
+      case 'removed':
+        return !change.space || this.mayHaveSeen(person, change.space) ? { type: 'removed', id: change.id } : undefined;
+      case 'ai':
+        return person === this.ownerId() ? { type: 'ai', ...(change.name ? { name: change.name } : {}) } : undefined;
+      case 'org': {
+        const org = this.orgs.viewFor(person, change.id);
+        return org ? { type: 'org', org } : undefined;
+      }
+      case 'org-removed':
+        return change.members.includes(person) ? { type: 'org-removed', id: change.id } : undefined;
+    }
+  }
+
+  /** Whether a space's notebooks are the person's to see: their own, or an organization's they are in. */
+  private mayHaveSeen(person: string, space: Space): boolean {
+    if (space.kind === 'person') return space.id === person;
+    const role = this.orgs.role(person, space.id);
+    return role === 'owner' || role === 'admin' || role === 'member';
+  }
+
+  /**
+   * A notebook named for a person: by its address, `inklog` among their own or `acme/roadmap` in an
+   * organization they are in (`old` when through the address the organization had before); by its
+   * room, which links and AIs from before it moved still name (`room` when that isn't its address);
+   * or for AIs by its title, or a title that makes its name (`title`). Only notebooks the person may
+   * see are found, so another person's answers as one that doesn't exist.
+   */
+  private findFor(person: string, raw: string): { card: NotebookCard; how: 'address' | 'old' | 'room' | 'title' } | undefined {
+    const text = raw.trim();
+    if (!text) return undefined;
+    const visible = this.cards().filter((card) => this.canSee(person, card));
+    const { org, name } = splitAddress(text);
+    if (org !== undefined) {
+      const found = this.orgs.bySlug(org);
+      if (!found) return undefined;
+      const space: Space = { kind: 'org', id: found.org.id };
+      const wanted = new Set([name.toLowerCase(), slugify(name)]);
+      const card = visible.find((each) => sameSpace(this.spaceOf(each), space) && wanted.has(this.nameOf(each)));
+      return card ? { card, how: found.old ? 'old' : 'address' } : undefined;
+    }
+    const mine: Space = { kind: 'person', id: person };
+    const lower = text.toLowerCase();
+    const ownNamed = (wanted: string) => visible.find((card) => sameSpace(this.spaceOf(card), mine) && this.nameOf(card) === wanted);
+    const byRoom = (wanted: string) => visible.find((card) => card.id === wanted);
+    const named = ownNamed(lower);
+    if (named) return { card: named, how: 'address' };
+    const room = byRoom(text);
+    if (room) return { card: room, how: this.addressOf(room) === text ? 'address' : 'room' };
+    // A title, or one that makes a name or room, as "Gym rollup" for gym-rollup: still its title, so no new name to tell.
+    const slug = slugify(text);
+    const titled = (slug && (ownNamed(slug) ?? byRoom(slug))) || visible.find((card) => card.title.toLowerCase() === lower);
+    return titled ? { card: titled, how: 'title' } : undefined;
+  }
+
+  /** Whether the person may make notebooks in a space: their own, or an organization's as Owner, Admin or Member; else why not. */
+  private mayMakeIn(person: string, space: Space): void {
+    if (space.kind === 'person') {
+      if (space.id !== person) throw new UserError('Notebooks are made in your own space or an organization you are in.');
+      return;
+    }
+    const org = this.orgs.record(space.id);
+    const role = org && this.orgs.role(person, org.id);
+    if (!org || !role) throw new UserError('No such organization.');
+    if (role === 'guest') throw new UserError(`Guests can’t make notebooks in ${org.name}.`);
+  }
+
+  /** Whether the person may move or archive a notebook: their own, or as its organization's Owner or Admin. */
+  private canManage(person: string, card: NotebookCard): boolean {
+    const space = this.spaceOf(card);
+    if (space.kind === 'person') return space.id === person;
+    const role = this.orgs.role(person, space.id);
+    return role === 'owner' || role === 'admin';
+  }
+
+  /** The cards in a space, archived ones included. */
+  private cardsIn(space: Space): NotebookCard[] {
+    return this.cards().filter((card) => sameSpace(this.spaceOf(card), space));
+  }
+
+  /** The names taken in a space. */
+  private namesIn(space: Space): Set<string> {
+    return new Set(this.cardsIn(space).map((card) => this.nameOf(card)));
+  }
+
+  /** What a new notebook's room is made from: its name for the owner's own; the person's or the organization's address and its name for any other. */
+  private roomBase(space: Space, name: string): string {
+    if (space.kind === 'org') return `${this.orgs.record(space.id)?.slug ?? 'org'} ${name}`;
+    if (space.id === this.ownerId()) return name;
+    const who = this.person(space.id);
+    return `${who?.login ?? space.id} ${name}`;
+  }
+
+  /** A space as the audit log names it: an organization's name, or whose own notebooks. */
+  private spaceName(space: Space): string {
+    if (space.kind === 'org') return this.orgs.record(space.id)?.name ?? 'an organization';
+    const who = this.person(space.id);
+    return `${who?.name ?? 'someone'}’s notebooks`;
+  }
+
+  /** Who did something, for the audit log: the person, or the AI named `ai` working for them. */
+  private auditWho(person: string, ai?: string): AuditWho {
+    if (ai !== undefined) return { kind: 'ai', name: ai, person };
+    return { kind: 'person', id: person, name: this.person(person)?.name ?? person };
+  }
+
+  /**
+   * Writes each card's space and name into it once the owner is known: a card from before 0.9.0 is
+   * the owner's own, named by its room. Run when the library opens and when the setup is done;
+   * running it again changes nothing. 0.8.2 reads such a card as before, ignoring both.
+   */
+  private fillSpaces(): void {
+    const owner = this.ownerId();
+    if (!owner) return;
+    for (const card of this.cards()) {
+      if (card.space && card.name) continue;
+      this.save({ ...card, space: card.space ?? { kind: 'person', id: owner }, name: card.name ?? card.id });
+    }
   }
 
   // Connections -----------------------------------------------------------------------------
@@ -714,7 +1081,7 @@ export class Library {
       changed.mode = rights.mode;
     }
     if (rights.notebooks !== undefined) {
-      const notebooks = rights.notebooks === null ? undefined : this.notebookList(rights.notebooks);
+      const notebooks = rights.notebooks === null ? undefined : this.notebookList(rights.notebooks, person);
       if (!sameList(notebooks, connection.notebooks)) {
         this.sql.exec('UPDATE connections SET notebooks = ? WHERE id = ?', notebooks ? JSON.stringify(notebooks) : null, id);
         this.logRights({
@@ -798,7 +1165,7 @@ export class Library {
         ...(connection.used !== undefined ? { used: connection.used } : {}),
         signedIn: live.has(connection.client),
         mode: connection.mode,
-        ...(connection.notebooks ? { notebooks: this.present(connection.notebooks) } : {}),
+        ...(connection.notebooks ? { notebooks: this.stillHere(connection.notebooks) } : {}),
       }));
   }
 
@@ -832,7 +1199,7 @@ export class Library {
         id: key.id,
         name: key.label,
         mode: key.mode,
-        ...(key.notebooks ? { notebooks: this.present(key.notebooks) } : {}),
+        ...(key.notebooks ? { notebooks: this.stillHere(key.notebooks) } : {}),
         made: key.made,
         ...(key.used !== undefined ? { used: key.used } : {}),
       }));
@@ -925,10 +1292,10 @@ export class Library {
     this.sql.exec('DELETE FROM rights WHERE id NOT IN (SELECT id FROM rights ORDER BY id DESC LIMIT ?)', MAX_RIGHTS_KEPT);
   }
 
-  /** The notebooks the person chose, as IDs of notebooks here, each once, in the library's order; at least one. */
-  private notebookList(ids: readonly string[]): string[] {
+  /** The notebooks the person chose, as IDs of notebooks here they can see, each once, in the library's order; at least one. */
+  private notebookList(ids: readonly string[], person: string): string[] {
     if (!Array.isArray(ids)) throw new UserError('Send the notebooks as a list of IDs, or null for every notebook.');
-    const cards = this.cards();
+    const cards = this.cards().filter((card) => this.canSee(person, card));
     const unknown = ids.find((id) => !cards.some((card) => card.id === id));
     if (unknown !== undefined) throw new UserError(`No notebook "${String(unknown)}".`);
     const chosen = cards.filter((card) => ids.includes(card.id)).map((card) => card.id);
@@ -937,7 +1304,7 @@ export class Library {
   }
 
   /** A connection's notebooks that are still here: a notebook is never deleted, but a list is checked anyway. */
-  private present(ids: readonly string[]): string[] {
+  private stillHere(ids: readonly string[]): string[] {
     return ids.filter((id) => this.card(id) !== undefined);
   }
 
@@ -1000,37 +1367,24 @@ export class Library {
   // Inside ----------------------------------------------------------------------------------
 
   /**
-   * The notebook tools use when a call names none: the owner's default, or, for an AI limited to
-   * some notebooks (`only`) that can't use it, the first of its own by title (since 0.7.4).
+   * The notebook tools use when a call names none: the owner's default, when the person may see it
+   * and, for an AI limited to some notebooks (`only`), use it; else, limited, the first of its own by
+   * title (since 0.7.4); else the first the person can see that was made (since 0.9.0).
    */
-  private defaultFor(only?: readonly string[]): string | undefined {
-    const fallback = this.defaultId();
-    if (!only || (fallback !== undefined && only.includes(fallback))) return fallback;
-    return this.cards()
-      .filter((card) => only.includes(card.id))
-      .sort((a, b) => Number(a.archived) - Number(b.archived) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id))[0]?.id;
-  }
-
-  /** The chosen default, or the notebook made first. */
-  private defaultId(): string | undefined {
+  private defaultFor(person: string, only?: readonly string[]): string | undefined {
+    const usable = (card: NotebookCard) => this.canSee(person, card) && (!only || only.includes(card.id));
     const chosen = this.sql.exec("SELECT value FROM settings WHERE key = 'default'").toArray()[0]?.value;
-    if (chosen !== undefined && this.card(String(chosen))) return String(chosen);
-    return this.cards().sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))[0]?.id;
+    const picked = chosen === undefined ? undefined : this.card(String(chosen));
+    if (picked && usable(picked)) return picked.id;
+    const cards = this.cards().filter(usable);
+    if (only) return cards.sort((a, b) => Number(a.archived) - Number(b.archived) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id))[0]?.id;
+    return cards.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))[0]?.id;
   }
 
-  /** A notebook by its ID, or by a title that makes its ID, such as "Gym rollup" for gym-rollup. */
-  private find(name: string): string | undefined {
-    const trimmed = name.trim();
-    if (this.card(trimmed)) return trimmed;
-    const slug = slugify(trimmed);
-    if (slug && this.card(slug)) return slug;
-    const lower = trimmed.toLowerCase();
-    return this.cards().find((card) => card.title.toLowerCase() === lower)?.id;
-  }
-
-  private need(id: string): NotebookCard {
+  /** A notebook by its room; with `person`, only one they can see, another person's answering as one that doesn't exist. */
+  private need(id: string, person?: string): NotebookCard {
     const card = this.card(id);
-    if (!card) throw new UserError(`No notebook "${id}".`);
+    if (!card || (person !== undefined && !this.canSee(person, card))) throw new UserError(`No notebook "${id}".`);
     return card;
   }
 
@@ -1040,8 +1394,9 @@ export class Library {
 
   /** Takes back a card whose room didn't start; Home may have seen it from the room's first report. */
   private remove(id: string): void {
+    const card = this.card(id);
     this.sql.exec('DELETE FROM cards WHERE id = ?', id);
-    this.options.onChange?.({ type: 'removed', id });
+    this.options.onChange?.({ type: 'removed', id, ...(card ? { space: this.spaceOf(card) } : {}) });
   }
 }
 

@@ -13,6 +13,7 @@ import { type Hold, type NotebookCard, type RepoInfo, type RightsChange, type Up
 import { aisIn, listed } from './makers';
 import { rightsNews } from './rights';
 import type { Route } from './router';
+import { addressOf } from './spaces';
 
 export interface NewsItem {
   key: string;
@@ -97,12 +98,12 @@ export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, n
   const review = waiting[0];
   if (review) {
     const section = review.summary?.heldSections?.[0];
-    actions.push({ label: 'Review', to: section ? { page: 'section', id: review.id, section: section.id } : { page: 'notebook', id: review.id, folder: '' } });
+    actions.push({ label: 'Review', to: section ? { page: 'section', id: addressOf(review), section: section.id } : { page: 'notebook', id: addressOf(review), folder: '' } });
   } else if (holds[0]) {
-    actions.push({ label: 'Review', to: { page: 'section', id: holds[0].card.id, section: holds[0].hold.section } });
+    actions.push({ label: 'Review', to: { page: 'section', id: addressOf(holds[0].card), section: holds[0].hold.section } });
   }
   const changed = commits[0]?.card ?? keeping[0] ?? uncommitted[0];
-  if (changed) actions.push({ label: `Open ${changed.title}`, to: { page: 'notebook', id: changed.id, folder: '' } });
+  if (changed) actions.push({ label: `Open ${changed.title}`, to: { page: 'notebook', id: addressOf(changed), folder: '' } });
   if (rights.length && actions.length < 2) actions.push({ label: 'Open Agents', to: { page: 'agents' } });
   return { items, actions };
 }

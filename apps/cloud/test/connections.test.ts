@@ -20,7 +20,10 @@ const DAY = 24 * 60 * 60_000;
 
 function library(clock = { now: Date.UTC(2026, 11, 1) }): { library: Library; clock: { now: number } } {
   const rooms = { create: async () => 'made' as const, adopt: async () => 'Imported.' };
-  return { library: new Library(nodeSql(), { rooms, now: () => clock.now }), clock };
+  const shelf = new Library(nodeSql(), { rooms, now: () => clock.now });
+  // The owner is known, as in a Quillipi that is set up: their notebooks are theirs (since 0.9.0).
+  shelf.keepSettings({ GITHUB_USER_ID: OWNER, GITHUB_USER_LOGIN: 'OctoCat', OWNER_NAME: 'The Octocat', OWNER_EMAIL: '583231+OctoCat@users.noreply.github.com' });
+  return { library: shelf, clock };
 }
 
 const chatgpt = { person: OWNER, client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' };
@@ -29,7 +32,7 @@ describe('connections in the library', () => {
   it('makes one for an app on its first call, finds it again by its client, and marks it used at most once a minute', () => {
     const { library: shelf, clock } = library();
     const first = shelf.actorFor(chatgpt);
-    expect(first).toEqual({ kind: 'agent', agent: 'ChatGPT', connection: expect.stringMatching(/^[a-z2-9]{8}$/) });
+    expect(first).toEqual({ kind: 'agent', agent: 'ChatGPT', connection: expect.stringMatching(/^[a-z2-9]{8}$/), person: { id: OWNER, login: 'OctoCat', name: 'The Octocat', email: '583231+OctoCat@users.noreply.github.com' } });
     expect(shelf.actorFor(chatgpt)).toEqual(first);
     const made = clock.now;
     clock.now += 30_000;

@@ -9,7 +9,7 @@
  */
 import { type CommitSummary, NOTEBOOK_COLOURS, type NotebookOverview, type RepoInfo, type SectionData, type TreeItem, folderItems } from '@inklog/core';
 import { EditorContent, useEditor } from '@tiptap/react';
-import { Archive, ArrowRight, Check, ChevronDown, ChevronRight, Copy, Ellipsis, ExternalLink, FilePlus2, FileText, Folder, FolderPlus, Palette, PencilLine, Plus, Sparkles } from 'lucide-react';
+import { Archive, ArrowRight, Check, ChevronDown, ChevronRight, Copy, Ellipsis, ExternalLink, FilePlus2, FileText, Folder, FolderPlus, Palette, PencilLine, Plus, Sparkles, FolderInput } from 'lucide-react';
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Notice } from '../App';
 import { api } from '../api';
@@ -22,6 +22,7 @@ import { useLive } from '../live-context';
 import { listed } from '../makers';
 import { madeByAgent, plural } from '../news';
 import { href } from '../router';
+import { cardAt, mayManage, spaceOfCard, spacesToMakeIn } from '../spaces';
 import { useApp, useShelf } from '../store';
 import { Button, ButtonLink, buttonStyles } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
@@ -35,7 +36,9 @@ const README_IDS = ['about', 'overview'];
 export function Overview({ folder }: { folder: string }) {
   const info = useApp((state) => state.info)!;
   const notebook = useApp((state) => state.notebook)!;
-  const card = useShelf((state) => state.cards.find((candidate) => candidate.id === notebook));
+  // The notebook's card, by its address, or its room for a link from before it moved.
+  const card = useShelf((state) => cardAt(state.cards, notebook));
+  const orgs = useShelf((state) => state.orgs);
   const me = useShelf((state) => state.me);
   const cloud = useShelf((state) => state.host) === 'cloud';
   const [overview, setOverview] = useState<NotebookOverview>();
@@ -77,7 +80,9 @@ export function Overview({ folder }: { folder: string }) {
   const moreItems = [
     { label: 'Rename…', icon: <PencilLine />, onSelect: () => setRenaming(true) },
     { label: 'Colour…', icon: <Palette />, onSelect: () => setColouring(true) },
-    ...(cloud && me ? [{ label: 'View on GitHub', icon: <ExternalLink />, onSelect: () => window.open(`https://github.com/${me.github}/${notebook}`, '_blank', 'noopener') }] : []),
+    // Its repo is named by its room, which never changes, even when it moves.
+    ...(cloud && me ? [{ label: 'View on GitHub', icon: <ExternalLink />, onSelect: () => window.open(`https://github.com/${me.github}/${card?.id ?? notebook}`, '_blank', 'noopener') }] : []),
+    ...(cloud && card && spacesToMakeIn(orgs).length > 1 && mayManage(spaceOfCard(card, orgs)) ? [{ label: 'Move to…', icon: <FolderInput />, onSelect: () => useShelf.getState().setMoving(card) }] : []),
     ...(cloud && card
       ? [
           {

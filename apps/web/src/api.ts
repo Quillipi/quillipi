@@ -3,6 +3,7 @@ import type {
   AccessKey,
   AgentsData,
   AiMode,
+  AuditEntry,
   Block,
   CommitDetails,
   CommitSummary,
@@ -12,6 +13,7 @@ import type {
   Me,
   NotebookCard,
   NotebookOverview,
+  Org,
   RepoInfo,
   SectionData,
   ServerMessage,
@@ -19,15 +21,21 @@ import type {
   Updates,
 } from '@inklog/core';
 
-/** The notebook whose calls go out now; the app sets it when an address in a notebook opens. */
+/** The notebook whose calls go out now, by its address; the app sets it when an address in a notebook opens. */
 let notebook: string | undefined;
 
 export function setNotebook(id: string | undefined): void {
   notebook = id;
 }
 
-/** Where this notebook's calls, files and live connection are. */
-const calls = (id = notebook) => `/api/n/${encodeURIComponent(id ?? '')}`;
+/**
+ * Where a notebook's calls, files and live connection are, by its address: /api/n/inklog for one of
+ * your own, /api/o/acme/n/roadmap for an organization's (since 0.9.0).
+ */
+export const calls = (id = notebook ?? '') => {
+  const at = id.indexOf('/');
+  return at < 0 ? `/api/n/${encodeURIComponent(id)}` : `/api/o/${encodeURIComponent(id.slice(0, at))}/n/${encodeURIComponent(id.slice(at + 1))}`;
+};
 
 /** Quillipi answered, with an error. Other failures mean it couldn't be reached. */
 export class AnswerError extends Error {}
@@ -135,9 +143,19 @@ export const api = {
   /** A copy's update check alone, which Get started asks while Cloudflare deploys the owner's commit. */
   updates: () => request<{ updates?: Updates }>('/api/updates'),
   notebooks: () => request<{ notebooks: { id: string; name: string }[] }>('/api/notebooks'),
-  createNotebook: (details: { title: string; about?: string; colour?: string }) => post<NotebookCard>('/api/notebooks', details),
+  /** A new notebook, in your own notebooks, or in an organization by its ID (`org`, since 0.9.0). */
+  createNotebook: (details: { title: string; about?: string; colour?: string; org?: string }) => post<NotebookCard>('/api/notebooks', details),
   addNotebook: (github: string) => post<NotebookCard>('/api/notebooks', { github }),
   archive: (id: string, archived: boolean) => post<NotebookCard>(`/api/notebooks/${encodeURIComponent(id)}/archive`, { archived }),
+  /** Moves a notebook, by its room, into an organization by its ID, or back to your own notebooks (null). */
+  move: (id: string, to: string | null) => post<NotebookCard>(`/api/notebooks/${encodeURIComponent(id)}/move`, { to }),
+  // Organizations (since 0.9.0)
+  /** Whether an address is free, as Make an organization and its settings check while it is typed. */
+  orgAddress: (slug: string, signal?: AbortSignal) => request<{ free: boolean; problem?: string; suggestion?: string }>(`/api/orgs/address?slug=${encodeURIComponent(slug)}`, { signal }),
+  makeOrg: (details: { name: string; slug: string; colour?: string }) => post<Org>('/api/orgs', details),
+  changeOrg: (id: string, change: { name?: string; slug?: string; colour?: string }) => post<Org>(`/api/orgs/${encodeURIComponent(id)}`, change),
+  deleteOrg: (id: string, name: string) => post(`/api/orgs/${encodeURIComponent(id)}/delete`, { name }),
+  audit: (id: string) => request<{ entries: AuditEntry[] }>(`/api/orgs/${encodeURIComponent(id)}/audit`),
   setDefault: (id: string) => post('/api/default', { id }),
   agents: () => request<AgentsData>('/api/agents'),
   disconnectAgent: (id: string) => post('/api/agents/disconnect', { id }),

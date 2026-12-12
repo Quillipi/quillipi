@@ -12,6 +12,8 @@
  * clear of a phone's notch and home bar, as an installed app must.
  */
 import { type ReactNode, createContext, useContext, useEffect, useState } from 'react';
+import { MakeOrg } from '../dialogs/MakeOrg';
+import { MoveNotebook } from '../dialogs/MoveNotebook';
 import { NameDialog } from '../dialogs/NameDialog';
 import { NewNotebook } from '../dialogs/NewNotebook';
 import { cn } from '../lib/cn';
@@ -37,6 +39,8 @@ export function Frame({ children }: { children: ReactNode }) {
   const route = useRoute();
   const inNotebook = notebookOf(route) !== undefined;
   const creating = useShelf((state) => state.creating);
+  const makingOrg = useShelf((state) => state.makingOrg);
+  const moving = useShelf((state) => state.moving);
   const naming = useApp((state) => state.naming);
   const [narrow, setNarrow] = useState(() => matchMedia(NARROW).matches);
   const [panelOpen, setPanelOpen] = useState(() => !matchMedia(NARROW).matches && localStorage.getItem(PANEL_KEY) !== 'closed');
@@ -108,6 +112,8 @@ export function Frame({ children }: { children: ReactNode }) {
             <div className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background md:rounded-[20px]">{children}</div>
           </div>
           {creating && <NewNotebook onClose={() => useShelf.getState().setCreating(false)} />}
+          {makingOrg && <MakeOrg onClose={() => useShelf.getState().setMakingOrg(false)} />}
+          {moving && <MoveNotebook card={moving} onClose={() => useShelf.getState().setMoving(undefined)} />}
           {naming && <NameDialog request={naming} onClose={() => useApp.getState().setNaming(undefined)} />}
         </div>
       </TooltipProvider>

@@ -5,7 +5,7 @@
  * It keeps one copy of the app's files for each build, listed when the app is built (plugin.ts),
  * and answers three kinds of request:
  *
- * - The app's pages (/, /agents, /n/…): from the network first, so the newest app always opens
+ * - The app's pages (/, /agents, /n/…, /o/…): from the network first, so the newest app always opens
  *   and a deploy never leaves an old app talking to a new cloud. When the network fails, or takes
  *   longer than PAGE_WAIT_MS, the page kept with this build's files opens instead.
  * - The app's files (its scripts, styles, fonts, icons and pictures): from the copy, because a
@@ -53,10 +53,21 @@ export function planFor(request: { method: string; url: string; mode: string }, 
  * Worker answers, such as sign-in, always comes from the Worker.
  */
 export function isAppPage(pathname: string): boolean {
-  const [first, id, kind, ...rest] = pathname.split('/').filter(Boolean);
+  const [first, ...more] = pathname.split('/').filter(Boolean);
   if (!first) return true;
-  if (first === 'agents') return !id;
-  if (first !== 'n' || !id) return false;
+  if (first === 'agents') return !more.length;
+  if (first === 'n') return isNotebookPage(more);
+  // An organization's Home, its settings, and its notebooks (since 0.9.0).
+  if (first !== 'o' || !more[0]) return false;
+  const [, what, ...rest] = more;
+  if (!what) return true;
+  if (what === 'settings') return !rest.length;
+  return what === 'n' && isNotebookPage(rest);
+}
+
+/** A notebook's part of a page's address: its name, then a folder or a section. */
+function isNotebookPage([id, kind, ...rest]: string[]): boolean {
+  if (!id) return false;
   if (!kind) return true;
   return (kind === 'f' && rest.length > 0) || (kind === 's' && rest.length === 1);
 }
