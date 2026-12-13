@@ -21,7 +21,7 @@
         "description": "Where Quillipi keeps sign-in records: the apps that may connect to it, and their tokens, stored only as hashes."
       },
       "GITHUB_USER_LOGIN": {
-        "description": "**Your GitHub username**, such as `octocat`. Only this GitHub account can finish setting up this Quillipi and use it."
+        "description": "**Your GitHub username**, such as `octocat`. Only this GitHub account can finish setting up this Quillipi. It owns it, and invites whoever else may use it."
       }
     }
   }

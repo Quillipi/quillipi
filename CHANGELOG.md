@@ -4,6 +4,57 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.9.1 (2026-12-12)
+
+**People join** (Teams, step T2b): invite people to an organization, by their GitHub username or
+with a link, and they sign in with their own GitHub account, see its notebooks and connect their
+own AIs. Nothing to set up. The library moves to storage version 3, so going back to 0.9.0 leaves
+Quillipi closed, saying why, until you deploy 0.9.1 again; nothing is lost.
+
+- **Invite**, on an organization's Home or in Settings → People: type GitHub usernames, choose
+  Member or Admin, and Invite. Each invite is for that one GitHub account and lasts 7 days; Copy
+  link gives the link to send them, since Quillipi sends no email. Below, the organization's
+  **invite link** lets anyone who has it join as a Member, for 7 days; Reset stops every copy of
+  it at once, and whoever joined with it stays. During early access an organization holds 10
+  people, counting those invited.
+- **The invite page** says who invited you, to which organization, as what, and for which GitHub
+  account, and nothing of its notebooks. Continue with GitHub suggests that account; then Join, or
+  Not now. It also says that your own notebooks there stay yours, and whose Cloudflare and GitHub
+  keep everything. Someone invited who opens the Quillipi's address is sent to their invites.
+- **After joining** you are on the organization's Home, with Connect your AI on top. You get its
+  notebooks and your own space for notebooks of yours, which nobody else sees; your AIs connect as
+  you, and their changes and commits carry your name.
+- **People**, a tab in the organization's Settings, lists who is in it, their role and when they
+  were last here, the invite link, and the invites still waiting (Copy link, Cancel). Owners and
+  Admins change roles and remove people; only an Owner changes who the Owners are, and the last
+  Owner stays one. Anyone can Leave. The band on its Home shows their faces. Guests come later,
+  with sharing single notebooks.
+- **Removal and leaving take effect at once.** The person's pages in the organization's notebooks
+  close within seconds, saying why, and offer to copy any words not saved yet; their AIs are
+  refused at their next call and told why. Out of every organization, they can't come in at all
+  until invited again.
+- **Sign out everywhere**, in the menu under your picture, signs out every browser and installed
+  app signed in as you, at once. Your AIs stay connected; disconnect one on the Agents page.
+- **Each person's own.** Your instructions for AIs, your default notebook, the Agents page and its
+  log, your access keys and the notebooks you make (20 a day, and 100 a day for everyone) are
+  yours alone. Owners and Admins hear on Home's bell who joined or left, and the audit log lists
+  every invite, join, removal and role change. Only you, the Quillipi's owner, make
+  organizations, and an organization with people in it can't be deleted yet.
+- **A moved notebook keeps its old address for 90 days** (from T2a's live check): an AI or a link
+  that uses `acme/roadmap` after the notebook moved still reaches it, and the app moves to its new
+  address, taking along any words your device kept under the old one; a notebook made with that
+  address takes it from then on.
+- **`map` tells each change once.** Its "since your last visit" told work still uncommitted again
+  on every map until someone committed it; now a chat hears of a change once, and again only when
+  it changes again (from T2a's live check).
+- **Tests on Windows:** every test may take 30 seconds instead of 5, and the file watcher's tests
+  wait until it is ready, so Git-heavy tests pass on a busy Windows machine.
+- **Upgrade: the library moves to storage version 3**, the notebooks stay at 3. When it first
+  opens, your instructions, default notebook, last visit and the Agents page's log become yours by
+  your GitHub account, and you stay signed in. Going back to 0.9.0 afterwards, the app and AIs
+  answer that the library was saved by a newer Quillipi (storage version 3; 0.9.0 reads up to 2)
+  and change nothing, until you update again.
+
 ## 0.9.0 (2026-12-12)
 
 **Organizations**, the first part of Teams (step T2a): spaces of their own for a team's notebooks,

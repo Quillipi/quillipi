@@ -1,24 +1,30 @@
 /** Talking to the Quillipi that serves this page, on the laptop or in the cloud. */
-import type {
-  AccessKey,
-  AgentsData,
-  AiMode,
-  AuditEntry,
-  Block,
-  CommitDetails,
-  CommitSummary,
-  ConflictDetails,
-  HomeData,
-  LibraryMessage,
-  Me,
-  NotebookCard,
-  NotebookOverview,
-  Org,
-  RepoInfo,
-  SectionData,
-  ServerMessage,
-  UndoPlan,
-  Updates,
+import {
+  type AccessKey,
+  type AgentsData,
+  type AiMode,
+  type AuditEntry,
+  type Block,
+  CLOSE_NO_ACCESS,
+  CLOSE_SIGNED_OUT,
+  type CommitDetails,
+  type CommitSummary,
+  type ConflictDetails,
+  type HomeData,
+  type InviteRole,
+  type LibraryMessage,
+  type Me,
+  type NotebookCard,
+  type NotebookOverview,
+  type Org,
+  type OrgInvite,
+  type OrgPeople,
+  type OrgRole,
+  type RepoInfo,
+  type SectionData,
+  type ServerMessage,
+  type UndoPlan,
+  type Updates,
 } from '@inklog/core';
 
 /** The notebook whose calls go out now, by its address; the app sets it when an address in a notebook opens. */
@@ -46,6 +52,31 @@ export class SignInNeeded extends AnswerError {}
 /** A new Quillipi isn't set up yet; the page is already on its way to the setup. */
 export class SetupNeeded extends AnswerError {}
 
+/** Someone only invited so far: the page is on its way to their invite (since 0.9.1). */
+export class InviteNeeded extends AnswerError {}
+
+/**
+ * Quillipi doesn't let this person in any more, or in this place: they left or were removed from an
+ * organization, or from every one (since 0.9.1). `signedOut` when their browser was signed out too.
+ */
+export class NoAccess extends AnswerError {
+  constructor(
+    message: string,
+    readonly signedOut = false,
+  ) {
+    super(message);
+  }
+}
+
+/** The header that names a notebook's address now, when a call came by an older one (app-api.ts in the cloud). */
+const ADDRESS_HEADER = 'quillipi-address';
+let whenMovedHandler: ((address: string) => void) | undefined;
+
+/** Hears of the open notebook's address now, when a call to it came by its address from before it moved (since 0.9.1). */
+export function whenMoved(handler: ((address: string) => void) | undefined): void {
+  whenMovedHandler = handler;
+}
+
 /** Off to sign in, coming back to this address afterwards. */
 export function signIn(): void {
   location.assign(`/signin?next=${encodeURIComponent(location.pathname + location.search)}`);
@@ -63,7 +94,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     location.assign(body.setup);
     throw new SetupNeeded('Opening the setup…');
   }
+  if (response.status === 403 && body.invite) {
+    location.assign(body.invite);
+    throw new InviteNeeded('Opening your invite…');
+  }
+  if (response.status === 403 && body.gone) throw new NoAccess(body.error ?? 'Quillipi doesn’t let you in here any more.', !path.startsWith('/api/n/') && !path.startsWith('/api/o/'));
   if (!response.ok) throw new AnswerError(body.error ?? `Quillipi answered with an error (${response.status}).`);
+  const moved = response.headers.get(ADDRESS_HEADER);
+  if (moved) {
+    try {
+      whenMovedHandler?.(decodeURIComponent(moved));
+    } catch {
+      // a malformed address names nowhere to go
+    }
+  }
   return body as T;
 }
 
@@ -156,6 +200,16 @@ export const api = {
   changeOrg: (id: string, change: { name?: string; slug?: string; colour?: string }) => post<Org>(`/api/orgs/${encodeURIComponent(id)}`, change),
   deleteOrg: (id: string, name: string) => post(`/api/orgs/${encodeURIComponent(id)}/delete`, { name }),
   audit: (id: string) => request<{ entries: AuditEntry[] }>(`/api/orgs/${encodeURIComponent(id)}/audit`),
+  // People (since 0.9.1)
+  /** Who is in an organization, and for its Owners and Admins the invites waiting, each with its link. */
+  people: (id: string) => request<OrgPeople>(`/api/orgs/${encodeURIComponent(id)}/people`),
+  invite: (id: string, usernames: string[], role: InviteRole) => post<{ invites: OrgInvite[] }>(`/api/orgs/${encodeURIComponent(id)}/invites`, { usernames, role }),
+  /** The organization's invite link, made if it has none; with `reset`, a new one, and the old stops. */
+  inviteLink: (id: string, reset = false) => post<OrgInvite>(`/api/orgs/${encodeURIComponent(id)}/link`, { reset }),
+  cancelInvite: (id: string, invite: string) => post(`/api/orgs/${encodeURIComponent(id)}/invites/${encodeURIComponent(invite)}/cancel`, {}),
+  setRole: (id: string, person: string, role: OrgRole) => post<Org>(`/api/orgs/${encodeURIComponent(id)}/people/${encodeURIComponent(person)}`, { role }),
+  removePerson: (id: string, person: string) => post(`/api/orgs/${encodeURIComponent(id)}/people/${encodeURIComponent(person)}/remove`, {}),
+  leave: (id: string) => post(`/api/orgs/${encodeURIComponent(id)}/leave`, {}),
   setDefault: (id: string) => post('/api/default', { id }),
   agents: () => request<AgentsData>('/api/agents'),
   disconnectAgent: (id: string) => post('/api/agents/disconnect', { id }),
@@ -226,8 +280,12 @@ export function snapshot(commit: string): Promise<Record<string, Block[]>> {
 }
 
 export type Saved = Extract<ServerMessage, { type: 'saved' }>;
-/** `connected`: the connection came back after dropping. `back`: the page came back to the screen after a while away, still connected. */
-export type LiveEvent = ServerMessage | { type: 'connected' } | { type: 'back' };
+/**
+ * `connected`: the connection came back after dropping. `back`: the page came back to the screen
+ * after a while away, still connected. `closed`: Quillipi closed it on purpose, and it won't come
+ * back (since 0.9.1).
+ */
+export type LiveEvent = ServerMessage | { type: 'connected' } | { type: 'back' } | ({ type: 'closed' } & Closed);
 
 /**
  * How long a save may wait for its answer. Past it the connection counts as dead, though after a
@@ -237,10 +295,17 @@ const SAVE_WAIT_MS = 10_000;
 /** Back on the screen after at least this long away, a page checks it is still in step. */
 const AWAY_MS = 5_000;
 
+/** Quillipi closed a live connection on purpose, saying why: its person signed out everywhere, or may not be here any more (since 0.9.1). */
+export interface Closed {
+  signedOut: boolean;
+  reason: string;
+}
+
 /**
  * A WebSocket to Quillipi that reconnects by itself, with growing waits, until it is closed. It
  * doesn't wait when the device says it is back online, and drops a connection at once when the
- * device says it is offline, or when the connection stopped answering (`drop`).
+ * device says it is offline, or when the connection stopped answering (`drop`). Closed by Quillipi
+ * on purpose, with CLOSE_SIGNED_OUT or CLOSE_NO_ACCESS, it stops and says why (since 0.9.1).
  */
 abstract class Socket<Message> {
   protected socket?: WebSocket;
@@ -278,11 +343,24 @@ abstract class Socket<Message> {
     socket.onmessage = (event) => {
       if (this.socket === socket) this.received(JSON.parse(event.data) as Message);
     };
-    socket.onclose = () => {
-      if (this.socket === socket) this.gone();
+    socket.onclose = (event) => {
+      if (this.socket !== socket) return;
+      // Closed on purpose, saying why: trying again would only be refused, so it stops and says so.
+      if (event.code === CLOSE_SIGNED_OUT || event.code === CLOSE_NO_ACCESS) {
+        this.socket = undefined;
+        this.onStatus(false);
+        this.lost();
+        this.close();
+        this.stopped({ signedOut: event.code === CLOSE_SIGNED_OUT, reason: event.reason || 'Quillipi closed this page’s connection.' });
+        return;
+      }
+      this.gone();
     };
     this.socket = socket;
   }
+
+  /** Quillipi closed the connection on purpose (Closed); it won't reconnect. */
+  protected stopped(_closed: Closed): void {}
 
   /** Stops for good, such as when the page leaves the notebook, or Quillipi refused this page. */
   close(): void {
@@ -367,6 +445,10 @@ export class Live extends Socket<ServerMessage> {
     this.emit({ type: 'back' });
   }
 
+  protected override stopped(closed: Closed): void {
+    this.emit({ type: 'closed', ...closed });
+  }
+
   protected override received(message: ServerMessage): void {
     if (message.type === 'saved' || message.type === 'error') {
       const waiter = this.waiting.get(message.request);
@@ -419,14 +501,21 @@ export class Live extends Socket<ServerMessage> {
   }
 }
 
-/** Home's live connection to the cloud's library: every card when it connects, then each change. */
+/** Home's live connection to the cloud's library: every card when it connects, then each change; and why, if Quillipi closes it. */
 export class LibraryLive extends Socket<LibraryMessage> {
-  constructor(private readonly onMessage: (message: LibraryMessage) => void) {
+  constructor(
+    private readonly onMessage: (message: LibraryMessage) => void,
+    private readonly onClosed: (closed: Closed) => void = () => {},
+  ) {
     super('/api/library/ws');
     this.start();
   }
 
   protected override received(message: LibraryMessage): void {
     this.onMessage(message);
+  }
+
+  protected override stopped(closed: Closed): void {
+    this.onClosed(closed);
   }
 }

@@ -11,7 +11,8 @@
  *
  * The app itself (apps/web's built files) is served by Cloudflare as static assets, before this
  * Worker runs; wrangler.jsonc lists the routes that come here first. A browser signs in at /signin
- * (app-sign-in.ts) and then makes the app's calls under /api (app-api.ts).
+ * (app-sign-in.ts) and then makes the app's calls under /api (app-api.ts). Someone invited opens
+ * their invite at /invite (invite.ts, since 0.9.1).
  *
  * Until Quillipi is set up (settings.ts, isSetUp), the setup at /setup (setup.ts) is the way in: the
  * app's calls and its sign-in lead there.
@@ -20,7 +21,7 @@
  * secrets, and from the library whatever they don't hold.
  *
  * The sign-in steps a stranger can start, which write to Workers KV, are limited per visitor and
- * per day (sign-in-limits.ts); the signed-in owner never is. Every Workers KV operation is counted
+ * per day (sign-in-limits.ts); someone signed in to the app never is. Every Workers KV operation is counted
  * (kv-usage.ts), so the Agents page can warn before the free plan's daily limits.
  */
 import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
@@ -31,6 +32,7 @@ import { appSignIn } from './app-sign-in.js';
 import { callTool, door, library } from './door.js';
 import type { Env, Served } from './env.js';
 import { importAppKey } from './github.js';
+import { invitePages, isInvitePath } from './invite.js';
 import { fingerprint, newKey, resolveKey } from './keys.js';
 import { messagePage, pageHeaders } from './pages.js';
 import { readSession, sessionStatus } from './session.js';
@@ -89,15 +91,18 @@ async function answer(request: Request, env: Served, ctx: ExecutionContext): Pro
 
 /**
  * Registering an app and the consent page write to Workers KV, so a stranger may start only so
- * many (sign-in-limits.ts). The owner, signed in to the app in this browser, is never limited.
- * If the library can't be asked, the sign-in goes ahead: the owner getting in matters more.
+ * many (sign-in-limits.ts). Someone signed in to the app in this browser, the owner or a person in
+ * one of its organizations, is never limited; a session that ended, or of someone let in no more
+ * (since 0.9.1), counts as a stranger's. If the library can't be asked, the sign-in goes ahead:
+ * people getting in matters more.
  */
 async function limitSignIn(request: Request, env: Served): Promise<Response | undefined> {
   const { pathname } = new URL(request.url);
   const limited = (pathname === '/register' && request.method === 'POST') || pathname === '/authorize';
-  if (!limited || (await readSession(request, env))) return undefined;
+  if (!limited) return undefined;
   let admission: Admission;
   try {
+    if (await signedInHere(request, env)) return undefined;
     admission = await library(env).admitSignIn(visitorOf(request));
   } catch (error) {
     console.error('Could not check the sign-in limits; letting this one through:', error);
@@ -112,6 +117,14 @@ async function limitSignIn(request: Request, env: Served): Promise<Response | un
   const headers = pageHeaders();
   headers.set('retry-after', retry['retry-after']);
   return new Response(messagePage('Try again later', text), { status: 429, headers });
+}
+
+/** Whether this browser is signed in to the app as someone still let in here. */
+async function signedInHere(request: Request, env: Served): Promise<boolean> {
+  const signedIn = await readSession(request, env);
+  if (!signedIn) return false;
+  const check = await library(env).session(signedIn.session.user, signedIn.session.issued);
+  return !check.ended && check.standing !== 'none';
 }
 
 /**
@@ -168,6 +181,11 @@ async function front(request: Request, env: Served): Promise<Response> {
   if (pathname === '/signin' || pathname === '/signin/callback' || pathname === '/signout') {
     if (!isSetUp(env)) return toSetup(request);
     return appSignIn(request, env);
+  }
+  // Invites (since 0.9.1): the page an invited person opens, before and after signing in.
+  if (isInvitePath(pathname)) {
+    if (!isSetUp(env)) return toSetup(request);
+    return invitePages(request, env);
   }
   if (pathname.startsWith('/api/')) {
     // The app goes to the setup when it is told to; before it, there is no one to sign in.

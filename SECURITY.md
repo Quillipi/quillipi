@@ -27,22 +27,28 @@ updates it at once.
 
 ## How Quillipi is built to stay safe
 
-- Only the GitHub account that owns a Quillipi can sign in, checked by GitHub's numeric user ID,
-  so a renamed account keeps working and a new account with the old name gets nothing.
+- Only the GitHub account that owns a Quillipi can sign in, and the accounts invited to one of
+  its organizations, each checked by GitHub's numeric user ID, so a renamed account keeps working
+  and a new account with the old name gets nothing. An invite by username is for that one account;
+  an invite link is signed, not stored, lasts 7 days, makes only Members, and Reset stops every
+  copy of it at once. Only the owner makes organizations.
+- Access ends at once. Every request asks whether its person may still come in: someone removed,
+  or who left their last organization, is refused from their next request, and their open pages
+  and their AIs' calls stop with it. Sign out everywhere ends every session of a person's at once.
 - Every app that connects (such as Claude) passes a consent page first, and the sign-in is tied
   to the browser that started it, so a link or a form from another site can't let an app in.
 - Tokens are stored only as hashes. The GitHub App's keys stay in the owner's own Cloudflare
   account, are never shown on a page, and are used only to talk to GitHub.
-- Access keys, for scripts and agents that can't sign in, are made only by the signed-in owner,
-  from Quillipi's own page. Each is 32 random bytes, shown once and kept only as its SHA-256; a
+- Access keys, for scripts and agents that can't sign in, are made only by a signed-in person,
+  for themselves, from Quillipi's own page. Each is 32 random bytes, shown once and kept only as its SHA-256; a
   key that may only read gets only the tools that read, and a deleted key is refused from its very
   next request.
 - Strangers can start only a limited number of sign-ins, per visitor and per day, so they can't
-  use up the Cloudflare account's daily storage writes; the signed-in owner is never limited.
+  use up the Cloudflare account's daily storage writes; someone signed in is never limited.
 - What a notebook holds is shown as content, never run as page code: its text and drawings are
   checked and escaped, its files are served sandboxed, and the app runs only its own scripts.
-- Agents edit through tools that can't change the owner's AI instructions, and a large deletion
-  waits for the owner's approval. What an agent writes stays in the blocks it names: a line break
+- Agents edit through tools that can't change anyone's AI instructions, and a large deletion
+  waits for a person's approval. What an agent writes stays in the blocks it names: a line break
   can't start a block of its own in a section's file.
 - Names, messages, requests and section files are read without patterns that slow down sharply
   on long input, so a crafted line can't keep Quillipi busy.

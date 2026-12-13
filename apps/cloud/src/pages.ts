@@ -5,17 +5,22 @@
  * ink), so the first page a newcomer sees is already Quillipi.
  */
 import type { ConsentDescription } from '@cloudflare/workers-oauth-provider';
-import { AI_MODES, MODE_WORDS } from '@inklog/core';
+import { AI_MODES, type InviteRole, MODE_WORDS, orgInitials } from '@inklog/core';
+
+/** Where GitHub serves people's pictures, which the invite page shows (since 0.9.1). */
+export const AVATARS = 'https://avatars.githubusercontent.com';
 
 /**
  * Headers for every page. A form may submit only here, and the redirect after it may go only to
- * GitHub or back to the app that asked, so `formTargets` lists those addresses.
+ * GitHub or back to the app that asked, so `formTargets` lists those addresses. `images` are the
+ * only places a page's pictures may come from, such as GitHub's for people's faces; none otherwise.
  */
-export function pageHeaders(headers = new Headers(), formTargets: string[] = []): Headers {
+export function pageHeaders(headers = new Headers(), formTargets: string[] = [], images: string[] = []): Headers {
   const formAction = ["'self'", ...formTargets.map(formSource)].join(' ');
   headers.set('content-type', 'text/html; charset=utf-8');
   headers.set('cache-control', 'no-store');
-  headers.set('content-security-policy', `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`);
+  const img = images.length ? `; img-src ${images.join(' ')}` : '';
+  headers.set('content-security-policy', `default-src 'none'; style-src 'unsafe-inline'${img}; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`);
   headers.set('x-frame-options', 'DENY');
   // No address is sent to other sites. Within Quillipi it is, because a browser sends a form's Origin
   // only then: with no-referrer, Chrome sends "Origin: null", and the setup's forms check it.
@@ -70,13 +75,13 @@ export function consentPage(app: ConsentDescription, handle: string, owner: stri
           (mode, index) => `<label class="choice"><input type="radio" name="mode" value="${mode}"${index === 0 ? ' checked' : ''}><span><strong>${MODE_WORDS[mode].name}</strong> <span>${MODE_WORDS[mode].text}</span></span></label>`,
         ).join('\n        ')}
       </fieldset>
-      <p class="note">It can use every notebook; choose which on the Agents page. Already connected? It keeps what you chose for it there. Large deletions always wait for your review.</p>
+      <p class="note">It can use every notebook you can; choose which on the Agents page. Already connected? It keeps what you chose for it there. Large deletions always wait for your review.</p>
       <div class="actions">
         <button type="submit" name="decision" value="approve" class="primary">Continue with GitHub</button>
         <button type="submit" name="decision" value="deny">Cancel</button>
       </div>
     </form>
-    <p class="note">Only continue if you just added Quillipi as a connector yourself. GitHub then checks that you are ${escapeHtml(owner)}.</p>`,
+    <p class="note">Only continue if you just added Quillipi as a connector yourself. GitHub then checks who you are: ${escapeHtml(owner)}, or someone in one of this Quillipi’s organizations.</p>`,
   );
 }
 
@@ -105,12 +110,105 @@ export function signInPage(next: string, owner: string): string {
   );
 }
 
-/** Someone signed in to GitHub with another account. */
+/**
+ * Someone signed in to GitHub with an account that isn't let in: not the owner, in none of the
+ * organizations here, and with no invite waiting (since 0.9.1; before, anyone but the owner).
+ */
 export function wrongAccountPage(login: string, owner: string, github: string): string {
-  return messagePage('This GitHub account can’t use Quillipi', `You’re signed in to GitHub as ${login}. Only ${owner} can use this Quillipi.`, [
-    { label: 'Use another GitHub account', href: new URL('/logout', github).href },
-    { label: 'Try again', href: '/signin', primary: true },
-  ]);
+  return messagePage(
+    'This GitHub account isn’t in this Quillipi',
+    `You’re signed in to GitHub as ${login}. Only ${owner} and the people invited to one of this Quillipi’s organizations can come in. Ask ${owner} or an Admin to invite @${login}, then open the invite link.`,
+    [
+      { label: 'Use another GitHub account', href: new URL('/logout', github).href },
+      { label: 'Try again', href: '/signin', primary: true },
+    ],
+  );
+}
+
+// Invites (since 0.9.1) ---------------------------------------------------------------------------
+
+/** What the invite page shows (invite.ts works it out). */
+export interface InviteCard {
+  org: { name: string; colour: string };
+  /** Who sent it, by name. */
+  by: string;
+  role: InviteRole;
+  /** Where its forms post: /invite/<id>.<signature>. */
+  action: string;
+  /** The Quillipi's owner, whose Cloudflare and GitHub keep everything here. */
+  owner: string;
+  /** Who is signed in, if anyone. */
+  you?: { id: string; login: string };
+  /** For a person's invite: the GitHub username it waits for. */
+  for?: string;
+  github: string;
+}
+
+/**
+ * The invite page, as Karan chose it from previews on 2026-12-12: who invited you, to what, the role
+ * in one sentence and which account joins, then Join; and what stays yours. Nothing about the
+ * organization's notebooks or people shows before joining, so a forwarded link reveals nothing.
+ * Not signed in yet, the same card offers Continue with GitHub, coming back here; signed in with
+ * another account than a person's invite waits for, it says so.
+ */
+export function invitePage(card: InviteCard): string {
+  const org = escapeHtml(card.org.name);
+  const can = card.role === 'admin' ? `you can read, write and commit in ${org}’s notebooks, as can your AIs, and manage its people and settings.` : `you can read, write and commit in ${org}’s notebooks, and so can your AIs.`;
+  const tile = `<span class="org-tile" style="background: linear-gradient(145deg, color-mix(in srgb, ${cssColour(card.org.colour)} 78%, white), ${cssColour(card.org.colour)})" aria-hidden="true">${escapeHtml(orgInitials(card.org.name))}</span>`;
+  const lead = `<div class="invite">${tile}<p><strong>${escapeHtml(card.by)}</strong> invited you as ${card.role === 'admin' ? 'an <strong>Admin</strong>' : 'a <strong>Member</strong>'}: ${can}</p></div>`;
+  const keep = `<p class="note">Your own notebooks here stay yours: nobody in ${org} sees them. Everything here is kept in ${escapeHtml(card.owner)}’s Cloudflare and GitHub.</p>`;
+  const signOut = (label: string, quiet = true) =>
+    `<form method="post" action="/signout"><input type="hidden" name="next" value="${escapeHtml(card.action)}"><button type="submit"${quiet ? ' class="quiet"' : ''}>${label}</button></form>`;
+  if (!card.you) {
+    return page(
+      `Join ${card.org.name}`,
+      `${lead}
+      ${card.for ? `<p class="note">This invite is for the GitHub account <strong>@${escapeHtml(card.for)}</strong>.</p>` : ''}
+      <form method="post" action="/signin">
+        <input type="hidden" name="next" value="${escapeHtml(card.action)}">
+        ${card.for ? `<input type="hidden" name="login" value="${escapeHtml(card.for)}">` : ''}
+        <div class="actions"><button type="submit" class="primary">Continue with GitHub</button></div>
+      </form>
+      <p class="note">Signed in to GitHub as someone else? <a href="${escapeHtml(new URL('/logout', card.github).href)}">Sign out of GitHub</a> first.</p>
+      ${keep}`,
+    );
+  }
+  // Their GitHub picture over their initial, which shows when the picture can't load: a page with no script can't swap a broken image.
+  const face = `<span class="avatar" aria-hidden="true">${escapeHtml(card.you.login.charAt(0).toUpperCase() || '?')}<span style="background-image: url('${AVATARS}/u/${encodeURIComponent(card.you.id)}?s=64&amp;v=4')"></span></span>`;
+  if (card.for && card.for.toLowerCase() !== card.you.login.toLowerCase()) {
+    return page(
+      `Join ${card.org.name}`,
+      `${lead}
+      <div class="problem" role="alert"><p>This invite is for <strong>@${escapeHtml(card.for)}</strong>, and you’re signed in as <strong>@${escapeHtml(card.you.login)}</strong>. Sign in with @${escapeHtml(card.for)} to join.</p></div>
+      <div class="actions"><a href="${escapeHtml(new URL('/logout', card.github).href)}">Use another GitHub account</a>${signOut('Sign out of Quillipi', false)}</div>`,
+    );
+  }
+  return page(
+    `Join ${card.org.name}`,
+    `${lead}
+    <div class="account">${face}<span>Joining as <strong>@${escapeHtml(card.you.login)}</strong></span><span class="grow"></span>${signOut('Not you?')}</div>
+    <form method="post" action="${escapeHtml(card.action)}">
+      <div class="actions stack">
+        <button type="submit" name="decision" value="join" class="primary">Join ${org}</button>
+        <button type="submit" name="decision" value="decline">Not now</button>
+      </div>
+    </form>
+    ${keep}`,
+  );
+}
+
+/** Several invites waiting for the account signed in, each to open (GET /invite). */
+export function invitesPage(invites: readonly { org: string; by: string; href: string }[]): string {
+  return page(
+    'Your invites',
+    `<p>These organizations invited you. Open one to join it.</p>
+    <div class="actions stack">${invites.map((invite) => `<a href="${escapeHtml(invite.href)}">${escapeHtml(invite.org)} <span class="muted">from ${escapeHtml(invite.by)}</span></a>`).join('')}</div>`,
+  );
+}
+
+/** A colour for a style attribute: only #rrggbb, as Quillipi keeps colours, else its violet. */
+function cssColour(colour: string): string {
+  return /^#[0-9a-fA-F]{6}$/.test(colour) ? colour : '#7350f2';
 }
 
 // The first-time setup -------------------------------------------------------------------------
@@ -355,6 +453,17 @@ function page(title: string, body: string, { wide = false } = {}): string {
   .foot p { display: flex; gap: 8px; align-items: flex-start; margin: 0; }
   .foot svg { flex: none; margin-top: 2px; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .invite { display: flex; gap: 14px; align-items: flex-start; margin-top: 6px; }
+  .invite p { margin: 2px 0 0; }
+  .org-tile { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 13px; color: #fff; font-weight: 650; font-size: 17px; letter-spacing: -0.02em; box-shadow: inset 0 1px 0 rgb(255 255 255 / 28%), 0 1px 2px rgb(27 24 38 / 18%); }
+  .account { display: flex; align-items: center; gap: 10px; margin-top: 18px; padding: 10px 12px; border-radius: 12px; background: var(--surface); font-size: 0.9375rem; }
+  .account form { display: contents; }
+  .avatar { position: relative; flex: none; display: grid; place-items: center; width: 32px; height: 32px; overflow: hidden; border-radius: 50%; background: linear-gradient(135deg, #b9a8f5, #7c5cf5); color: #fff; font-weight: 600; font-size: 13px; }
+  .avatar span { position: absolute; inset: 0; background-position: center; background-size: cover; }
+  .grow { flex: 1; }
+  .actions.stack { flex-direction: column; }
+  .actions.stack > * { flex: none; }
+  .muted { color: var(--muted); font-weight: 450; }
   @media (max-width: 480px) { main { padding: 24px 20px; border-radius: 20px; } .row { flex-direction: column; } .foot { flex-direction: column; align-items: flex-start; } }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>

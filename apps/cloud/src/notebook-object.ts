@@ -22,7 +22,7 @@ import { DurableStore, durableSql } from './durable-store.js';
 import { answerEditor, asPerson, personFrom } from './editor-door.js';
 import type { Env } from './env.js';
 import { GitHubApp } from './github.js';
-import { LIBRARY_NAME } from './library.js';
+import { LIBRARY_NAME, closeReason } from './library.js';
 import { Mirror } from './mirror.js';
 import { type NewNotebookDetails, NotebookHost, type NotebookStatus, type RoomContext } from './notebook-host.js';
 import { withSettings } from './settings.js';
@@ -35,7 +35,7 @@ export class NotebookObject extends DurableObject<Env> {
   private opened?: Promise<{ store: DurableStore; env: Env }>;
   private hosted?: Promise<NotebookHost>;
 
-  /** Runs an agent's tool call on the notebook, as its connection, with what the library adds: the owner's instructions for every notebook, and the notebooks for map. */
+  /** Runs an agent's tool call on the notebook, as its connection, with what the library adds: its person's instructions for every notebook, and the notebooks for map. */
   async runTool(notebook: string, agent: AgentRef, tool: string, args: unknown, context: RoomContext = {}): Promise<string> {
     return (await this.hostFor(notebook)).runTool(agent, tool, args, context);
   }
@@ -77,7 +77,23 @@ export class NotebookObject extends DurableObject<Env> {
       server.serializeAttachment({ person } satisfies Attachment);
       return new Response(null, { status: 101, webSocket: client });
     }
-    return answerEditor(host, request, person, () => this.library().instructions());
+    // A person's AI instructions for every notebook are theirs alone (since 0.9.1), so the editor shows each person their own.
+    return answerEditor(host, request, person, () => this.library().instructions(person.id));
+  }
+
+  /**
+   * Closes one person's live connections here, saying why (since 0.9.1): they left or were removed
+   * from the notebook's organization, or signed out everywhere. Their editor stops reconnecting and
+   * keeps their unsaved words on the device.
+   */
+  async closeFor(person: string, code: number, reason: string): Promise<void> {
+    for (const socket of this.ctx.getWebSockets(`person:${person}`)) {
+      try {
+        socket.close(code, closeReason(reason));
+      } catch {
+        // already closed
+      }
+    }
   }
 
   /**

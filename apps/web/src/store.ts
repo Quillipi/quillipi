@@ -3,7 +3,8 @@
  * what is shown; it starts afresh whenever another notebook opens. `useShelf` is everything around
  * the notebooks: who is signed in and, in the cloud, the library's cards, kept live.
  */
-import type { HomeData, Me, NotebookCard, Org, RepoInfo, RightsChange, Updates } from '@inklog/core';
+import type { HomeData, Me, NotebookCard, Org, PeopleNews, RepoInfo, RightsChange, Updates, WaitingInvite } from '@inklog/core';
+import type { Closed } from './api';
 import { create } from 'zustand';
 import { api } from './api';
 import type { SaveState } from './editor/sync';
@@ -210,6 +211,16 @@ interface ShelfState {
   /** Make an organization's dialog, opened from the space switcher; and a notebook being moved to another space. */
   makingOrg: boolean;
   moving?: NotebookCard;
+  /** Invites waiting for you to organizations you aren't in yet (since 0.9.1), from Home's data. */
+  invites: WaitingInvite[];
+  /** Who joined or left an organization you manage since your last visit, for the bell (since 0.9.1). */
+  people: PeopleNews[];
+  /** How many of your AI apps and keys can use the notebooks, for an organization's Connect your AI card (since 0.9.1). */
+  ais?: number;
+  /** The organization whose Invite dialog is open, from its Home or People (since 0.9.1). */
+  inviting?: Org;
+  /** Quillipi closed Home's connection on purpose: you signed out everywhere, or may not come in any more (since 0.9.1). */
+  closed?: Closed;
   setHome(home: HomeData): void;
   setCards(cards: NotebookCard[]): void;
   putCard(card: NotebookCard): void;
@@ -222,6 +233,8 @@ interface ShelfState {
   removeOrg(id: string): void;
   setMakingOrg(making: boolean): void;
   setMoving(card?: NotebookCard): void;
+  setInviting(org?: Org): void;
+  setClosed(closed?: Closed): void;
 }
 
 export const useShelf = create<ShelfState>()((set) => ({
@@ -233,8 +246,25 @@ export const useShelf = create<ShelfState>()((set) => ({
   creating: false,
   orgs: [],
   makingOrg: false,
-  setHome: ({ me, cards, lastVisit, default: fallback, aiConnected, firstAi, updates, rights, orgs }) =>
-    set({ me, cards: sortCards(cards), loaded: true, homeLoaded: true, lastVisit, default: fallback, aiConnected, firstAi, updates, rights: rights ?? [], ...(orgs ? { orgs: sortOrgs(orgs) } : {}) }),
+  invites: [],
+  people: [],
+  setHome: ({ me, cards, lastVisit, default: fallback, aiConnected, firstAi, updates, rights, orgs, invites, people, ais }) =>
+    set({
+      me,
+      cards: sortCards(cards),
+      loaded: true,
+      homeLoaded: true,
+      lastVisit,
+      default: fallback,
+      aiConnected,
+      firstAi,
+      updates,
+      rights: rights ?? [],
+      ...(orgs ? { orgs: sortOrgs(orgs) } : {}),
+      invites: invites ?? [],
+      people: people ?? [],
+      ais,
+    }),
   setCards: (cards) => set({ cards: sortCards(cards), loaded: true }),
   putCard: (card) => set((state) => ({ cards: sortCards([card, ...state.cards.filter((other) => other.id !== card.id)]) })),
   removeCard: (id) => set((state) => ({ cards: state.cards.filter((card) => card.id !== id) })),
@@ -243,9 +273,12 @@ export const useShelf = create<ShelfState>()((set) => ({
   setCreating: (creating) => set({ creating }),
   setOrgs: (orgs) => set({ orgs: sortOrgs(orgs) }),
   putOrg: (org) => set((state) => ({ orgs: sortOrgs([org, ...state.orgs.filter((other) => other.id !== org.id)]) })),
-  removeOrg: (id) => set((state) => ({ orgs: state.orgs.filter((org) => org.id !== id) })),
+  // Leaving or being removed takes its notebooks out of your sight with it (since 0.9.1).
+  removeOrg: (id) => set((state) => ({ orgs: state.orgs.filter((org) => org.id !== id), cards: state.cards.filter((card) => !(card.space?.kind === 'org' && card.space.id === id)) })),
   setMakingOrg: (makingOrg) => set({ makingOrg }),
   setMoving: (moving) => set({ moving }),
+  setInviting: (inviting) => set({ inviting }),
+  setClosed: (closed) => set({ closed }),
 }));
 
 /** Organizations by name, as the library lists them. */

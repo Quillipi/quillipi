@@ -78,7 +78,7 @@ describe('making notebooks', () => {
     let now = Date.UTC(2026, 10, 15, 23, 0);
     const lib = library({ now: () => now });
     for (let i = 0; i < NEW_NOTEBOOKS_PER_DAY; i++) await lib.create({ title: `Idea ${i}`, by: 'Claude' });
-    await expect(lib.create({ title: 'One more', by: 'Claude' })).rejects.toThrow(`Quillipi makes at most ${NEW_NOTEBOOKS_PER_DAY} notebooks a day, to stop a runaway agent.`);
+    await expect(lib.create({ title: 'One more', by: 'Claude' })).rejects.toThrow(`Quillipi makes at most ${NEW_NOTEBOOKS_PER_DAY} notebooks a day for each person and their AIs, to stop a runaway agent.`);
     now += 2 * 60 * 60_000; // past midnight UTC
     expect((await lib.create({ title: 'One more', by: 'Claude' })).id).toBe('one-more');
   });
@@ -250,15 +250,15 @@ describe("the library's storage version", () => {
     expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe(String(LIBRARY_STORAGE));
     expect(first.settings()).toEqual({});
     await first.create({ title: 'Plan', by: 'The Octocat' });
-    sql.exec("UPDATE settings SET value = '3' WHERE key = 'storage'");
+    sql.exec("UPDATE settings SET value = '4' WHERE key = 'storage'");
     sql.exec('DROP TABLE visits'); // as a newer shape might have
-    expect(() => new Library(sql, { rooms: rooms().stub })).toThrow("Quillipi’s library was saved by a newer Quillipi (storage version 3; this one reads up to 2). Update this Quillipi to its newest release; nothing was changed.");
+    expect(() => new Library(sql, { rooms: rooms().stub })).toThrow("Quillipi’s library was saved by a newer Quillipi (storage version 4; this one reads up to 3). Update this Quillipi to its newest release; nothing was changed.");
     expect(sql.exec("SELECT name FROM sqlite_master WHERE name = 'visits'").toArray()).toEqual([]);
     expect(sql.exec('SELECT id FROM cards').toArray()).toEqual([{ id: 'plan' }]);
   });
 
-  it('moves a library from 0.5.0 forward to 2, adding the table of connections and keeping its cards and settings', async () => {
-    expect(LIBRARY_STORAGE).toBe(2);
+  it('moves a library from 0.5.0 forward to this release’s, adding the table of connections and keeping its cards and settings', async () => {
+    expect(LIBRARY_STORAGE).toBe(3);
     const sql = nodeSql();
     const older = new Library(sql, { rooms: rooms().stub });
     await older.create({ title: 'Plan', by: 'The Octocat' });
@@ -267,7 +267,7 @@ describe("the library's storage version", () => {
     sql.exec('DROP TABLE connections');
     sql.exec("UPDATE settings SET value = '1' WHERE key = 'storage'");
     const library = new Library(sql, { rooms: rooms().stub });
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('2');
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('3');
     expect(library.cards().map((card) => card.id)).toEqual(['plan']);
     expect(library.settings().OWNER_NAME).toBe('The Octocat');
     expect(library.actorFor({ person: '583231', client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' })).toMatchObject({ kind: 'agent', agent: 'ChatGPT' });
@@ -289,8 +289,8 @@ describe('the people (0.8.0)', () => {
     again.keepSettings({ OWNER_NAME: 'Octo Cat' });
     expect(again.person('583231')).toMatchObject({ name: 'Octo Cat', login: 'OctoCat' });
     expect(again.person('1234')).toBeUndefined();
-    // The people are a new table, which leaves the storage version as it was: 0.7.4 still opens the library.
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('2');
+    // The people were a new table, which left the storage version at 2 so 0.7.4 still opened the library; people joining raises it to 3 (0.9.1).
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('3');
   });
 
   it('keeps the owner once the setup is done', () => {
@@ -311,7 +311,7 @@ describe('the people (0.8.0)', () => {
     expect(shelf.openFor('1234', 'plan')).toBeUndefined();
     const { actor } = shelf.access({ person: '583231', client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' });
     expect(actor).toMatchObject({ kind: 'agent', agent: 'ChatGPT', person: { id: '583231', name: 'The Octocat', email: OWNER.OWNER_EMAIL } });
-    // An AI whose person isn't known here works for the notebook's own person.
-    expect(shelf.access({ person: 'owner', client: 'https://claude.ai/oauth/client.json', app: 'Claude' }).actor).not.toHaveProperty('person');
+    // An AI whose person isn't let in here gets nothing (since 0.9.1; before, it worked for the notebook's own person).
+    expect(() => shelf.access({ person: 'owner', client: 'https://claude.ai/oauth/client.json', app: 'Claude' })).toThrow('The person it works for isn’t in this Quillipi any more, so Claude can’t use its notebooks.');
   });
 });

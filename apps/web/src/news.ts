@@ -6,10 +6,11 @@
  * The bell shows a dot only for what happened while you were away: an AI committed, a change
  * waits for your review, a version is kept for you (since 0.7.1), when your edit and another's
  * couldn't both stay, or two AIs kept undoing each other, so a paragraph is held for AIs (since
- * 0.7.3), or an AI app connected or an access key was made (since 0.7.4). Uncommitted work is
- * listed, as it always was, but it is yours, so it doesn't ring the bell.
+ * 0.7.3), or an AI app connected or an access key was made (since 0.7.4), or someone joined or left
+ * an organization you run (since 0.9.1). Uncommitted work is listed, as it always was, but it is
+ * yours, so it doesn't ring the bell.
  */
-import { type Hold, type NotebookCard, type RepoInfo, type RightsChange, type Updates, formatAgo } from '@inklog/core';
+import { type Hold, type NotebookCard, type PeopleNews, type RepoInfo, type RightsChange, type Updates, formatAgo } from '@inklog/core';
 import { aisIn, listed } from './makers';
 import { rightsNews } from './rights';
 import type { Route } from './router';
@@ -58,9 +59,10 @@ export function holdSentence(hold: Pick<Hold, 'ais' | 'until'>, clock: Clock = l
 
 /**
  * Home's news, across every notebook not archived. `lastVisit` is missing on the first visit.
- * `rights` are the AIs that connected and the keys made since then, newest first (since 0.7.4).
+ * `rights` are the AIs that connected and the keys made since then, newest first (since 0.7.4);
+ * `people`, who joined or left an organization you run (since 0.9.1).
  */
-export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, now: number, clock: Clock = localClock, rights: readonly RightsChange[] = []): News {
+export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, now: number, clock: Clock = localClock, rights: readonly RightsChange[] = [], people: readonly PeopleNews[] = []): News {
   const live = cards.filter((card) => !card.archived);
   const commits = live
     .flatMap((card) => (card.summary?.agentCommits ?? []).filter((commit) => lastVisit === undefined || commit.at > lastVisit).map((commit) => ({ card, commit })))
@@ -73,6 +75,7 @@ export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, n
   const items: NewsItem[] = [];
 
   const titleOf = (id: string) => cards.find((card) => card.id === id)?.title ?? id;
+  for (const change of people) items.push({ key: `people:${change.id}`, agent: false, ring: true, text: `${change.name} ${change.what === 'joined' ? 'joined' : 'left'} ${change.org}, ${formatAgo(change.at, now)}` });
   for (const change of rights) items.push({ key: `rights:${change.id}`, agent: true, ring: true, text: rightsNews(change, titleOf) });
   if (commits.length) {
     const agents = [...new Set(commits.map(({ commit }) => commit.agent))].join(', ');

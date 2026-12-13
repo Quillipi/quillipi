@@ -107,4 +107,22 @@ describe('the audit log', () => {
     expect(auditText(entry({ what: 'notebook moved in', name: 'Pricing', was: 'Karan Bhutak’s notebooks' }), '583231')).toBe('You moved Pricing in, from Karan Bhutak’s notebooks.');
     expect(auditText(entry({ what: 'notebook made', name: 'Roadmap', who: { kind: 'ai', name: 'Claude via claude.ai', person: '583231' } }), '583231')).toBe('Claude via claude.ai, for you, made the notebook Roadmap.');
   });
+
+  it('says who was invited, joined, left, was removed and changed roles (0.9.1)', () => {
+    const entry = (over: Partial<AuditEntry>): AuditEntry => ({ id: 1, at: 1, who: { kind: 'person', id: '583231', name: 'Karan Bhutak' }, what: 'org made', ...over });
+    const priya = { id: '9001', name: 'Priya Shah', login: 'priya' };
+    const ravi = { kind: 'person' as const, id: '9002', name: 'Ravi Rao' };
+    expect(auditText(entry({ what: 'person invited', about: priya, now: 'member' }), '583231')).toBe('You invited Priya Shah (@priya) as a Member.');
+    expect(auditText(entry({ what: 'person invited', about: { id: '9003', name: 'sana', login: 'sana' }, now: 'admin' }))).toBe('Karan Bhutak invited sana as an Admin.');
+    expect(auditText(entry({ what: 'invite cancelled', about: priya }), '583231')).toBe('You cancelled the invite for Priya Shah (@priya).');
+    expect(auditText(entry({ what: 'invite declined', who: ravi }))).toBe('Ravi Rao said no to an invite.');
+    expect(auditText(entry({ what: 'invite link made' }))).toBe('Karan Bhutak made an invite link, for Members.');
+    expect(auditText(entry({ what: 'invite link reset' }), '583231')).toBe('You reset the invite link; the old one stopped.');
+    expect(auditText(entry({ what: 'joined', who: ravi, how: 'link', by: 'Karan Bhutak', now: 'member' }))).toBe('Ravi Rao joined as a Member, with the invite link from Karan Bhutak.');
+    expect(auditText(entry({ what: 'joined', who: ravi, how: 'invite', by: 'Karan Bhutak', now: 'admin' }), '9002')).toBe('You joined as an Admin, invited by Karan Bhutak.');
+    expect(auditText(entry({ what: 'left', who: ravi }))).toBe('Ravi Rao left.');
+    expect(auditText(entry({ what: 'removed', about: priya, was: 'member' }), '9001')).toBe('Karan Bhutak removed you.');
+    expect(auditText(entry({ what: 'role changed', about: priya, was: 'member', now: 'admin' }))).toBe('Karan Bhutak made Priya Shah (@priya) an Admin, was Member.');
+    expect(auditText(entry({ what: 'role changed', about: { id: '583231', name: 'Karan Bhutak' }, was: 'owner', now: 'admin', who: { kind: 'person', id: '9001', name: 'Priya Shah' } }), '583231')).toBe('Priya Shah made you an Admin, was Owner.');
+  });
 });

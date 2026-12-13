@@ -177,8 +177,9 @@ describe('who sees what', () => {
     expect(library.openFor(PRIYA, 'acme-roadmap')).toBeUndefined();
     expect(library.openFor(PRIYA, 'diary')).toBeUndefined();
     const priyasClaude = { person: PRIYA, client: 'https://claude.ai/oauth/client.json', app: 'Claude via claude.ai' };
-    expect(() => library.route('acme/roadmap', false, priyasClaude)).toThrow('No notebook "acme/roadmap". There are no notebooks yet.');
-    expect(() => library.route(undefined, false, priyasClaude)).toThrow('There are no notebooks yet. Make one with create_notebook.');
+    // Not let in here at all, her AI reaches nothing, whatever it names (since 0.9.1).
+    expect(() => library.route('acme/roadmap', false, priyasClaude)).toThrow('isn’t in this Quillipi any more, so Claude via claude.ai can’t use its notebooks.');
+    expect(() => library.route(undefined, false, priyasClaude)).toThrow('isn’t in this Quillipi any more');
     // As a member of Acme she sees its notebooks, and still none of the owner's own.
     join(org.id, PRIYA);
     expect(library.cardsFor(PRIYA).map((card) => card.address)).toEqual(['acme/roadmap']);
@@ -260,12 +261,16 @@ describe('deleting an organization', () => {
     expect(() => library.deleteOrg(OWNER, org.id, 'Acne')).toThrow('Type its name, Acme, to delete it.');
     join(org.id, PRIYA, 'admin');
     expect(() => library.deleteOrg(PRIYA, org.id, 'Acme')).toThrow('Only an Owner of Acme can delete it.');
+    // With someone else in it, it stays until they are out (since 0.9.1; deleting with people in it comes with T3).
+    expect(() => library.deleteOrg(OWNER, org.id, 'Acme')).toThrow('Acme has 1 other person in it. Remove them from People first');
+    await library.removePerson(OWNER, org.id, PRIYA);
+    library.inviteLink(OWNER, org.id);
     library.changeOrg(OWNER, org.id, { slug: 'acme-co' });
     changes.length = 0;
     library.deleteOrg(OWNER, org.id, ' acme ');
-    expect(changes).toEqual([{ type: 'org-removed', id: org.id, members: [OWNER, PRIYA] }]);
+    expect(changes).toEqual([{ type: 'org-removed', id: org.id, members: [OWNER] }]);
     expect(library.orgsOf(OWNER)).toEqual([]);
-    for (const table of ['orgs', 'members', 'old_slugs', 'audit']) expect(sql.exec(`SELECT COUNT(*) AS n FROM ${table}`).toArray()[0]?.n).toBe(0);
+    for (const table of ['orgs', 'members', 'old_slugs', 'audit', 'invites', 'departures']) expect(sql.exec(`SELECT COUNT(*) AS n FROM ${table}`).toArray()[0]?.n).toBe(0);
     // Its address, and the one it gave up, are free again; the notebook it held is the owner's.
     expect(library.slugCheck('acme')).toEqual({ free: true });
     expect(library.slugCheck('acme-co')).toEqual({ free: true });
@@ -288,7 +293,8 @@ describe('the upgrade from 0.8.2', () => {
     expect(library.cardsFor(OWNER)).toEqual([{ ...old, space: { kind: 'person', id: OWNER }, name: 'inklog', address: 'inklog' }]);
     library.keepSettings(SETTINGS);
     expect(library.card('inklog')).toEqual({ ...old, space: { kind: 'person', id: OWNER }, name: 'inklog' });
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('2');
+    // 0.9.0 left the storage version at 2; 0.9.1 raises it to 3 when people can join (the people's upgrade, in people.test.ts).
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('3');
   });
 });
 
@@ -350,10 +356,10 @@ describe('through the door', () => {
     expect(made).toMatch(/notebooks: acme\/roadmap \(this one/);
     expect(await tool('map', { notebook: 'acme/roadmap' })).toMatch(/^Roadmap · 1 sections/);
     await expect(tool('create_notebook', { title: 'Plan', in: 'beta' })).rejects.toThrow('No organization "beta" here. Yours are: acme.');
-    // Moved to the owner's own notebooks, an AI that uses its old name still reaches it, and is told the new one first.
+    // Moved to the owner's own notebooks, an AI that uses its old address or its room still reaches it, and is told the new one first
+    // (its address since 0.9.1, which T2a's live check found missing).
     library.move(OWNER, 'acme-roadmap', { kind: 'person', id: OWNER });
-    const map = await tool('map', { notebook: 'acme/roadmap' }).catch((error: Error) => error.message);
-    expect(map).toBe('No notebook "acme/roadmap". The notebooks here are: roadmap, inklog-notebook-test, other-notebook.');
+    expect(await tool('map', { notebook: 'acme/roadmap' })).toMatch(/^Note: "acme\/roadmap" is now called "roadmap"\. Pass notebook: "roadmap" from now on\.\n\nRoadmap · 1 sections/);
     expect(await tool('map', { notebook: 'acme-roadmap' })).toMatch(/^Note: "acme-roadmap" is now called "roadmap"\. Pass notebook: "roadmap" from now on\.\n\nRoadmap · 1 sections/);
   });
 });

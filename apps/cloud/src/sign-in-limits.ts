@@ -12,9 +12,10 @@
  *   These counts live only in memory, so no address is ever stored; they go when the library
  *   sleeps, which only makes the limit kinder.
  * - Strangers together may start PER_DAY a UTC day, counted in the library's database so a
- *   restart doesn't reset it. That leaves most of the day's writes for the owner's own tokens.
- * - The owner, signed in to the app in this browser, is never limited (index.ts checks first),
- *   and nothing refused is counted, so a refusal writes nothing.
+ *   restart doesn't reset it. That leaves most of the day's writes for the tokens of those let in.
+ * - Someone signed in to the app in this browser, the owner or a person in one of its
+ *   organizations, is never limited (index.ts checks first), and nothing refused is counted, so a
+ *   refusal writes nothing.
  *
  * The library is one Durable Object for the whole cloud, so these counts are exact everywhere,
  * on every plan, with nothing for a newcomer to set up.

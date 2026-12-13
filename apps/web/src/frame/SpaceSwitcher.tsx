@@ -2,7 +2,8 @@
  * The space switcher (since 0.9.0; Design: Teams, TD18, chosen from previews on 2026-12-12): the
  * space you are in, at the top of the rail, as Slack keeps its workspace. Pressed, it lists your own
  * notebooks and each organization you are in, with your role and how many people are in it, then
- * Make an organization. Choosing one opens its Home; Home, the panel and New notebook follow it.
+ * Make an organization, for the Quillipi's owner. Choosing one opens its Home; Home, the panel and
+ * New notebook follow it.
  *
  * On a phone the rail is a bar along the bottom, so the same list opens as a sheet from the space's
  * name on Home's band (SpaceChip).
@@ -128,20 +129,25 @@ function SpaceList({ here, onDone }: { here: Here; onDone(): void }) {
           />
         ))}
       </ul>
-      <span role="separator" className="mx-1 my-1.5 h-px bg-[#eceaf2]" />
-      <button
-        type="button"
-        onClick={() => {
-          onDone();
-          useShelf.getState().setMakingOrg(true);
-        }}
-        className="flex min-h-11 items-center gap-3 rounded-[11px] px-2 text-left text-[13.5px] font-medium outline-none transition-colors hover:bg-[#f2f0f8] focus-visible:bg-[#f2f0f8] focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <span className="grid size-[30px] place-items-center rounded-[9px] bg-brand-soft text-brand" aria-hidden="true">
-          <Plus className="size-4" strokeWidth={2.4} />
-        </span>
-        Make an organization
-      </button>
+      {/* Only the Quillipi's owner makes organizations; everyone else joins the ones they are invited to (since 0.9.1). */}
+      {me?.owner !== false && (
+        <>
+          <span role="separator" className="mx-1 my-1.5 h-px bg-[#eceaf2]" />
+          <button
+            type="button"
+            onClick={() => {
+              onDone();
+              useShelf.getState().setMakingOrg(true);
+            }}
+            className="flex min-h-11 items-center gap-3 rounded-[11px] px-2 text-left text-[13.5px] font-medium outline-none transition-colors hover:bg-[#f2f0f8] focus-visible:bg-[#f2f0f8] focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span className="grid size-[30px] place-items-center rounded-[9px] bg-brand-soft text-brand" aria-hidden="true">
+              <Plus className="size-4" strokeWidth={2.4} />
+            </span>
+            Make an organization
+          </button>
+        </>
+      )}
     </div>
   );
 }

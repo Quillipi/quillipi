@@ -30,10 +30,10 @@ describe('connecting Claude with GitHub sign-in', () => {
     expect(html).toContain('<strong>Read and write</strong> <span>Reads, edits and commits.</span>');
     expect(html).toContain('<strong>Commits wait for you</strong> <span>Edits; every commit waits for your review in History.</span>');
     expect(html).toContain('<strong>Read only</strong> <span>Only reads. Can’t edit or commit.</span>');
-    expect(html).toContain('It can use every notebook; choose which on the Agents page. Already connected? It keeps what you chose for it there.');
+    expect(html).toContain('It can use every notebook you can; choose which on the Agents page. Already connected? It keeps what you chose for it there.');
     expect(html).not.toContain('Inklog notebook test');
     expect(html).toContain('Access will be sent to <strong>claude.ai</strong>.');
-    expect(html).toContain('GitHub then checks that you are OctoCat.');
+    expect(html).toContain('GitHub then checks who you are: The Octocat, or someone in one of this Quillipi’s organizations.');
     const policy = page.headers.get('content-security-policy')!;
     expect(policy).toContain("frame-ancestors 'none'");
     expect(policy).toContain("form-action 'self' https://github.com https://claude.ai");
@@ -121,7 +121,7 @@ describe('connecting Claude with GitHub sign-in', () => {
       const { back } = await continueToGitHub(c, browser, html);
       expect(back.status).toBe(403);
       expect(back.headers.get('location')).toBeNull();
-      expect(await back.text()).toContain(`Only OctoCat can. You signed in to GitHub as ${account.login}.`);
+      expect(await back.text()).toContain(`You signed in to GitHub as ${account.login}. Only The Octocat and the people in one of this Quillipi’s organizations can connect an AI here.`);
       expect(c.kv.keys().filter((key) => key.startsWith('grant:'))).toEqual([]);
     }
   });
@@ -291,7 +291,7 @@ describe('connecting Claude with GitHub sign-in', () => {
     c.notebooks.library.keepSettings(Object.fromEntries(SETTINGS.map((name) => [name, full.env[name]])));
     const claude = new TestApp();
     const { transport, browser, html } = await startConnecting(c, claude);
-    expect(html).toContain('GitHub then checks that you are OctoCat.');
+    expect(html).toContain('GitHub then checks who you are: The Octocat, or someone in one of this Quillipi’s organizations.');
     const { github, back } = await continueToGitHub(c, browser, html);
     expect(Object.fromEntries(github.searchParams)).toMatchObject({ client_id: c.github.clientId, redirect_uri: `${ORIGIN}/callback`, login: 'OctoCat' });
     await transport.finishAuth(new URL(back.headers.get('location')!).searchParams.get('code')!);

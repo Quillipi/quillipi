@@ -17,13 +17,37 @@
 export type Space = { kind: 'person'; id: string } | { kind: 'org'; id: string };
 
 /**
- * A person's role in an organization (TD6). T2a has Owners only, each organization's maker; T2b
- * brings the others with invites, and T3 what each may do in each notebook.
+ * A person's role in an organization (TD6). T2a had Owners only, each organization's maker; T2b
+ * brings Admins and Members with invites; Guests come with T3's sharing, and what each may do in
+ * each notebook.
  */
 export type OrgRole = 'owner' | 'admin' | 'member' | 'guest';
 
 /** Each role as the app names it. */
 export const ROLE_WORDS: Record<OrgRole, string> = { owner: 'Owner', admin: 'Admin', member: 'Member', guest: 'Guest' };
+
+/** What each role lets a person do, in one sentence, as Invite, People and the invite page say it (T2b). */
+export const ROLE_TEXT: Record<OrgRole, string> = {
+  owner: 'Everything, also the plan, deleting the organization and other Owners.',
+  admin: 'Reads, writes and commits in its notebooks, and manages its people and settings.',
+  member: 'Reads, writes and commits in its notebooks, and makes new ones.',
+  guest: 'Only the notebooks shared with them.',
+};
+
+/**
+ * The roles an invite can give (T2b): by username, Member or Admin; a link only ever makes Members,
+ * so a forwarded link can't make someone an Admin. Owners are made from People, by an Owner.
+ */
+export type InviteRole = 'admin' | 'member';
+
+export function isInviteRole(value: unknown): value is InviteRole {
+  return value === 'admin' || value === 'member';
+}
+
+/** How long an invite waits, by username or by link, before it ends (TD5). */
+export const INVITE_DAYS = 7;
+/** GitHub usernames one Invite takes at once. */
+export const MAX_INVITES_AT_ONCE = 10;
 
 /**
  * An organization's plan (TD16). The code asks what an organization is entitled to, never who
@@ -78,17 +102,97 @@ export type AuditWho = { kind: 'person'; id: string; name: string } | { kind: 'a
 /**
  * One entry of an organization's audit log (TD15): who did what, to what, and when. Changes to text
  * stay in History; this records who may do what, and where notebooks are. Nobody can edit it.
+ * People's comings and goings joined it in T2b: invites, joining, leaving, removal and roles.
  */
 export interface AuditEntry {
   id: number;
   at: number;
   who: AuditWho;
-  what: 'org made' | 'org renamed' | 'org address' | 'org colour' | 'notebook made' | 'notebook moved in' | 'notebook moved out';
+  what:
+    | 'org made'
+    | 'org renamed'
+    | 'org address'
+    | 'org colour'
+    | 'notebook made'
+    | 'notebook moved in'
+    | 'notebook moved out'
+    | 'person invited'
+    | 'invite cancelled'
+    | 'invite declined'
+    | 'invite link made'
+    | 'invite link reset'
+    | 'joined'
+    | 'left'
+    | 'removed'
+    | 'role changed';
   /** The organization's name, or a notebook's title, as it was then. */
   name?: string;
-  /** Before and after, for a rename, an address or a colour; for a move, the space it came from or went to. */
+  /** Before and after, for a rename, an address, a colour or a role; for a move, the space it came from or went to; for an invite, its role. */
   was?: string;
   now?: string;
+  /** The person an entry is about, when it isn't who did it: the one invited, removed or given a role. */
+  about?: { id: string; name: string; login?: string };
+  /** How someone joined: with the invite link, or with an invite for their account, and who sent it. */
+  how?: 'link' | 'invite';
+  by?: string;
+}
+
+/** A person in an organization, as its People list shows them (T2b). */
+export interface OrgPerson {
+  /** Their GitHub account's number, by which Quillipi knows them. */
+  id: string;
+  login?: string;
+  name: string;
+  role: OrgRole;
+  joined: number;
+  /** When they last used Quillipi, to the hour; missing until they have since 0.9.1. */
+  active?: number;
+  /** How many of their AI apps and access keys can use this Quillipi now. */
+  ais: number;
+}
+
+/** An invite waiting, as People lists it for Owners and Admins (T2b). */
+export interface OrgInvite {
+  id: string;
+  /** For one GitHub account, or for anyone holding the link (only ever Members). */
+  kind: 'person' | 'link';
+  /** The account a person's invite waits for, by its number, as GitHub named it when invited. */
+  for?: { id: string; login: string; name?: string };
+  role: InviteRole;
+  made: number;
+  ends: number;
+  /** Who made it. */
+  by: { id: string; name: string };
+  /** Its address, `<Quillipi>/invite/<id>.<signature>`, which the Worker signs (invite.ts). */
+  link: string;
+  /** For the link: how many people joined with it. */
+  joined?: number;
+}
+
+/** An organization's People: who is in it, and for its Owners and Admins the invites waiting. */
+export interface OrgPeople {
+  people: OrgPerson[];
+  invites?: OrgInvite[];
+}
+
+/** An invite waiting for the person signed in, as Home and the invite page show it (T2b). */
+export interface WaitingInvite {
+  id: string;
+  org: { id: string; slug: string; name: string; colour: string };
+  role: InviteRole;
+  /** Who invited them, by name. */
+  by: string;
+  ends: number;
+  link: string;
+}
+
+/** A person who joined or left an organization the person manages, for the bell (T2b). */
+export interface PeopleNews {
+  id: number;
+  at: number;
+  org: string;
+  what: 'joined' | 'left';
+  name: string;
 }
 
 /** `person:<number>` or `org:<id>`, as the library keeps a space in one column. */
@@ -143,6 +247,26 @@ export function slugProblem(slug: string): string | undefined {
   if (!/^[a-z0-9-]+$/.test(slug)) return 'An address has only lowercase letters, digits and hyphens.';
   if (slug.startsWith('-') || slug.endsWith('-') || slug.includes('--')) return 'An address can’t start or end with a hyphen, or have two together.';
   return undefined;
+}
+
+/**
+ * Whether text is a GitHub username, as GitHub allows them (since 0.9.1, for invites): letters,
+ * digits and single hyphens, not at either end, at most 39 characters. Checked by walking it once.
+ */
+export function isGitHubLogin(text: string): boolean {
+  if (!text || text.length > 39 || text.startsWith('-') || text.endsWith('-')) return false;
+  let hyphen = false;
+  for (const char of text) {
+    if (char === '-') {
+      if (hyphen) return false;
+      hyphen = true;
+    } else if ((char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') || (char >= '0' && char <= '9')) {
+      hyphen = false;
+    } else {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** An organization's initials for its tile, such as `Ac` for Acme or `KM` for Ki Met. */

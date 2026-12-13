@@ -8,7 +8,8 @@
   "name": "quillipi",
   // Settings Quillipi's setup doesn't keep for you. A blank one is left out.
   "vars": {
-    // Your GitHub username. Only this GitHub account can finish setting up this Quillipi and use it.
+    // Your GitHub username. Only this GitHub account can finish setting up this Quillipi. It owns
+    // it, and invites whoever else may use it.
     "GITHUB_USER_LOGIN": ""
   },
   // Where Quillipi keeps sign-in records. The Deploy to Cloudflare button makes the namespace and

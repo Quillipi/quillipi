@@ -16,17 +16,18 @@ class FakeSocket {
   sent: { type: string; request?: number }[] = [];
   onopen?: () => void;
   onmessage?: (event: { data: string }) => void;
-  onclose?: () => void;
+  onclose?: (event: { code: number; reason: string }) => void;
   constructor(readonly url: string) {
     FakeSocket.made.push(this);
   }
   send(text: string) {
     this.sent.push(JSON.parse(text));
   }
-  close() {
+  /** Closed by the page, as a browser reports it (1005: no code given), or by Quillipi, with its code and reason. */
+  close(code = 1005, reason = '') {
     if (this.readyState === FakeSocket.CLOSED) return;
     this.readyState = FakeSocket.CLOSED;
-    this.onclose?.();
+    this.onclose?.({ code, reason });
   }
   open() {
     this.readyState = FakeSocket.OPEN;
@@ -43,7 +44,7 @@ vi.stubGlobal('window', page);
 vi.stubGlobal('document', view);
 vi.stubGlobal('WebSocket', FakeSocket);
 vi.stubGlobal('location', new URL('https://quillipi.example/n/plan'));
-const { AnswerError, Live, untilAnswered } = await import('../src/api');
+const { AnswerError, LibraryLive, Live, untilAnswered } = await import('../src/api');
 
 /** Every connection a test opened, closed after it, so none hears the next test's events. */
 const opened: { close(): void }[] = [];
@@ -161,6 +162,47 @@ describe('the live connection', () => {
     vi.advanceTimersByTime(60_000);
     show();
     expect(FakeSocket.made).toHaveLength(1);
+  });
+});
+
+describe('a connection Quillipi closes on purpose (0.9.1)', () => {
+  it('stops for good, saying why, when its person was let out, and tries no more', async () => {
+    const { live, status, socket } = connected();
+    const closed: unknown[] = [];
+    live.subscribe((event) => void (event.type === 'closed' && closed.push(event)));
+    const saving = live.save('plan', 'run.1', []).catch((error: Error) => error.message);
+    socket(0).close(4403, 'You’re no longer in Acme: an Owner or Admin removed you.');
+    expect(closed).toEqual([{ type: 'closed', signedOut: false, reason: 'You’re no longer in Acme: an Owner or Admin removed you.' }]);
+    expect(status).toEqual([true, false]);
+    expect(await saving).toBe('The connection to Quillipi was lost.');
+    page.dispatchEvent(new Event('online'));
+    hide();
+    vi.advanceTimersByTime(60_000);
+    show();
+    expect(FakeSocket.made).toHaveLength(1);
+  });
+
+  it('says when its person signed out everywhere, on a notebook’s connection and on Home’s', () => {
+    const { live, socket } = connected();
+    const closed: unknown[] = [];
+    live.subscribe((event) => void (event.type === 'closed' && closed.push(event)));
+    socket(0).close(4401, 'You signed out everywhere. Sign in again to go on.');
+    expect(closed).toEqual([{ type: 'closed', signedOut: true, reason: 'You signed out everywhere. Sign in again to go on.' }]);
+    const told: unknown[] = [];
+    const library = new LibraryLive(() => {}, (why) => told.push(why));
+    opened.push(library);
+    FakeSocket.made[1]!.open();
+    FakeSocket.made[1]!.close(4401, '');
+    expect(told).toEqual([{ signedOut: true, reason: 'Quillipi closed this page’s connection.' }]);
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.made).toHaveLength(2);
+  });
+
+  it('tries again after any other close, such as a deploy’s', () => {
+    const { socket } = connected();
+    socket(0).close(1012, 'Service restart');
+    vi.advanceTimersByTime(500);
+    expect(FakeSocket.made).toHaveLength(2);
   });
 });
 

@@ -131,7 +131,7 @@ describe('access keys in the library', () => {
     expect(shelf.connection(OWNER, gone.id)).toBeUndefined();
   });
 
-  it('come to a library from 0.6.2 as two columns, leaving its storage version at 2, so 0.6.2 can still open it', () => {
+  it('come to a library from 0.6.2 as two columns, which every release since opens the same way', () => {
     const sql = nodeSql();
     // The library as 0.6.2 left it.
     sql.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
@@ -143,7 +143,8 @@ describe('access keys in the library', () => {
     const { library: shelf } = library(undefined, sql);
     expect(shelf.agents(OWNER, [{ client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' }])).toEqual([expect.objectContaining({ id: 'chatgpt2', app: 'ChatGPT', signedIn: true })]);
     const key = shelf.makeKey(OWNER, 'n8n', 'read', SECRET, []);
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '2' }]);
+    // Keys alone left it at 2, so 0.6.2 could still open it; 0.9.1 raises it to 3 when people can join.
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '3' }]);
     // Opening it again adds nothing twice, and 0.6.2's own way of adding a connection still works.
     expect(library(undefined, sql).library.keys(OWNER)).toEqual([key]);
     sql.exec("INSERT INTO connections (id, person, client, app, label, made) VALUES ('cursor22', ?, 'cursor-1', 'Cursor', 'Cursor', ?)", OWNER, Date.UTC(2026, 11, 1));
@@ -187,7 +188,7 @@ describe('an access key at the door', () => {
     expect(secret).toMatch(KEY_SHAPE);
     expect(key).toEqual({ id: expect.stringMatching(/^[a-z2-9]{8}$/), name: 'n8n', mode: 'edit', made: expect.any(Number) });
     // The library got the key's fingerprint only.
-    expect(asked).toHaveBeenCalledWith(OWNER, 'n8n', 'edit', await fingerprint(secret), ['The Octocat', 'OctoCat']);
+    expect(asked).toHaveBeenCalledWith(OWNER, 'n8n', 'edit', await fingerprint(secret), ['The Octocat', 'OctoCat', 'The Octocat', 'OctoCat']);
 
     const kv = { gets: c.kv.gets, puts: c.kv.puts, lists: c.kv.lists };
     const n8n = await keyClient(c, secret);

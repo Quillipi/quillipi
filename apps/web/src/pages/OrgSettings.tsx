@@ -1,20 +1,27 @@
 /**
- * An organization's Settings (since 0.9.0, at /o/acme/settings), for its Owners and Admins:
+ * An organization's Settings (since 0.9.0, at /o/acme/settings):
  *
  * - General: its name, its address (checked as you type; the old one still reaches it for 90 days)
- *   and its colour; and the danger zone, deleting it, for its Owners, once it holds no notebooks.
+ *   and its colour; and the danger zone, deleting it, for its Owners, once it holds no notebooks and
+ *   nobody else.
+ * - People (since 0.9.1, at #people; Design: Teams, chosen from previews on 2026-12-12): everyone in
+ *   it, with their role, when they were last active and how many AIs they have; for its Owners and
+ *   Admins, Invite, the invite link, the invites waiting, roles and Remove. Every member sees People,
+ *   and can Leave.
  * - Plan: the Teams plan, since when, and how much of it is in use.
- * - Audit log: every change to it and to where its notebooks are, newest first, which nobody can
- *   edit (Design: Teams, TD15).
+ * - Audit log: every change to it, to where its notebooks are and to who is in it, newest first,
+ *   which nobody can edit (Design: Teams, TD15).
  *
- * People (T2b), Notebooks, AIs and Instructions (T3 and T4) join these tabs in later steps.
+ * General, Plan and Audit log are for its Owners and Admins. Notebooks, AIs and Instructions (T3
+ * and T4) join these tabs in later steps.
  */
-import { type AuditEntry, MAX_ORG_NAME, MAX_ORG_SLUG, NOTEBOOK_COLOURS, type Org, ROLE_WORDS, orgName, slugProblem } from '@inklog/core';
-import { Check, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { type AuditEntry, MAX_ORG_NAME, MAX_ORG_SLUG, NOTEBOOK_COLOURS, type Org, type OrgInvite, type OrgPeople, type OrgPerson, type OrgRole, ROLE_TEXT, ROLE_WORDS, orgName, slugProblem } from '@inklog/core';
+import { Check, ChevronDown, Ellipsis, LogOut, Plus, Trash2, UserMinus } from 'lucide-react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { Notice, Problem } from '../App';
 import { api } from '../api';
 import { auditText } from '../audit';
+import { CopyButton, InviteLink } from '../dialogs/Invite';
 import { AddressNote, useAddressCheck } from '../dialogs/address';
 import { SpaceChip } from '../frame/SpaceSwitcher';
 import { Band, TopBar } from '../frame/TopBar';
@@ -24,22 +31,27 @@ import { inSpace, rememberSpace } from '../spaces';
 import { loadHome, useShelf } from '../store';
 import { Button } from '../ui/Button';
 import { Dialog, DialogActions, Field, inputStyles } from '../ui/Dialog';
-import { Ago } from '../ui/Marks';
+import { Ago, Face } from '../ui/Marks';
+import { type MenuItem, MenuButton } from '../ui/Menu';
 import { PlanCard } from '../ui/PlanCard';
 import { OrgTile } from '../ui/SpaceTile';
 
-type Tab = 'general' | 'plan' | 'audit';
+type Tab = 'general' | 'people' | 'plan' | 'audit';
 const TABS: { tab: Tab; label: string }[] = [
   { tab: 'general', label: 'General' },
+  { tab: 'people', label: 'People' },
   { tab: 'plan', label: 'Plan' },
   { tab: 'audit', label: 'Audit log' },
 ];
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function OrgSettings({ slug }: { slug: string }) {
   const orgs = useShelf((state) => state.orgs);
   const loaded = useShelf((state) => state.homeLoaded);
   const [error, setError] = useState<Error>();
-  const [tab, setTab] = useState<Tab>('general');
+  // People opens from the faces on an organization's Home, as #people.
+  const [tab, setTab] = useState<Tab>(() => (location.hash === '#people' ? 'people' : 'general'));
 
   useEffect(() => {
     loadHome().catch(setError);
@@ -50,6 +62,9 @@ export function OrgSettings({ slug }: { slug: string }) {
   if (!org) return loaded ? <Notice title="Nothing is here">This organization isn't one of yours, or its address changed.</Notice> : <Notice>Opening…</Notice>;
   const here = { kind: 'org' as const, org };
   const manager = org.role === 'owner' || org.role === 'admin';
+  // Members see People alone; its Owners and Admins every tab.
+  const tabs = manager ? TABS : TABS.filter((each) => each.tab === 'people');
+  const shown: Tab = manager ? tab : 'people';
 
   return (
     <main className="flex min-h-0 flex-1 flex-col">
@@ -74,31 +89,26 @@ export function OrgSettings({ slug }: { slug: string }) {
       <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[760px] flex-col gap-6 px-6 py-7 max-md:px-4 max-md:py-5">
           <div className="no-scrollbar flex max-w-full gap-0.5 self-start overflow-x-auto rounded-xl bg-secondary p-1" role="tablist" aria-label="Settings">
-            {TABS.map(({ tab: value, label }) => (
+            {tabs.map(({ tab: value, label }) => (
               <button
                 key={value}
                 type="button"
                 role="tab"
                 id={`settings-${value}`}
-                aria-selected={tab === value}
+                aria-selected={shown === value}
                 aria-controls="settings-panel"
-                onClick={() => setTab(value)}
+                onClick={() => {
+                  setTab(value);
+                  history.replaceState(null, '', value === 'people' ? '#people' : location.pathname);
+                }}
                 className="flex h-8 shrink-0 items-center rounded-[9px] px-3.5 text-[13px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-tile touch:h-10"
               >
                 {label}
               </button>
             ))}
           </div>
-          <div role="tabpanel" id="settings-panel" aria-labelledby={`settings-${tab}`}>
-            {!manager ? (
-              <p className="text-[14px] text-muted-foreground">Only Owners and Admins of {org.name} see its settings.</p>
-            ) : tab === 'general' ? (
-              <General org={org} />
-            ) : tab === 'plan' ? (
-              <Plan org={org} />
-            ) : (
-              <Audit org={org} />
-            )}
+          <div role="tabpanel" id="settings-panel" aria-labelledby={`settings-${shown}`}>
+            {shown === 'people' ? <People org={org} /> : shown === 'general' ? <General org={org} /> : shown === 'plan' ? <Plan org={org} /> : <Audit org={org} />}
           </div>
         </div>
       </div>
@@ -106,11 +116,16 @@ export function OrgSettings({ slug }: { slug: string }) {
   );
 }
 
-function Card({ title, text, children, danger = false }: { title: string; text?: string; children: React.ReactNode; danger?: boolean }) {
+function Card({ title, text, children, danger = false, action }: { title: string; text?: string; children: React.ReactNode; danger?: boolean; action?: ReactNode }) {
   return (
     <section aria-label={title} className={cn('rounded-[20px] border p-5 max-md:p-4', danger ? 'border-removed/25' : 'border-border')}>
-      <h2 className="text-[15px] font-semibold tracking-[-0.01em]">{title}</h2>
-      {text && <p className="mt-1 text-[13.5px] leading-relaxed text-muted-foreground">{text}</p>}
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-[15px] font-semibold tracking-[-0.01em]">{title}</h2>
+          {text && <p className="mt-1 text-[13.5px] leading-relaxed text-muted-foreground">{text}</p>}
+        </div>
+        {action}
+      </div>
       <div className="mt-4">{children}</div>
     </section>
   );
@@ -131,6 +146,7 @@ function General({ org }: { org: Org }) {
   const changed = orgName(name) !== org.name || slug !== org.slug || colour !== org.colour;
   const ready = changed && Boolean(orgName(name)) && !problem && (slug === org.slug || check.state === 'free');
   const held = cards.filter((card) => inSpace(card, { kind: 'org', org })).length;
+  const others = org.members - 1;
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -240,11 +256,13 @@ function General({ org }: { org: Org }) {
           text={
             held
               ? `It holds ${held === 1 ? '1 notebook' : `${held} notebooks`}, archived ones included. Move ${held === 1 ? 'it' : 'them'} out first, with Move to… on ${held === 1 ? 'its' : 'each'} menu on its Home. Deleting one that holds notebooks comes later, with 30 days to undo it.`
-              : 'It holds no notebooks, so only its name, its settings and its audit log go. This can’t be undone.'
+              : others > 0
+                ? `${others === 1 ? '1 other person is' : `${others} other people are`} in it. Remove them from People first. Deleting one with people in it comes later, with 30 days to undo it.`
+                : 'It holds no notebooks and nobody else, so only its name, its settings, its invites and its audit log go. This can’t be undone.'
           }
           danger
         >
-          <Button variant="outline" className="border-removed/40 text-removed hover:bg-removed/5" disabled={held > 0} onClick={() => setDeleting(true)}>
+          <Button variant="outline" className="border-removed/40 text-removed hover:bg-removed/5" disabled={held > 0 || others > 0} onClick={() => setDeleting(true)}>
             <Trash2 className="size-4" aria-hidden="true" /> Delete {org.name}…
           </Button>
         </Card>
@@ -297,6 +315,272 @@ function DeleteOrg({ org, onClose }: { org: Org; onClose(): void }) {
   );
 }
 
+/**
+ * People (since 0.9.1): everyone in the organization, the earliest to join first, with their role;
+ * for its Owners and Admins, Invite, roles, Remove, the invite link and the invites waiting. You can
+ * Leave, unless you are its only Owner.
+ */
+function People({ org }: { org: Org }) {
+  const me = useShelf((state) => state.me);
+  const inviting = useShelf((state) => state.inviting);
+  const [data, setData] = useState<OrgPeople>();
+  const [error, setError] = useState<string>();
+  const [removing, setRemoving] = useState<OrgPerson>();
+  const [leaving, setLeaving] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const manager = org.role === 'owner' || org.role === 'admin';
+  const load = () => void api.people(org.id).then(setData, (failed: Error) => setError(failed.message));
+  // Again once the Invite dialog closes, and when who is in it changes.
+  useEffect(load, [org.id, org.members, org.role, inviting]);
+
+  const people = data?.people ?? [];
+  const owners = people.filter((person) => person.role === 'owner').length;
+  const waiting = data?.invites?.filter((invite): invite is OrgInvite & { kind: 'person' } => invite.kind === 'person') ?? [];
+  const link = data?.invites?.find((invite) => invite.kind === 'link');
+  const count = people.filter((person) => person.role !== 'guest').length;
+
+  const change = async (person: OrgPerson, role: OrgRole) => {
+    setFailure(undefined);
+    try {
+      const next = await api.setRole(org.id, person.id, role);
+      useShelf.getState().putOrg(next);
+      load();
+    } catch (failed) {
+      setFailure((failed as Error).message);
+    }
+  };
+
+  if (error) return <p className="text-[13.5px] text-removed">{error}</p>;
+  return (
+    <div className="flex flex-col gap-6">
+      <Card
+        title={data ? `People · ${count} of ${org.plan.members}` : 'People'}
+        text={manager ? `Everyone in ${org.name}. Each signs in with GitHub here, and their AIs use the same connector.` : `Everyone in ${org.name}. Its Owners and Admins invite people and choose their roles.`}
+        action={
+          manager && (
+            <Button variant="primary" onClick={() => useShelf.getState().setInviting(org)}>
+              <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" /> Invite
+            </Button>
+          )
+        }
+      >
+        {!data ? (
+          <p className="text-[13.5px] text-muted-foreground">Opening…</p>
+        ) : (
+          <ul aria-label={`People in ${org.name}`} className="flex flex-col">
+            {people.map((person) => {
+              const you = person.id === me?.id;
+              return (
+                <li key={person.id} className="flex items-center gap-3 border-t border-border py-2.5 first:border-t-0 first:pt-0 last:pb-0">
+                  <Face name={person.name} login={person.login} size={34} className="ring-0" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13.5px] font-medium">
+                      {person.name}
+                      {you && <span className="ml-1.5 font-normal text-muted-foreground">(you)</span>}
+                    </span>
+                    <span className="block truncate text-[12px] text-muted-foreground">
+                      {person.login ? `@${person.login}` : 'GitHub account'}
+                      {' · '}
+                      {you ? 'Here now' : person.active ? <>Active <Ago at={person.active} /></> : <>Joined <Ago at={person.joined} /></>}
+                      {person.ais ? ` · ${person.ais === 1 ? '1 AI' : `${person.ais} AIs`}` : ''}
+                    </span>
+                  </span>
+                  <RoleControl org={org} person={person} owners={owners} onChange={(role) => void change(person, role)} />
+                  <PersonMenu org={org} person={person} you={you} owners={owners} onRemove={() => setRemoving(person)} onLeave={() => setLeaving(true)} />
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {failure && (
+          <p className="mt-3 text-[13px] text-removed" role="alert">
+            {failure}
+          </p>
+        )}
+      </Card>
+      {manager && data && (
+        <Card title="Invite link" text="For a group. To make someone an Admin, invite them by username.">
+          <InviteLink org={org} link={link} onChanged={load} titled={false} />
+        </Card>
+      )}
+      {manager && waiting.length > 0 && (
+        <Card title={`Waiting · ${waiting.length}`} text="Invited by username, not joined yet. Each link works only for its GitHub account, for 7 days.">
+          <ul aria-label="Invites waiting" className="flex flex-col">
+            {waiting.map((invite) => (
+              <Waiting key={invite.id} org={org} invite={invite} onChanged={load} />
+            ))}
+          </ul>
+        </Card>
+      )}
+      {removing && <RemovePerson org={org} person={removing} onClose={() => setRemoving(undefined)} onDone={load} />}
+      {leaving && <LeaveOrg org={org} onClose={() => setLeaving(false)} />}
+    </div>
+  );
+}
+
+/** A person's role: a menu for Owners and Admins, who may change it, else the role in words. */
+function RoleControl({ org, person, owners, onChange }: { org: Org; person: OrgPerson; owners: number; onChange(role: OrgRole): void }) {
+  const mine = org.role;
+  const manager = mine === 'owner' || mine === 'admin';
+  // Only Owners change who its Owners are, and the last Owner stays one.
+  const fixed = !manager || (person.role === 'owner' && (mine !== 'owner' || owners <= 1));
+  if (fixed) return <span className="shrink-0 rounded-full bg-secondary px-2.5 py-1 text-[12px] font-medium text-muted-foreground">{ROLE_WORDS[person.role]}</span>;
+  const roles: OrgRole[] = mine === 'owner' ? ['owner', 'admin', 'member'] : ['admin', 'member'];
+  const items: MenuItem[] = roles.map((role) => ({
+    label: ROLE_WORDS[role],
+    hint: ROLE_TEXT[role],
+    icon: role === person.role ? <Check /> : <span />,
+    onSelect: () => role !== person.role && onChange(role),
+  }));
+  return (
+    <MenuButton label={`${person.name}’s role: ${ROLE_WORDS[person.role]}. Change it`} items={items} align="end" className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-input px-2.5 text-[12.5px] font-medium outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-muted touch:h-10">
+      {ROLE_WORDS[person.role]}
+      <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
+    </MenuButton>
+  );
+}
+
+/** ···: Leave for yourself, Remove for someone else, for an Owner, or an Admin who isn't removing an Owner. */
+function PersonMenu({ org, person, you, owners, onRemove, onLeave }: { org: Org; person: OrgPerson; you: boolean; owners: number; onRemove(): void; onLeave(): void }) {
+  const manager = org.role === 'owner' || org.role === 'admin';
+  const items: MenuItem[] = you
+    ? [
+        {
+          label: `Leave ${org.name}…`,
+          icon: <LogOut />,
+          danger: true,
+          disabled: org.role === 'owner' && owners <= 1,
+          ...(org.role === 'owner' && owners <= 1 ? { hint: 'You’re its only Owner: make someone else one first.' } : {}),
+          onSelect: onLeave,
+        },
+      ]
+    : manager
+      ? [
+          {
+            label: `Remove from ${org.name}…`,
+            icon: <UserMinus />,
+            danger: true,
+            disabled: person.role === 'owner' && org.role !== 'owner',
+            ...(person.role === 'owner' && org.role !== 'owner' ? { hint: 'Only an Owner removes an Owner.' } : {}),
+            onSelect: onRemove,
+          },
+        ]
+      : [];
+  if (!items.length) return <span className="size-8 shrink-0 touch:size-11" aria-hidden="true" />;
+  return (
+    <MenuButton label={you ? 'You: more' : `${person.name}: more`} items={items} align="end" className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent touch:size-11">
+      <Ellipsis className="size-4" aria-hidden="true" />
+    </MenuButton>
+  );
+}
+
+/** A person's invite waiting: whose, as what, how long it lasts, its link to send again, and Cancel. */
+function Waiting({ org, invite, onChanged }: { org: Org; invite: OrgInvite; onChanged(): void }) {
+  const [busy, setBusy] = useState(false);
+  const days = Math.max(1, Math.ceil((invite.ends - Date.now()) / DAY_MS));
+  const cancel = async () => {
+    setBusy(true);
+    try {
+      await api.cancelInvite(org.id, invite.id);
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <li className="flex items-center gap-3 border-t border-border py-2.5 first:border-t-0 first:pt-0 last:pb-0 max-sm:flex-wrap">
+      <Face name={invite.for?.name ?? invite.for?.login ?? '?'} login={invite.for?.login} size={34} className="ring-0" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[13.5px] font-medium">@{invite.for?.login}</span>
+        <span className="block truncate text-[12px] text-muted-foreground">
+          {ROLE_WORDS[invite.role]} · ends in {days === 1 ? '1 day' : `${days} days`} · from {invite.by.name}
+        </span>
+      </span>
+      <span className="flex shrink-0 gap-2">
+        <CopyButton text={`Join ${org.name} on Quillipi: ${invite.link}`} label="Copy link" size="sm" />
+        <Button size="sm" onClick={() => void cancel()} disabled={busy}>
+          {busy ? 'Cancelling…' : 'Cancel'}
+        </Button>
+      </span>
+    </li>
+  );
+}
+
+/** Removing someone says what happens before it does. */
+function RemovePerson({ org, person, onClose, onDone }: { org: Org; person: OrgPerson; onClose(): void; onDone(): void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const ais = person.ais === 1 ? 'their AI' : person.ais ? `their ${person.ais} AIs` : '';
+  const remove = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await api.removePerson(org.id, person.id);
+      onClose();
+      onDone();
+    } catch (failed) {
+      setError((failed as Error).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title={`Remove ${person.name} from ${org.name}?`} onClose={onClose}>
+      <p className="text-[14px] leading-relaxed">
+        {person.name} loses access to {org.name}’s notebooks now{ais ? `, and so do ${ais}` : ''}; any of them open on a screen close. Their uncommitted changes there stay, credited to them, for others to commit or undo.
+      </p>
+      <p className="mt-2 text-[13px] text-muted-foreground">Nothing of theirs is deleted. To bring them back, invite them again.</p>
+      {error && (
+        <p className="mt-3 text-[13px] text-removed" role="alert">
+          {error}
+        </p>
+      )}
+      <DialogActions>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="danger" onClick={() => void remove()} disabled={busy}>
+          {busy ? 'Removing…' : 'Remove'}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+/** Leaving says what happens, then takes you to your own Home. */
+function LeaveOrg({ org, onClose }: { org: Org; onClose(): void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const leave = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await api.leave(org.id);
+      useShelf.getState().removeOrg(org.id);
+      rememberSpace(undefined);
+      onClose();
+      navigate('/', { replace: true });
+    } catch (failed) {
+      setError((failed as Error).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title={`Leave ${org.name}?`} onClose={onClose}>
+      <p className="text-[14px] leading-relaxed">You and your AIs lose access to {org.name}’s notebooks now. Your uncommitted changes there stay, credited to you, for others to commit or undo.</p>
+      <p className="mt-2 text-[13px] text-muted-foreground">To come back, someone in {org.name} invites you again.</p>
+      {error && (
+        <p className="mt-3 text-[13px] text-removed" role="alert">
+          {error}
+        </p>
+      )}
+      <DialogActions>
+        <Button onClick={onClose}>Stay</Button>
+        <Button variant="danger" onClick={() => void leave()} disabled={busy}>
+          {busy ? 'Leaving…' : 'Leave'}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
 /** The plan: the Teams card, since when, and how much of it is in use. */
 function Plan({ org }: { org: Org }) {
   const since = new Date(org.plan.since).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
@@ -308,7 +592,7 @@ function Plan({ org }: { org: Org }) {
           <dd className="mt-0.5 font-medium">{since}</dd>
         </div>
         <div>
-          <dt className="text-white/55">Members</dt>
+          <dt className="text-white/55">People</dt>
           <dd className="mt-0.5 font-medium">
             {org.members} of {org.plan.members}
           </dd>
@@ -334,7 +618,7 @@ function Audit({ org }: { org: Org }) {
     );
   }, [org.id, org.name, org.slug, org.colour]);
   return (
-    <Card title="Audit log" text="Every change to this organization and to where its notebooks are, newest first, for 90 days. Nobody can edit it. Changes to the notebooks’ words are in each notebook’s History.">
+    <Card title="Audit log" text="Every change to this organization, to where its notebooks are and to who is in it, newest first, for 90 days. Nobody can edit it. Changes to the notebooks’ words are in each notebook’s History.">
       {error ? (
         <p className="text-[13.5px] text-removed">{error}</p>
       ) : !entries ? (

@@ -14,7 +14,7 @@
  * What each connection may do (since 0.7.4; before, only an access key could be read only) is
  * asked of the library on every request, so a change on the Agents page applies from the AI's very
  * next call: Read only gets only the tools that read, and a call to any other is refused here and
- * again in the room; Commits wait for you has every commit held for the owner's review in the room;
+ * again in the room; Commits wait for you has every commit held for its person's review in the room;
  * an AI limited to some notebooks is told of those alone and reaches no other. Only an AI that may
  * read and write every notebook can make one, since a new notebook would widen what it may use.
  */
@@ -240,13 +240,14 @@ async function instructionsFor(env: Env, access: Access | undefined): Promise<st
   return [text, here, limits(access!)].filter(Boolean).join('\n\n');
 }
 
-/** What an AI that may do less than read and write every notebook is told when it connects. */
-function limits({ mode, notebooks }: Access): string {
+/** What an AI that may do less than read and write every notebook is told when it connects; its commits wait for the person it works for (since 0.9.1). */
+function limits({ mode, notebooks, actor }: Access): string {
+  const person = actor.person?.name;
   const what =
     mode === 'read'
       ? 'You may only read here: you have the tools that read, and none that edit, commit, organize or make notebooks.'
       : mode === 'review'
-        ? 'Every commit you make here waits for the owner’s review before it goes into the history: patch and commit as usual, and the reply says what is held. You can’t make notebooks.'
+        ? `Every commit you make here waits for ${person ? `${person}’s` : 'the owner’s'} review before it goes into the history: patch and commit as usual, and the reply says what is held. You can’t make notebooks.`
         : 'You can’t make notebooks.';
   const only = notebooks ? ' You may use only the notebooks listed above.' : '';
   return `${what}${only} ${CHOSEN_BY_PEOPLE}`;

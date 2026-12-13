@@ -47,7 +47,8 @@ rest.
 ## Connect Claude
 
 Claude connects once, at your Quillipi's address followed by `/mcp`, and signs in with GitHub;
-only the GitHub account that owns your Quillipi is let in.
+only the GitHub account that owns your Quillipi is let in, and the people in its organizations,
+each as themselves.
 
 - **claude.ai and the Claude apps:** in Claude, open **Settings → Plugins → Browse plugins**, press
   **Add**, then **Add custom connector** (or **Settings → Connectors → Add custom connector**, where
@@ -76,6 +77,16 @@ tap, even without a connection: on Android and computers (Chrome, Edge), the men
 picture has **Install Quillipi**; on an iPhone or iPad, tap Share, then **Add to Home Screen**.
 After an update it is the new version the next time you open it or leave a notebook; Update,
 beside the bell, does it at once. What you typed is saved first.
+
+## Your team
+
+Make an organization from the space switcher at the top of the rail, then **Invite** people from
+its Home or its **Settings → People**: by GitHub username, or with its invite link, which makes
+Members. Each invite lasts 7 days, and Quillipi sends no email, so send them the link. They sign
+in with their own GitHub account and see the organization's notebooks, have notebooks of their
+own that nobody else sees, and connect their own AIs, which work as them. You choose each
+person's role, and removing someone stops them and their AIs at once. Teams is free during early
+access, for up to 10 people in each organization.
 
 ## Access keys, for scripts and agents
 

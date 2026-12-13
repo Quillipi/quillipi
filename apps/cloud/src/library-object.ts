@@ -12,7 +12,7 @@
  * It also keeps Quillipi's settings (settings.ts). It sees the same variables and secrets as the
  * Worker, so whenever it opens it keeps a copy of the non-secret ones.
  */
-import type { AccessKey, AgentActor, AgentConnection, AiMode, AuditEntry, KvUsage, NotebookCard, NotebookSummary, Org, RightsChange, Space } from '@inklog/core';
+import type { AccessKey, AgentActor, AgentConnection, AiMode, AuditEntry, InviteRole, KvUsage, NotebookCard, NotebookSummary, Org, OrgRole, PeopleNews, Person, RightsChange, Space } from '@inklog/core';
 import { DurableObject } from 'cloudflare:workers';
 import { durableSql } from './durable-store.js';
 import { personFrom } from './editor-door.js';
@@ -23,16 +23,21 @@ import {
   type Caller,
   type Connection,
   type Directory,
+  type InviteView,
   type KeyCaller,
   Library,
   type LibraryChange,
+  closeReason,
   type NewNotebook,
   type Opened,
+  type PeopleView,
   type Rights,
   type Route,
+  type SessionCheck,
+  type Standing,
   type Via,
 } from './library.js';
-import type { NewOrg, OrgChange, SlugCheck } from './orgs.js';
+import type { InviteRecord, Invitee, NewOrg, OrgChange, SlugCheck } from './orgs.js';
 import type { SettingView, Settings } from './settings.js';
 import type { SetupRecord } from './setup.js';
 import type { Admission } from './sign-in-limits.js';
@@ -67,12 +72,12 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().setRights(person, id, rights);
   }
 
-  rights(limit?: number): RightsChange[] {
-    return this.open().rights(limit);
+  rights(limit?: number, person?: string): RightsChange[] {
+    return this.open().rights(limit, person);
   }
 
-  rightsSince(since: number | undefined): RightsChange[] {
-    return this.open().rightsSince(since);
+  rightsSince(since: number | undefined, person?: string): RightsChange[] {
+    return this.open().rightsSince(since, person);
   }
 
   disconnected(person: string, id: string): void {
@@ -189,16 +194,96 @@ export class LibraryObject extends DurableObject<Env> {
     this.open().setDefault(id, person);
   }
 
-  instructions(): string {
-    return this.open().instructions();
+  /** A person's AI instructions for every notebook, which their own AIs get (since 0.9.1, each person's own); the owner's when no one is named. */
+  instructions(person?: string): string {
+    return this.open().instructions(person);
   }
 
-  setInstructions(text: string): void {
-    this.open().setInstructions(text);
+  setInstructions(text: string, person?: string): void {
+    this.open().setInstructions(text, person);
   }
 
-  instructionHistory(): { version: number; text: string; at: number }[] {
-    return this.open().instructionHistory();
+  instructionHistory(person?: string): { version: number; text: string; at: number }[] {
+    return this.open().instructionHistory(person);
+  }
+
+  // Who may come in, and the people joining (since 0.9.1; library.ts and orgs.ts) ---------------
+
+  standing(person: string): Standing {
+    return this.open().standing(person);
+  }
+
+  /** One request's check of a browser's session: whether it stands, who it is, and the notebook at `address`. */
+  session(person: string, issued: number, address?: string): SessionCheck {
+    return this.open().session(person, issued, address);
+  }
+
+  keepPerson(user: { id: string; login: string; name?: string }): Person | undefined {
+    return this.open().keepPerson(user);
+  }
+
+  signOutEverywhere(person: string): Promise<void> {
+    return this.open().signOutEverywhere(person);
+  }
+
+  alone(): boolean {
+    return this.open().alone();
+  }
+
+  peopleNames(): string[] {
+    return this.open().peopleNames();
+  }
+
+  aisOf(person: string): number {
+    return this.open().aisOf(person);
+  }
+
+  orgPeople(person: string, id: string): PeopleView {
+    return this.open().orgPeople(person, id);
+  }
+
+  invitePeople(person: string, id: string, invitees: readonly Invitee[], role: InviteRole): InviteRecord[] {
+    return this.open().invitePeople(person, id, invitees, role);
+  }
+
+  inviteLink(person: string, id: string, reset?: boolean): InviteRecord {
+    return this.open().inviteLink(person, id, reset);
+  }
+
+  cancelInvite(person: string, id: string, invite: string): void {
+    this.open().cancelInvite(person, id, invite);
+  }
+
+  inviteView(id: string): InviteView | undefined {
+    return this.open().inviteView(id);
+  }
+
+  waiting(person: string): InviteView[] {
+    return this.open().waiting(person);
+  }
+
+  join(person: string, id: string, version?: number): Org {
+    return this.open().join(person, id, version);
+  }
+
+  decline(person: string, id: string): void {
+    this.open().decline(person, id);
+  }
+
+  setRole(person: string, id: string, target: string, role: OrgRole): Org {
+    return this.open().setRole(person, id, target, role);
+  }
+
+  removePerson(person: string, id: string, target: string): Promise<void> {
+    return this.open().removePerson(person, id, target);
+  }
+
+  leave(person: string, id: string): Promise<void> {
+    return this.open().leave(person, id);
+  }
+
+  peopleNews(person: string, since: number | undefined): PeopleNews[] {
+    return this.open().peopleNews(person, since);
   }
 
   visit(person: string): number | undefined {
@@ -248,7 +333,7 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().finishSetup(id, settings);
   }
 
-  /** Whether a stranger may start one more sign-in step (sign-in-limits.ts). The Worker lets the signed-in owner through first. */
+  /** Whether a stranger may start one more sign-in step (sign-in-limits.ts). The Worker lets people signed in to the app through first. */
   admitSignIn(visitor: string): Admission {
     return this.open().admitSignIn(visitor);
   }
@@ -290,6 +375,7 @@ export class LibraryObject extends DurableObject<Env> {
         rooms: {
           create: (id, details) => this.room(id).create(id, details),
           adopt: (id) => this.room(id).adopt(id),
+          close: (id, person, code, reason) => this.room(id).closeFor(person, code, reason),
         },
         onChange: (change) => this.broadcast(change),
       });
@@ -304,26 +390,34 @@ export class LibraryObject extends DurableObject<Env> {
 
   /**
    * Tells every open Home what changed, each person only what is theirs to see (library.ts,
-   * messageFor), worked out once per person. A connection opened before 0.9.0 has no person; only
+   * messagesFor), worked out once per person. A connection opened before 0.9.0 has no person; only
    * the owner could open one then, so it hears what the owner does. A connection that has gone is
-   * skipped; Cloudflare closes it.
+   * skipped; Cloudflare closes it. One person's connections close, saying why, when they sign out
+   * everywhere or can't come in any more (since 0.9.1).
    */
   private broadcast(change: LibraryChange): void {
     const library = this.open();
-    const texts = new Map<string, string | undefined>();
+    if (change.type === 'closed') {
+      for (const socket of this.ctx.getWebSockets(`person:${change.person}`)) {
+        try {
+          socket.close(change.code, closeReason(change.reason));
+        } catch {
+          // already closed
+        }
+      }
+      return;
+    }
+    const texts = new Map<string, string[]>();
     for (const socket of this.ctx.getWebSockets()) {
       const person = (socket.deserializeAttachment() as Partial<HomeAttachment> | null)?.person ?? library.ownerId();
       if (!person) continue;
-      if (!texts.has(person)) {
-        const message = library.messageFor(person, change);
-        texts.set(person, message && JSON.stringify(message));
-      }
-      const text = texts.get(person);
-      if (!text) continue;
-      try {
-        socket.send(text);
-      } catch {
-        // closed while sending
+      if (!texts.has(person)) texts.set(person, library.messagesFor(person, change).map((message) => JSON.stringify(message)));
+      for (const text of texts.get(person)!) {
+        try {
+          socket.send(text);
+        } catch {
+          // closed while sending
+        }
       }
     }
   }

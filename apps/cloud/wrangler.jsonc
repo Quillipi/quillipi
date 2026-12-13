@@ -37,6 +37,8 @@
       "/signout",
       "/setup",
       "/setup/*",
+      "/invite",
+      "/invite/*",
       "/status",
       "/dev/*"
     ]
@@ -46,8 +48,9 @@
   "vars": {
     // Which commit is live: each deploy sets it.
     "COMMIT": "by hand",
-    // The GitHub username of whoever owns this Quillipi: only that account can set it up and use it.
-    // A copy sets it in its own wrangler.jsonc. Under `wrangler dev`, pass --var GITHUB_USER_LOGIN:<yours>.
+    // The GitHub username of whoever owns this Quillipi: only that account can set it up, and others
+    // come in only when it invites them to an organization (since 0.9.1). A copy sets it in its own
+    // wrangler.jsonc. Under `wrangler dev`, pass --var GITHUB_USER_LOGIN:<yours>.
     "GITHUB_USER_LOGIN": ""
   },
   // Sign-in records (apps, grants, and tokens stored only as hashes), kept by workers-oauth-provider.

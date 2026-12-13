@@ -131,6 +131,22 @@ describe("Home's bell and kept versions", () => {
   });
 });
 
+describe('the bell, when people join and leave (0.9.1)', () => {
+  it('rings for whoever joined or left an organization you manage, newest first, before the AIs’ news', () => {
+    const people = [
+      { id: 7, at: NOW - 2 * HOUR, org: 'Acme', what: 'left' as const, name: 'Ravi Rao' },
+      { id: 5, at: NOW - 26 * HOUR, org: 'Acme', what: 'joined' as const, name: 'Priya Shah' },
+    ];
+    const cards = [card('gym', { agentCommits: [{ number: 4, agent: 'Claude', message: 'Add pricing', at: NOW - HOUR }] })];
+    const news = homeNews(cards, NOW - 30 * HOUR, NOW, undefined, [], people);
+    expect(news.items.map((item) => [item.key, item.text, item.ring, item.agent])).toEqual([
+      ['people:7', 'Ravi Rao left Acme, 2h ago', true, false],
+      ['people:5', 'Priya Shah joined Acme, 1d ago', true, false],
+      ['commits', 'Claude committed once in 1 notebook, last 1h ago', true, true],
+    ]);
+  });
+});
+
 describe('the bell and a paragraph held for AIs after an edit war (0.7.3)', () => {
   const clock = (at: number) => `${new Date(at).getUTCHours()}:${String(new Date(at).getUTCMinutes()).padStart(2, '0')}`;
   const hold = (until: number, ais: [string, string] = ['Claude', 'ChatGPT']) => ({ section: 'plan', block: 'b1', until, ais });

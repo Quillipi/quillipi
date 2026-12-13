@@ -12,6 +12,7 @@
  * clear of a phone's notch and home bar, as an installed app must.
  */
 import { type ReactNode, createContext, useContext, useEffect, useState } from 'react';
+import { Invite } from '../dialogs/Invite';
 import { MakeOrg } from '../dialogs/MakeOrg';
 import { MoveNotebook } from '../dialogs/MoveNotebook';
 import { NameDialog } from '../dialogs/NameDialog';
@@ -40,6 +41,7 @@ export function Frame({ children }: { children: ReactNode }) {
   const inNotebook = notebookOf(route) !== undefined;
   const creating = useShelf((state) => state.creating);
   const makingOrg = useShelf((state) => state.makingOrg);
+  const inviting = useShelf((state) => state.inviting);
   const moving = useShelf((state) => state.moving);
   const naming = useApp((state) => state.naming);
   const [narrow, setNarrow] = useState(() => matchMedia(NARROW).matches);
@@ -113,6 +115,7 @@ export function Frame({ children }: { children: ReactNode }) {
           </div>
           {creating && <NewNotebook onClose={() => useShelf.getState().setCreating(false)} />}
           {makingOrg && <MakeOrg onClose={() => useShelf.getState().setMakingOrg(false)} />}
+          {inviting && <Invite org={inviting} onClose={() => useShelf.getState().setInviting(undefined)} />}
           {moving && <MoveNotebook card={moving} onClose={() => useShelf.getState().setMoving(undefined)} />}
           {naming && <NameDialog request={naming} onClose={() => useApp.getState().setNaming(undefined)} />}
         </div>

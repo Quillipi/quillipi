@@ -46,6 +46,8 @@ export class FakeCloud {
   readonly reports: { id: string; summary: NotebookSummary }[] = [];
   /** How many times the Worker asked the library for the settings it doesn't hold. */
   settingsAsked = 0;
+  /** One person's live connections the library closed in a room, saying why (since 0.9.1). */
+  readonly closed: { room: string; person: string; code: number; reason: string }[] = [];
   private readonly app?: GitHubApp;
 
   constructor(private readonly options: FakeCloudOptions = {}) {
@@ -53,7 +55,11 @@ export class FakeCloud {
     this.clock = options.clock ?? { now: Date.now() };
     if (github) this.app = new GitHubApp({ appId: github.appId, privateKey: github.privateKey, owner: github.owner, fetch: github.fetch, now: this.now });
     this.library = new Library(nodeSql(), {
-      rooms: { create: (id, details) => this.room(id).host.create(details), adopt: (id) => this.room(id).host.adopt() },
+      rooms: {
+        create: (id, details) => this.room(id).host.create(details),
+        adopt: (id) => this.room(id).host.adopt(),
+        close: async (room, person, code, reason) => void this.closed.push({ room, person, code, reason }),
+      },
       now: this.now,
     });
     // As the library's Durable Object does when it opens (library-object.ts).
@@ -147,7 +153,7 @@ export class FakeCloud {
       fetch: async (request: Request) => {
         const person = personFrom(request);
         if (!person) return Response.json({ error: 'Quillipi didn’t say who this is. Sign in again.' }, { status: 403 });
-        return answerEditor(this.room(id).host, request, person, async () => this.library.instructions());
+        return answerEditor(this.room(id).host, request, person, async () => this.library.instructions(person.id));
       },
     };
   }
@@ -162,8 +168,8 @@ function libraryStub(library: Library) {
     access: async (caller: Parameters<Library['access']>[0]) => library.access(caller),
     signedIn: async (...args: Parameters<Library['signedIn']>) => library.signedIn(...args),
     setRights: async (...args: Parameters<Library['setRights']>) => library.setRights(...args),
-    rights: async (limit?: number) => library.rights(limit),
-    rightsSince: async (since: number | undefined) => library.rightsSince(since),
+    rights: async (limit?: number, person?: string) => library.rights(limit, person),
+    rightsSince: async (since: number | undefined, person?: string) => library.rightsSince(since, person),
     disconnected: async (person: string, id: string) => library.disconnected(person, id),
     countKv: async (used: Parameters<Library['countKv']>[0]) => library.countKv(used),
     kvToday: async () => library.kvToday(),
@@ -191,8 +197,28 @@ function libraryStub(library: Library) {
     visit: async (person: string) => library.visit(person),
     archive: async (id: string, archived: boolean, person?: string) => library.archive(id, archived, person),
     setDefault: async (id: string, person?: string) => library.setDefault(id, person),
-    instructions: async () => library.instructions(),
-    setInstructions: async (text: string) => library.setInstructions(text),
+    instructions: async (person?: string) => library.instructions(person),
+    setInstructions: async (text: string, person?: string) => library.setInstructions(text, person),
+    // Who may come in, and the people joining (since 0.9.1)
+    standing: async (person: string) => library.standing(person),
+    session: async (...args: Parameters<Library['session']>) => library.session(...args),
+    keepPerson: async (...args: Parameters<Library['keepPerson']>) => library.keepPerson(...args),
+    signOutEverywhere: (person: string) => library.signOutEverywhere(person),
+    alone: async () => library.alone(),
+    peopleNames: async () => library.peopleNames(),
+    aisOf: async (person: string) => library.aisOf(person),
+    orgPeople: async (...args: Parameters<Library['orgPeople']>) => library.orgPeople(...args),
+    invitePeople: async (...args: Parameters<Library['invitePeople']>) => library.invitePeople(...args),
+    inviteLink: async (...args: Parameters<Library['inviteLink']>) => library.inviteLink(...args),
+    cancelInvite: async (...args: Parameters<Library['cancelInvite']>) => library.cancelInvite(...args),
+    inviteView: async (id: string) => library.inviteView(id),
+    waiting: async (person: string) => library.waiting(person),
+    join: async (...args: Parameters<Library['join']>) => library.join(...args),
+    decline: async (...args: Parameters<Library['decline']>) => library.decline(...args),
+    setRole: async (...args: Parameters<Library['setRole']>) => library.setRole(...args),
+    removePerson: (...args: Parameters<Library['removePerson']>) => library.removePerson(...args),
+    leave: (...args: Parameters<Library['leave']>) => library.leave(...args),
+    peopleNews: async (...args: Parameters<Library['peopleNews']>) => library.peopleNews(...args),
     aiConnected: async () => library.aiConnected(),
     firstAi: async () => library.firstAi(),
     noteAiConnected: async (name?: string) => library.noteAiConnected(name),

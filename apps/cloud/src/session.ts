@@ -1,11 +1,13 @@
 /**
  * The browser's sign-in to the app: after GitHub says who it is, the browser gets a cookie signed
  * with the Worker secret SESSION_SECRET. Nothing is stored per sign-in or per request, so Workers
- * KV's daily writes are untouched; the cookie itself says who signed in and until when, and the
- * signature proves Quillipi wrote it.
+ * KV's daily writes are untouched; the cookie itself says who signed in and when, and the signature
+ * proves Quillipi wrote it.
  *
- * Like a wristband at an event: checked by looking at it, not by phoning a list. The trade-off is
- * that one stolen cookie can't be cancelled alone; changing SESSION_SECRET signs every browser out.
+ * Like a wristband at an event: it says who you are. Since 0.9.1, with many people, the door also
+ * asks the library on every request what that person may reach now (library.ts, session): whether
+ * they are still let in, and whether they signed out everywhere after this wristband was made, which
+ * ends it at once. Changing SESSION_SECRET still signs every browser out.
  */
 import type { Env } from './env.js';
 
@@ -26,9 +28,11 @@ export interface Session {
   /** The GitHub account's permanent ID, and its name when it signed in. */
   user: string;
   login: string;
-  /** When this cookie was written and when it stops working, in milliseconds since 1970. */
+  /** When this browser signed in, kept through renewals, and when it stops working, in milliseconds since 1970. */
   issued: number;
   expires: number;
+  /** When this cookie was renewed last (since 0.9.1; before, a renewal moved `issued`). */
+  renewed?: number;
 }
 
 /** Whether browser sign-in has its secret, naming what is wrong. Checked without calling anything. */
@@ -39,22 +43,30 @@ export function sessionStatus(env: Env): string {
 }
 
 /**
- * The session a request carries, if its cookie is genuine, unexpired and for the one account let
- * in. `renew` is a fresh cookie to send back when the session is more than a day old.
+ * The session a request carries, if its cookie is genuine and unexpired: who signed in, and when.
+ * Whether that person may still come in, and whether they signed out everywhere since, is the
+ * library's to say (since 0.9.1; before, only the owner's account was let in, checked here).
+ * `renew` is a fresh cookie to send back when the session is more than a day old, once the library
+ * says it still stands: the renewed cookie keeps when it was first signed in, so signing out
+ * everywhere ends it too.
  */
 export async function readSession(request: Request, env: Env, now = Date.now()): Promise<{ session: Session; renew?: string } | undefined> {
   if (sessionStatus(env) !== 'ready') return undefined;
   const session = await unseal<Session>(readCookie(request, SESSION_COOKIE), env.SESSION_SECRET!);
-  if (!session || typeof session.user !== 'string' || typeof session.login !== 'string') return undefined;
-  if (!(session.expires > now) || session.user !== env.GITHUB_USER_ID) return undefined;
-  if (now - session.issued < RENEW_AFTER_MS) return { session };
-  return { session, renew: await sessionCookie({ user: session.user, login: session.login }, env, now) };
+  if (!session || typeof session.user !== 'string' || typeof session.login !== 'string' || typeof session.issued !== 'number') return undefined;
+  if (!(session.expires > now) || !/^\d+$/.test(session.user)) return undefined;
+  if (now - (session.renewed ?? session.issued) < RENEW_AFTER_MS) return { session };
+  return { session, renew: await sessionCookie({ user: session.user, login: session.login, issued: session.issued }, env, now) };
 }
 
-/** A Set-Cookie value that signs this browser in for SESSION_DAYS. */
-export async function sessionCookie({ user, login }: { user: string; login: string }, env: Env, now = Date.now()): Promise<string> {
+/**
+ * A Set-Cookie value that signs this browser in for SESSION_DAYS, from now. `issued` is when the
+ * browser first signed in, for a renewal, which keeps it: so a renewed cookie still ends when its
+ * person signs out everywhere.
+ */
+export async function sessionCookie({ user, login, issued }: { user: string; login: string; issued?: number }, env: Env, now = Date.now()): Promise<string> {
   const lifetime = SESSION_DAYS * 24 * 60 * 60 * 1000;
-  const value = await seal({ user, login, issued: now, expires: now + lifetime } satisfies Session, env.SESSION_SECRET!);
+  const value = await seal({ user, login, issued: issued ?? now, expires: now + lifetime, ...(issued !== undefined ? { renewed: now } : {}) } satisfies Session, env.SESSION_SECRET!);
   return cookie(SESSION_COOKIE, value, lifetime / 1000);
 }
 

@@ -95,9 +95,10 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
                     the Teams plan's card (PlanCard)
   dialogs/          New notebook, naming, moving and deleting, the AI instructions editor, New
                     key, what an AI may do (Rights), Make an organization (MakeOrg), Move to…
-                    (MoveNotebook), and an organization's address as it is typed (address.tsx)
+                    (MoveNotebook), an organization's address as it is typed (address.tsx), and
+                    Invite with the invite link (Invite, since 0.9.1)
   pages/            Home (yours or an organization's), a notebook's overview, a section, Agents,
-                    and an organization's Settings (OrgSettings)
+                    and an organization's Settings (OrgSettings, with People since 0.9.1)
   components/       the tabs, the toolbar, the breadcrumb and the views
 
 apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner's own account
@@ -106,17 +107,22 @@ apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner'
   src/kv-usage.ts        counts the Worker's Workers KV operations, for the free plan's daily limits
   src/door.ts            the door, /mcp, for every AI app: the tools for every notebook, and
                          create_notebook, behind sign-in, each call made as the app's connection
-  src/sign-in.ts         sign-in with GitHub, letting in one account: consent, GitHub, callback,
-                         how each app is credited, its connection, and registrations tidied
-  src/pages.ts           the consent page and the sign-in messages
+  src/sign-in.ts         sign-in with GitHub for AI apps, letting in the owner and the people in
+                         its organizations: consent, GitHub, callback, how each app is credited,
+                         its connection, and registrations tidied
+  src/invite.ts          invites' signed links and the invite pages (since 0.9.1)
+  src/pages.ts           the consent page, the invite page and the sign-in messages
   src/sign-in-limits.ts  how many sign-in steps strangers may start, per visitor and per day
   src/library.ts         the library: a card for every notebook, permanent IDs, New notebook,
                          adding from GitHub, the instructions for every notebook, last visits,
                          the AI apps' connections, what each may do with the log of changes to
                          it, Workers KV's operations by day, and since 0.9.0 where each notebook
-                         lives and who may see it: every answer holds only a person's own
+                         lives and who may see it: every answer holds only a person's own; since
+                         0.9.1 who may come in, sessions that end at once, and each person's own
+                         instructions, default and log
   src/orgs.ts            organizations, their members and roles, the addresses they gave up, and
-                         their audit logs (since 0.9.0)
+                         their audit logs (since 0.9.0); invites, joining, leaving and removal
+                         (since 0.9.1)
   src/library-object.ts  the library's Durable Object, one in the cloud, with Home's live news
   src/notebook-object.ts the Durable Object that owns one notebook, one instance per notebook
   src/notebook-host.ts   the notebook's store, engine and mirror, opened on first use, and its
@@ -728,7 +734,7 @@ Step T2a of Design: Teams (the InkLog notebook). A notebook belongs to a person,
 an organization, whose members share it. Like the order register's shop taking on company accounts:
 each company gets a cabinet of its own (an organization), its registers (notebooks) go in it, and a
 staff member sees the cabinets they hold a card for. T2a builds the cabinets; only the owner can sign
-in yet, so every organization holds just them. T2b brings the people.
+in yet, so every organization holds just them. T2b brings the people (People join, below).
 
 ```
 a notebook ── room (permanent, unique in the Quillipi) ── its Durable Object, its GitHub repo, its card's key
@@ -791,6 +797,105 @@ AIs      notebook: "acme/roadmap" ──► library.route(name, …, caller) ─
   owner's, by their rooms, which they are while only the owner can be in one. T2b raises the
   library to 3, when other people's own notebooks and invites appear, which 0.8.2 would show to the
   owner.
+
+### People join (since 0.9.1)
+
+Step T2b of Design: Teams. The shop's company accounts get staff cards: an Owner or Admin writes a
+card for one named person (an invite by GitHub username) or leaves visitor passes at the desk (the
+invite link, Members only). The person shows it at the door with their own ID (GitHub), and from
+then on the desk checks their card at every visit, so a card taken back stops working at once.
+
+```
+who may come in (library.standing)    owner    always (and everyone, before the owner is known)
+                                      member   in an organization here: its notebooks and their own
+                                      invited  an invite waits for them: the invite pages, nothing else
+                                      none     refused, saying why
+each app request   cookie (who, issued) ──► library.session(person, issued, address?) ──► standing, ended?, the notebook there
+each AI call       grant or key (its person) ──► library.access ──► the same standing, before any room
+```
+
+- **Invites** (`orgs.ts`, the library's `invites` table). An invite by username is for one GitHub
+  account, by its number, with the username and name GitHub gave; it makes a Member or an Admin.
+  The invite link is one per organization and makes only Members. Each lasts 7 days
+  (`INVITE_DAYS`); inviting someone again renews theirs; at most 10 at once
+  (`MAX_INVITES_AT_ONCE`). Only Owners and Admins invite, and an organization's people plus those
+  invited stay within its plan (`TEAMS_MEMBERS`, 10), checked when inviting and again when joining.
+  The Worker looks a username up on GitHub (`GitHubApp.user`, with the App's installation token,
+  else without a key) only after the library says the caller may invite there.
+- **Links are signed, not stored** (`invite.ts`): `/invite/<id>.<signature>`, the signature being
+  HMAC-SHA-256, keyed by `invite:` and `SESSION_SECRET`, of `quillipi invite`, the ID and the
+  invite's version, in base64url. Nothing secret is kept; Reset raises the version, so every copy
+  of the old link stops at once, and whoever joined with it stays. An ended, used, reset or
+  made-up link answers 410 with the same page. A link by username works only for its account.
+- **The invite pages** (`invite.ts`, `invitePage` in `pages.ts`): who invited you, to which
+  organization, as what, for which account, and never a notebook's name. Not signed in, Continue
+  with GitHub posts to `/signin` with the account as GitHub's hint and the invite as `next`; signed
+  in, Join or Not now are forms posted with Quillipi's own `Origin`. The page's
+  `Content-Security-Policy` allows GitHub's avatars and a form that ends at GitHub. `/invite` lists
+  the invites waiting for the signed-in person, or opens the only one.
+- **Who signs in.** The browser's sign-in (`app-sign-in.ts`) lets in the owner, people in an
+  organization, those an invite waits for (sent to `/invite`) and anyone coming back from a valid
+  invite link (`inviteLetsIn`); anyone else gets a page saying whose Quillipi it is. An AI's sign-in
+  (`sign-in.ts`) lets in the owner and people in an organization; someone only invited is told to
+  join first. GitHub's account hint is the owner's username only while nobody else can come in
+  (`alone`). Each sign-in keeps the person as GitHub names them (`keepPerson`): their profile's
+  name or username, and the no-reply email `<number>+<username>@users.noreply.github.com` their
+  commits carry; the owner's name and email stay those of Quillipi's settings.
+- **Sessions that end at once.** The cookie is still the session, so nothing is written per
+  sign-in, but every app request asks the library once (`session`, which also finds the notebook a
+  call is for, so it costs no extra trip). Sign out everywhere (`POST /signout` with `everywhere`)
+  records `people.signed_out`, which ends every session issued at or before it; the cookie keeps
+  `issued` through its renewals (`renewed`). A session that ended answers 401 and someone let in
+  no more 403 with `gone`, both clearing the cookie; someone only invited gets 403 with
+  `invite`, which sends them to their invite. `people.active` notes the last use, at most
+  hourly, for People's 'Active 2h ago'. A session that ended, or of someone let in no more, counts
+  as a stranger's for the sign-in limits.
+- **Live connections closed on purpose.** Home's and the notebooks' WebSockets are tagged with
+  their person (`person:<number>`); signing out everywhere closes them with 4401
+  (`CLOSE_SIGNED_OUT`), losing access with 4403 (`CLOSE_NO_ACCESS`), each with its reason, cut
+  to fit the 123 bytes a close frame allows (`closeReason`). The app stops reconnecting on those
+  codes and says why, with any words this device kept that the notebook never got, to copy
+  (`unsavedWords`).
+- **People and roles** (`setRole`, `remove`, `leave`): Owner, Admin and Member (Guests come with
+  T3's sharing). Owners and Admins change roles and remove people; only an Owner changes who the
+  Owners are or removes one; the last Owner stays one and can't leave. Leaving or removal is noted
+  in `departures` for 90 days, so the app and AIs say why a notebook went out of reach. An
+  organization with other people in it can't be deleted yet; deleting one with 30 days to undo it
+  is T3's.
+- **At once for their AIs and pages** (`afterLeaving`): the library's `member` change tells Home's
+  connections (theirs drops the organization and its cards), the organization's rooms close the
+  person's sockets (`NotebookObject.closeFor`), and their AIs are refused at their next call: the
+  door checks the person's standing before any room (`access`), and `route` says "Priya Shah was
+  removed from Acme, so its notebooks are out of reach." Out of every organization, every room of
+  theirs closes and they can't come in at all.
+- **Each person's own.** The AI instructions for every notebook, the default notebook, the last
+  visit, the log of changes to what their AIs may do and the connections' 'first AI' note are kept
+  per person (`instructions.person`, `defaults`, `visits` by number, `rights.person`); new notebooks
+  are counted per person a day (`made_by`: 20 each, `NEW_NOTEBOOKS_PER_DAY`, and 100 for everyone,
+  `NEW_NOTEBOOKS_PER_DAY_IN_ALL`). Only the owner makes organizations, and only the owner sees
+  Quillipi's settings, its updates and the Get started card.
+- **Home's news** (`peopleNews`): who joined or left the organizations a person manages since
+  their last visit, from the audit logs, never themselves. The band on an organization's Home shows
+  up to four faces, from GitHub's avatars by number.
+- **A moved notebook's old address** (`old_names`, from T2a's live check): a move keeps the name it
+  left, in its space, for 90 days; the door finds it there after a notebook's own names and titles
+  and says its new address (`renamed`), and a notebook call answers with `quillipi-address`, which
+  the app follows, taking along the words the device kept under the old address (`moveDrafts`).
+  Making or moving a notebook to that name takes it over.
+- **`map` tells each change once** (from T2a's live check): a chat's visit keeps the change count
+  it had seen (`VisitRecord.seenN`), and 'since your last visit' leaves out the blocks whose latest
+  change in the change log is at or before it. Before, it counted from the last commit the chat
+  saw, so uncommitted work was told again on every map. Blocks moved within a section, which the log
+  doesn't record, are always told.
+- **Storage 3 for the library** (`LIBRARY_STORAGE`): 0.9.0 would show other people's own notebooks
+  and invites to the owner, and read the per-person rows as the owner's, so it must not open a
+  library 0.9.1 saved. On its first open at 3, `claimForOwner` gives the owner's rows (instructions,
+  the Agents page's log), the default notebook and the last visit, which were kept by username, to
+  the owner's number. Rooms stay at 3.
+- **The screens** were chosen from previews on 2026-12-12: People as a tab in an organization's
+  Settings with faces on its band; Invite with usernames first and the link below; the invite page
+  saying who, where and which account joins; and after joining, the organization's Home with
+  Connect your AI on top.
 
 ### The editor's addresses
 
@@ -1140,11 +1245,12 @@ rules; they differ in small ways, each handled once in the door, for every app (
   object for each request, with `OAUTH_KV` counted (below), so the helpers are made on the counted
   namespace too. Before the setup, with no address set anywhere, Quillipi serves the one it is reached
   at (Quillipi's settings, below).
-- **Sign-in lets in one person** (`sign-in.ts`). `/authorize` shows which app asks and where
+- **Sign-in lets in the owner and their people** (`sign-in.ts`). `/authorize` shows which app asks and where
   access will be sent; Continue sends the browser to GitHub through the GitHub App's OAuth client,
   with PKCE; `/callback` trades GitHub's code for a GitHub token, asks GitHub who signed in, and
-  lets in only `GITHUB_USER_ID`, GitHub's permanent numeric ID, which a renamed account keeps and
-  a new account with the old name doesn't get. GitHub's token is then dropped; the grant keeps
+  lets in `GITHUB_USER_ID` and, since 0.9.1, the people in one of its organizations (People join),
+  each by GitHub's permanent numeric ID, which a renamed account keeps and a new account with the
+  old name doesn't get. GitHub's token is then dropped; the grant keeps
   only the app's name. The sign-in also becomes the app's connection in the library (below).
 - **The consent page is required.** Every app reaches GitHub through Quillipi's one GitHub App, so
   without it a stranger's app could ride on the person's GitHub session (MCP calls this the
@@ -1211,8 +1317,8 @@ rules; they differ in small ways, each handled once in the door, for every app (
   connection unused for 100 days is forgotten, after its sign-ins have ended (90 days), but never
   an access key that can still be used.
 - **Access keys** (since 0.6.3, `keys.ts`), for scripts and agents that can't open a browser to
-  sign in (n8n, an agent on OpenAI's or Anthropic's API, a GitHub Action). The signed-in owner makes
-  one on the Agents page (`POST /api/keys`): the Worker makes `qpk_` and 32 random bytes in
+  sign in (n8n, an agent on OpenAI's or Anthropic's API, a GitHub Action). A signed-in person makes
+  one for themselves on the Agents page (`POST /api/keys`): the Worker makes `qpk_` and 32 random bytes in
   base64url (47 characters), sends it to the browser once, with `no-store`, and gives the library
   only its SHA-256 in hex. A key is a connection (`via` is `key`, the client ID `key:` and the
   connection's ID, which no app's can be), with a column of its own in `connections`: `secret`,
@@ -1303,15 +1409,18 @@ on any device.
   Cloudflare applies `_headers` only to static files; the Worker sets its own on what it answers.
 - **The browser signs in with GitHub too** (`app-sign-in.ts`), through the same GitHub App at its
   second callback, `/signin/callback`, with PKCE and the state in a short-lived signed cookie, so
-  only the browser that started a sign-in can finish it. Only `GITHUB_USER_ID` is let in.
-  `GITHUB_USER_LOGIN` is that account's name, for the pages and GitHub's account hint; only the
-  ID decides who gets in. There is no consent page: the person signs in their own browser.
+  only the browser that started a sign-in can finish it. `GITHUB_USER_ID` is let in and, since
+  0.9.1, the people in its organizations and those invited (People join). `GITHUB_USER_LOGIN` is
+  that account's name, for the pages and GitHub's account hint while nobody else can come in; only
+  numbers decide who gets in. There is no consent page: the person signs in their own browser.
 - **The session is a signed cookie** (`session.ts`), `__Host-inklog`: HttpOnly, Secure,
   SameSite=Lax, signed with HMAC-SHA-256 and the secret `SESSION_SECRET` (at least 32
   characters; without one the library makes its own). It says who signed in and until when, so nothing is written per sign-in or per
   request, and Workers KV's daily writes are untouched. It lasts 90 days and is renewed, at most
-  once a day, whenever it is used. One cookie can't be cancelled alone; changing `SESSION_SECRET`
-  signs every browser out. `/status` says whether it is set up (`"app": "ready"`).
+  once a day, whenever it is used. Since 0.9.1 each request also asks the library whether its
+  person may still come in and hasn't signed out everywhere since, so a session ends at once
+  (People join); changing `SESSION_SECRET` still signs every browser out. `/status` says whether it
+  is set up (`"app": "ready"`).
 - **The app's calls** (`app-api.ts`, under `/api`) need the session; those that change something,
   and every live connection, must also carry Quillipi's own `Origin`. `GET /api/home` gives Home
   everything in one request (who is signed in, every card, the visit before this one, the
@@ -1589,7 +1698,9 @@ could then commit a person's words as an AI), and what each person left out, tic
 is kept per person; the engine renames the owner's plain `person` when it opens a room (People in the
 engine). The library stays 2: its new table of people is one 0.7.4 never reads. 0.9.0 adds the
 organizations' tables and each card's space, name and address, which 0.8.2 never reads, so both stay
-where they were (Organizations and spaces). A change an older
+where they were (Organizations and spaces). 0.9.1 raises the library to 3: other people's own
+notebooks, invites and per-person instructions, defaults and logs, which 0.9.0 would show or apply
+to the owner (People join). A change an older
 release would simply not read doesn't raise them: 0.6.3 added the access keys' two columns
 to `connections` (`addColumns`, on every open, as new tables are made), which 0.6.2 never reads,
 so 0.6.2 still opens a library 0.6.3 saved, where keys don't work. 0.7.4 added two more columns
@@ -1634,11 +1745,14 @@ more AIs, is where it is going. What is in place for that, and what comes next:
 - **In place since 0.9.0**: organizations and spaces (T2a): organizations with their members,
   plans, old addresses and audit logs; notebooks made in them and moved between spaces; addresses
   like `acme/roadmap` for the app and AIs; and every answer holding only what its person may see.
-- **Next**, in Design: Teams (the InkLog notebook): invites, joining and sign-in for invited people,
-  sessions that end at once, People, leaving and removal (T2b); who may do what in each notebook
-  (T3); AIs in teams (T4); live editing like Word (T5); review and the Inbox (T6); then ready for
-  teams (T7). Workers KV's free plan allows 1,000 writes a day, which a team's sign-ins would reach
-  (Risks there).
+- **In place since 0.9.1**: people join (T2b): invites by username and by link, the invite page,
+  sign-in for invited people and their AIs, sessions that end at once and Sign out everywhere,
+  People with roles, leaving and removal that stop their pages and AIs at once, each person's own
+  instructions, default and log, and the library at storage 3.
+- **Next**, in Design: Teams (the InkLog notebook): who may do what in each notebook, Guests and
+  sharing (T3); AIs in teams (T4); live editing like Word (T5); review and the Inbox (T6); then
+  ready for teams (T7). Workers KV's free plan allows 1,000 writes a day, which a team's sign-ins
+  would reach (Risks there).
 
 ## Editor
 
@@ -1694,10 +1808,14 @@ are remembered per notebook in local storage.
 | isomorphic-git | No native modules and no Git install needed |
 | Remote access through a separate listener and a tunnel | The editor can never be reached from outside; no ports are opened on the router |
 | OAuth with an approval code typed by the person | Only someone at the laptop can let an app in; it is the sign-in Claude's connectors expect |
-| GitHub sign-in for the cloud, one account by its numeric ID | The laptop may be off, so nobody can type a code there; an ID survives a rename and can't be taken over |
+| GitHub sign-in for the cloud, by numeric ID: the owner's account, and since 0.9.1 those in its organizations | The laptop may be off, so nobody can type a code there; an ID survives a rename and can't be taken over |
 | workers-oauth-provider for the cloud's sign-in | Cloudflare's own library for remote MCP servers, with consent and state bound to the browser |
 | One `notebook` argument on every tool | One connector for all notebooks, no extra call, and no remembered choice that two chats could share |
-| The browser's session is a signed cookie, not a stored session | Nothing to write per sign-in or request, within the free KV limits; the price is that only a new `SESSION_SECRET` signs a browser out |
+| The browser's session is a signed cookie, not a stored session | Nothing to write per sign-in or request, within the free KV limits. Since 0.9.1 one library check per request ends a session at once (Sign out everywhere, removal), for a Durable Object call instead of a write |
+| Only the owner makes organizations (since 0.9.1) | Everything runs in the owner's Cloudflare and GitHub accounts, so someone invited can't bring in people the owner never chose |
+| Invite links signed, not stored; Reset raises a version (since 0.9.1) | Nothing secret is kept, so a copy of the database lets nobody in, and one Reset stops every copy of a link at once |
+| A link makes only Members; Members don't invite (since 0.9.1) | A link can travel further than meant; who may manage people is chosen by name |
+| AI instructions for every notebook are each person's (since 0.9.1) | One person's rules shouldn't steer another's AI; an organization's own instructions come with T4 |
 | Settings kept in the library, a Worker variable winning when it holds a value | A fresh deploy works with no file to edit, the public repo holds nobody's values, and anyone can still keep a key as a Worker secret |
 | Renaming a notebook is a commit of its own | The title lives in `inklog.json` so it travels with the history; committing it at once, like renaming a repository, says when it was called what and leaves other work uncommitted |
 | Tailwind CSS and Radix for the app's screens | Contributors know them, the supplied tree component uses Tailwind's classes as they are, and Radix gives menus, dialogs and tooltips their keyboard and focus behaviour; hand-written CSS copies of both had drifted and gone wrong |
@@ -1726,7 +1844,9 @@ are remembered per notebook in local storage.
   `git` command when it is installed), including the upgrade and moves with Git left clean and a
   `git mv` seen through the file watcher, the server's security checks at the notebook's addresses,
   the MCP protocol end to end, and remote access as Claude uses it, driven by the MCP SDK's own
-  OAuth client.
+  OAuth client. Tests on real Git and the watcher can need more than Vitest's usual 5 seconds on a
+  busy Windows machine, so every test has 30 (`vitest.config.ts`, since 0.9.1), and the watcher's
+  tests write only once it is ready (`watchSections(...).ready`), not after a fixed wait.
 - `apps/cloud/test`: the cloud's store against the same contract on `node:sqlite`, the Worker's
   routes, sign-in and `/mcp` end to end (the MCP SDK's own OAuth client, a browser that keeps
   cookies, GitHub's side of sign-in with PKCE checked, and KV in memory, in `apps.ts`), including
@@ -1777,7 +1897,7 @@ are remembered per notebook in local storage.
   under its name with no Workers KV read or write, a read only key's tools, instructions and `you:`
   line and its refusals by the door and the room, a deleted key refused at once with its work kept,
   missing, malformed and unknown keys (the library asked only about one shaped like a key), a tool
-  called with curl in one request, and the Agents page's calls (only the signed-in owner, from
+  called with curl in one request, and the Agents page's calls (only someone signed in, from
   Quillipi's own pages; the key sent once and only its fingerprint to the library; renaming; the
   limit). `packages/engine/test/read-only.test.ts` has the tools a reader gets and the engine's
   refusals, and `apps/web/test/keys.test.ts` the examples New key shows.
@@ -1901,6 +2021,23 @@ are remembered per notebook in local storage.
   cards from 0.8.2, and end to end the app's calls and the door with real rooms.
   `apps/web/test/spaces.test.ts` has the router's organization addresses, the calls' paths, the space
   you are in and its notebooks, and the audit log's sentences.
+- People join (0.9.1): `apps/cloud/test/join.test.ts` has invites by username (only for that
+  account, renewed, within the plan's places, ended after 7 days), the link (Members only, Reset
+  stopping every copy), cancelling and saying no, roles (only Owners change Owners, the last Owner
+  stays), removal and leaving closing the person's pages with their reason and refusing their AIs
+  with why, who may come in, Sign out everywhere ending every older session, active at most
+  hourly, each person's instructions, default, log and notebooks a day, only the owner making
+  organizations, Home's news of people, a moved notebook's old address for 90 days, the library's
+  upgrade from 0.9.0 to storage 3, and through the Worker with stand-in GitHub accounts: an invite
+  end to end (the page before and after signing in, the account suggested, Join only from
+  Quillipi's own page, Acme's Home), a stranger refused but let in by the link until Reset, an
+  invite for someone else, sessions ended at once, the reason a notebook is out of reach, the new
+  address after a move, the invites waiting and Not now, the sign-in limits for someone let in no
+  more, and a member's AI connecting as them and refused once they are out.
+  `packages/engine/test/visits.test.ts` has `map` telling each change once, and a visit kept by
+  0.9.0. `apps/web/test` has the live connection stopping on 4401 and 4403 (`live.test.ts`), the
+  words a notebook never got and drafts following a moved notebook (`drafts.test.ts`), the bell's
+  people (`news.test.ts`) and the audit log's sentences for people (`spaces.test.ts`).
 - By hand for 0.3.0: the release built twice is the same file; a copy made from `deploy/`, with
   Wrangler from its own lockfile, builds from it and uploads exactly what a deploy from source
   does, and runs under `wrangler dev`; `deploy.mjs` and `publish.mjs` ran against stand-ins for

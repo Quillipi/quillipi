@@ -18,6 +18,7 @@ import { homeNews, localClock, nextHoldEnd, notebookNews } from '../news';
 import { navigate, notebookOf, useRoute } from '../router';
 import { useApp, useShelf } from '../store';
 import { Button } from '../ui/Button';
+import { Dialog, DialogActions } from '../ui/Dialog';
 import { AgentMark, Face, WetDot } from '../ui/Marks';
 import { type MenuItem, MenuButton } from '../ui/Menu';
 import { Tooltip } from '../ui/Tooltip';
@@ -71,13 +72,14 @@ export function Bell() {
   const cards = useShelf((state) => state.cards);
   const lastVisit = useShelf((state) => state.lastVisit);
   const rights = useShelf((state) => state.rights);
+  const people = useShelf((state) => state.people);
   const info = useApp((state) => state.info);
   const open = useApp((state) => state.notebook);
   const before = useApp((state) => state.visitedBefore);
   const [shown, setShown] = useState(false);
   const [, setTick] = useState(0);
   const now = Date.now();
-  const { items, actions } = notebook ? (info && open === notebook ? notebookNews(info, notebook, before, now) : { items: [], actions: [] }) : homeNews(cards, lastVisit, now, localClock, rights);
+  const { items, actions } = notebook ? (info && open === notebook ? notebookNews(info, notebook, before, now) : { items: [], actions: [] }) : homeNews(cards, lastVisit, now, localClock, rights, people);
   const rings = items.some((item) => item.ring);
   // A paragraph held for AIs stops being news when its hold ends, though nothing else changes then.
   const ends = nextHoldEnd(notebook ? info?.holds : cards.flatMap((card) => card.summary?.holds ?? []), now);
@@ -169,6 +171,7 @@ export function Account() {
   const offer = useInstall((state) => state.offer);
   const shareMenu = useInstall((state) => state.shareMenu);
   const [explaining, setExplaining] = useState(false);
+  const [everywhere, setEverywhere] = useState(false);
   const cloud = host === 'cloud';
   const name = me?.login ?? person ?? 'You';
   const installing: MenuItem[] = offer
@@ -176,7 +179,15 @@ export function Account() {
     : shareMenu
       ? [{ label: 'Add to Home Screen', hint: 'Open Quillipi in one tap', icon: <SquarePlus />, onSelect: () => setExplaining(true) }]
       : [];
-  const items: (MenuItem | 'divider')[] = cloud ? [...installing, ...(installing.length ? ['divider' as const] : []), { label: 'Sign out', onSelect: signOut }] : [];
+  const items: (MenuItem | 'divider')[] = cloud
+    ? [
+        ...installing,
+        ...(installing.length ? ['divider' as const] : []),
+        { label: 'Sign out', onSelect: () => signOut() },
+        // Since 0.9.1: every other browser and installed app too, at once.
+        { label: 'Sign out everywhere…', hint: 'Every browser and app signed in as you', onSelect: () => setEverywhere(true) },
+      ]
+    : [];
   return (
     <>
       <MenuButton
@@ -195,15 +206,34 @@ export function Account() {
         <Face name={me?.name ?? name} login={cloud ? me?.login : undefined} size={36} className="ring-0" />
       </MenuButton>
       {explaining && <AddToHomeScreen onClose={() => setExplaining(false)} />}
+      {everywhere && (
+        <Dialog title="Sign out everywhere?" onClose={() => setEverywhere(false)}>
+          <p className="text-[14px] leading-relaxed">Every browser and installed app signed in as you signs out now, this one too, and pages open there close. Words not saved yet stay on each device.</p>
+          <p className="mt-2 text-[13px] text-muted-foreground">Your AIs stay connected. To end one, disconnect it on the Agents page.</p>
+          <DialogActions>
+            <Button onClick={() => setEverywhere(false)}>Cancel</Button>
+            <Button variant="danger" onClick={() => signOut(true)}>
+              Sign out everywhere
+            </Button>
+          </DialogActions>
+        </Dialog>
+      )}
     </>
   );
 }
 
-/** Signing out is a form posted from Quillipi itself, so another site can't do it. */
-function signOut(): void {
+/** Signing out is a form posted from Quillipi itself, so another site can't do it; `everywhere` ends every other session too (since 0.9.1). */
+function signOut(everywhere = false): void {
   const form = document.createElement('form');
   form.method = 'post';
   form.action = '/signout';
+  if (everywhere) {
+    const field = document.createElement('input');
+    field.type = 'hidden';
+    field.name = 'everywhere';
+    field.value = '1';
+    form.append(field);
+  }
   document.body.append(form);
   form.submit();
 }

@@ -6,16 +6,23 @@
  * 2. POST /signin sends the browser to GitHub with PKCE. The state and the PKCE verifier go in a
  *    short-lived signed cookie, so only this browser can finish this sign-in.
  * 3. GET /signin/callback: GitHub sends the browser back with a code. The code becomes a GitHub
- *    token, used once to ask who signed in and then dropped. Only GITHUB_USER_ID is let in, and
- *    the browser gets its session cookie (session.ts).
+ *    token, used once to ask who signed in and then dropped. Who is let in is the library's to say
+ *    (since 0.9.1; before, only GITHUB_USER_ID): the owner, anyone in an organization here, anyone an
+ *    invite waits for, and anyone coming back to an invite link that lets them in (invite.ts). The
+ *    library keeps them as a person, and the browser gets its session cookie (session.ts).
  *
- * POST /signout removes the cookie. Unlike an AI app's sign-in there is no consent page: the person
- * is signing in their own browser, and GitHub checks who they are.
+ * POST /signout removes the cookie; with `everywhere`, it also ends every other session of the
+ * person at once (library.ts, signOutEverywhere). Unlike an AI app's sign-in there is no consent
+ * page: the person is signing in their own browser, and GitHub checks who they are.
  */
+import { library } from './door.js';
 import type { Served } from './env.js';
+import { inviteLetsIn } from './invite.js';
+import { mayEnter } from './library.js';
 import { messagePage, pageHeaders, signInPage, wrongAccountPage } from './pages.js';
 import { SIGN_IN_COOKIE, SIGN_IN_MINUTES, SESSION_COOKIE, clearCookie, cookie, readCookie, readSession, seal, sessionCookie, sessionStatus, unseal } from './session.js';
-import { type GitHubSignIn, SignInError, githubSignIn, githubWeb, pkceChallenge, randomToken, whoSignedIn } from './sign-in.js';
+import { isGitHubLogin } from '@inklog/core';
+import { type GitHubSignIn, SignInError, githubSignIn, githubWeb, loginHint, pkceChallenge, randomToken, whoSignedIn } from './sign-in.js';
 
 /** What the sign-in cookie holds while the browser is at GitHub. */
 interface Pending {
@@ -32,7 +39,7 @@ export async function appSignIn(request: Request, env: Served, now = Date.now())
     const github = githubSignIn(env);
     const session = sessionStatus(env);
     if (session !== 'ready') throw new SignInError(503, 'Sign-in isn’t set up yet', `Quillipi’s browser sign-in is ${session}.`);
-    if (url.pathname === '/signout') return signOut(request, env);
+    if (url.pathname === '/signout') return await signOut(request, env);
     if (url.pathname === '/signin/callback') {
       if (request.method !== 'GET') return new Response(null, { status: 405, headers: { allow: 'GET' } });
       return await finish(request, env, github, now);
@@ -40,9 +47,13 @@ export async function appSignIn(request: Request, env: Served, now = Date.now())
     if (request.method === 'POST') return await start(request, env, github, now);
     if (request.method !== 'GET') return new Response(null, { status: 405, headers: { allow: 'GET, POST' } });
     const next = safeNext(url.searchParams.get('next'));
-    // Already signed in: go straight on.
-    if (await readSession(request, env, now)) return redirect(next);
-    return new Response(signInPage(next, github.login), { headers: pageHeaders(new Headers(), [githubWeb(env)]) });
+    // Already signed in, and still let in: go straight on.
+    const signedIn = await readSession(request, env, now);
+    if (signedIn) {
+      const check = await library(env).session(signedIn.session.user, signedIn.session.issued);
+      if (!check.ended && (mayEnter(check.standing) || check.standing === 'invited')) return redirect(check.standing === 'invited' && next === '/' ? '/invite' : next);
+    }
+    return new Response(signInPage(next, env.OWNER_NAME ?? github.login), { headers: pageHeaders(new Headers(), [githubWeb(env)]) });
   } catch (error) {
     if (!(error instanceof SignInError)) throw error;
     console.warn(`Browser sign-in stopped: ${error.title}. ${error.message}`);
@@ -52,10 +63,16 @@ export async function appSignIn(request: Request, env: Served, now = Date.now())
   }
 }
 
-/** Continue with GitHub: off to GitHub's sign-in, with this browser's state and PKCE. */
+/**
+ * Continue with GitHub: off to GitHub's sign-in, with this browser's state and PKCE. GitHub is
+ * told which account to suggest when that is known: the one a person's invite waits for (`login`,
+ * from the invite page), or the owner's while nobody else can come in.
+ */
 async function start(request: Request, env: Served, github: GitHubSignIn, now: number): Promise<Response> {
   const form = await request.formData().catch(() => new FormData());
   const pending: Pending = { state: randomToken(), verifier: randomToken(), next: safeNext(String(form.get('next') ?? '/')), expires: now + SIGN_IN_MINUTES * 60_000 };
+  const asked = String(form.get('login') ?? '');
+  const login = isGitHubLogin(asked) ? asked : await loginHint(env, github);
   const authorizeAt = new URL('/login/oauth/authorize', githubWeb(env));
   authorizeAt.search = new URLSearchParams({
     client_id: github.clientId,
@@ -63,7 +80,7 @@ async function start(request: Request, env: Served, github: GitHubSignIn, now: n
     state: pending.state,
     code_challenge: await pkceChallenge(pending.verifier),
     code_challenge_method: 'S256',
-    login: github.login, // GitHub suggests the right account
+    ...(login ? { login } : {}),
     allow_signup: 'false',
   }).toString();
   const headers = new Headers({ location: authorizeAt.href, 'cache-control': 'no-store' });
@@ -71,7 +88,7 @@ async function start(request: Request, env: Served, github: GitHubSignIn, now: n
   return new Response(null, { status: 303, headers });
 }
 
-/** Back from GitHub: check it is this browser's sign-in and the one account let in, then sign the browser in. */
+/** Back from GitHub: check it is this browser's sign-in, by someone who may come in or answer an invite, then sign the browser in. */
 async function finish(request: Request, env: Served, github: GitHubSignIn, now: number): Promise<Response> {
   const params = new URL(request.url).searchParams;
   const pending = await unseal<Pending>(readCookie(request, SIGN_IN_COOKIE), env.SESSION_SECRET!);
@@ -84,21 +101,38 @@ async function finish(request: Request, env: Served, github: GitHubSignIn, now: 
   const user = await whoSignedIn(env, github, code, pending.verifier, callbackUrl(env));
   const headers = pageHeaders();
   headers.append('set-cookie', clearCookie(SIGN_IN_COOKIE));
-  if (String(user.id) !== github.userId) {
-    console.warn(`Browser sign-in refused: GitHub account ${user.login} is not the owner.`);
-    return new Response(wrongAccountPage(user.login, github.login, githubWeb(env)), { status: 403, headers });
+  const person = String(user.id);
+  const shelf = library(env);
+  const standing = await shelf.standing(person);
+  // Someone not let in yet may still come in to answer the invite link they followed.
+  const letIn = mayEnter(standing) || standing === 'invited' || (await inviteLetsIn(env, pending.next, person));
+  if (!letIn) {
+    console.warn(`Browser sign-in refused: GitHub account ${user.login} isn't in this Quillipi.`);
+    return new Response(wrongAccountPage(user.login, env.OWNER_NAME ?? github.login, githubWeb(env)), { status: 403, headers });
   }
-  const back = redirect(pending.next);
+  await shelf.keepPerson({ id: person, login: user.login, ...(user.name ? { name: user.name } : {}) });
+  // Someone only invited so far goes to their invites, unless they came from one.
+  const back = redirect(standing === 'invited' && pending.next === '/' ? '/invite' : pending.next);
   back.headers.append('set-cookie', clearCookie(SIGN_IN_COOKIE));
-  back.headers.append('set-cookie', await sessionCookie({ user: String(user.id), login: user.login }, env, now));
+  back.headers.append('set-cookie', await sessionCookie({ user: person, login: user.login }, env, now));
   return back;
 }
 
-/** Sign out: only a form from Quillipi's own pages may do it, so another site can't sign the owner out. */
-function signOut(request: Request, env: Served): Response {
+/**
+ * Sign out: only a form from Quillipi's own pages may do it, so another site can't sign anyone out.
+ * With `everywhere`, every other browser of the person is signed out too, at once, and their live
+ * connections close (since 0.9.1). `next` is where to go after, a path here, such as an invite.
+ */
+async function signOut(request: Request, env: Served): Promise<Response> {
   if (request.method !== 'POST') return new Response(null, { status: 405, headers: { allow: 'POST' } });
   if (request.headers.get('origin') !== new URL(env.PUBLIC_URL).origin) return new Response('Sign out from Quillipi itself.', { status: 403 });
-  const response = redirect('/signin');
+  const form = await request.formData().catch(() => new FormData());
+  if (form.get('everywhere')) {
+    const signedIn = await readSession(request, env);
+    // Signing this browser out never waits on the rest: the cookie goes whatever the library says.
+    if (signedIn) await library(env).signOutEverywhere(signedIn.session.user).catch((error: unknown) => console.warn('Could not sign out everywhere:', error));
+  }
+  const response = redirect(form.get('next') ? safeNext(String(form.get('next'))) : '/signin');
   response.headers.append('set-cookie', clearCookie(SESSION_COOKIE));
   return response;
 }

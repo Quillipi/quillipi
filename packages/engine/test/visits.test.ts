@@ -359,3 +359,37 @@ describe('the call log', () => {
     expect(sessionsOf(calls).map((session) => session.calls.length)).toEqual([2, 2]);
   });
 });
+
+describe('visits: since your last visit, told once (0.9.1)', () => {
+  it('tells a change once, even while it waits uncommitted, and again only when it changes again', async () => {
+    const { engine } = await planned();
+    const { visit } = await startChat(engine, CLAUDE);
+    await edit(engine, CHATGPT, undefined, 'Price', 'Price: 1,299 a month.');
+    expect(await runTool(engine, CLAUDE, 'map', { visit })).toContain('since your last visit: overview: 1 edited\n');
+    // Still uncommitted, it was told already. Before 0.9.1 every map told it again until a commit.
+    expect(await runTool(engine, CLAUDE, 'map', { visit })).not.toContain('since your last visit');
+    // Another line changes: only that one is new.
+    await edit(engine, CHATGPT, undefined, 'Open', 'Open in Pune first.');
+    await runTool(engine, CHATGPT, 'patch', { path: 'overview', ops: [{ op: 'insert', after: line(engine, 'Open').id, text: 'Hire two trainers.' }] });
+    expect(await runTool(engine, CLAUDE, 'map', { visit })).toContain('since your last visit: overview: 1 edited, 1 added\n');
+    // Committed: nothing it wasn't told.
+    await runTool(engine, CHATGPT, 'commit', { message: 'Pune' });
+    expect(await runTool(engine, CLAUDE, 'map', { visit })).not.toContain('since your last visit');
+    // The price changes again, and is told again.
+    await edit(engine, CHATGPT, undefined, 'Price', 'Price: 1,499 a month.');
+    expect(await runTool(engine, CLAUDE, 'map', { visit })).toContain('since your last visit: overview: 1 edited\n');
+    // Another chat, which wasn't told, hears everything since the commit it saw.
+    expect(await runTool(engine, CLAUDE, 'map', {})).toContain('since your last visit: overview: 2 edited, 1 added\n');
+  });
+
+  it('keeps telling what changed since the commit it saw when its last visit came before 0.9.1', async () => {
+    const { engine } = await planned();
+    const { visit } = await startChat(engine, CLAUDE);
+    // As 0.9.0 kept a visit: no change count.
+    const record = (engine as unknown as { state: { visits: Record<string, { seenN?: number }> } }).state.visits;
+    for (const each of Object.values(record)) delete each.seenN;
+    await edit(engine, CHATGPT, undefined, 'Price', 'Price: 1,299 a month.');
+    expect(await runTool(engine, CLAUDE, 'map', { visit })).toContain('since your last visit: overview: 1 edited\n');
+    expect(await runTool(engine, CLAUDE, 'map', { visit })).not.toContain('since your last visit');
+  });
+});

@@ -11,7 +11,8 @@ Open your Quillipi's address, `https://<name>.<your subdomain>.workers.dev` (Clo
 dashboard shows it under Workers & Pages). One page takes you through four steps in about
 3 minutes: a GitHub organization for your notebooks (GitHub makes one for free), Quillipi's GitHub
 App there, installing it, and signing in. Only the GitHub account named in `wrangler.jsonc` as
-`GITHUB_USER_LOGIN` can finish it. Home's Get started then turns on updates and shows how to
+`GITHUB_USER_LOGIN` can finish it: that account owns your Quillipi, and others come in only when
+invited to one of its organizations. Home's Get started then turns on updates and shows how to
 connect Claude. New to all this? [quillipi.app/start](https://quillipi.app/start) shows every
 screen.
 

@@ -12,6 +12,10 @@ export default defineConfig({
     },
   },
   test: {
+    // Tests on real Git folders and the file watcher (apps/inklog) can need more than Vitest's usual
+    // 5 seconds on a busy Windows machine, where Git starts slowly and every test file runs at once.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     // workers-oauth-provider imports Cloudflare's runtime module, so it goes through the alias above.
     server: { deps: { inline: ['@cloudflare/workers-oauth-provider'] } },
     include: ['packages/*/test/**/*.test.ts', 'apps/inklog/test/**/*.test.ts', 'apps/cloud/test/**/*.test.ts', 'apps/web/test/**/*.test.ts'],

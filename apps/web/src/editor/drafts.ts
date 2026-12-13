@@ -12,7 +12,7 @@
  * named by its ID for as long as it lives, so the locks held say which windows are still open; a
  * browser without Web Locks counts every other window as gone.
  */
-import { type Block, type KeptDraft, sameContent } from '@inklog/core';
+import { type Block, type KeptDraft, plainText, sameContent } from '@inklog/core';
 
 /** Drafts older than this go, read or not. */
 const KEPT_MS = 30 * 24 * 60 * 60 * 1000;
@@ -125,6 +125,64 @@ export class SectionDraft {
     if (this.written === null) return;
     remove(this.shelf, this.key);
     this.written = null;
+  }
+}
+
+/**
+ * The words on this device that a notebook never got, section by section, as plain text: for
+ * someone whose access ended while they wrote (since 0.9.1), to copy before they go. Every window's.
+ */
+export function unsavedWords(shelf: Shelf, notebook: string): { section: string; text: string }[] {
+  const prefix = `${PREFIX}${encodeURIComponent(notebook)}:`;
+  const found = new Map<string, string[]>();
+  for (const key of draftKeys(shelf)) {
+    if (!key.startsWith(prefix)) continue;
+    const stored = parse(shelf, key);
+    if (!stored) continue;
+    const section = decodeURIComponent(key.slice(prefix.length).split(':')[0] ?? '');
+    const { order, base, blocks } = stored.draft;
+    const confirmed = new Map(base.map((block) => [block.id, block]));
+    const kept = new Set(order);
+    // Blocks the page has that Quillipi doesn't: new ones, and those whose confirmed text differs.
+    const words = blocks.filter((block) => !kept.has(block.id) || (confirmed.has(block.id) && !sameContent(confirmed.get(block.id)!, block))).map(plainText).filter((text) => text.trim());
+    if (words.length) found.set(section, [...(found.get(section) ?? []), ...words]);
+  }
+  return [...found].map(([section, texts]) => ({ section, text: texts.join('\n\n') }));
+}
+
+/**
+ * A moved notebook's drafts, kept under the address it was opened at, go under its new address
+ * (since 0.9.1), as the app follows it there, so they come back where it opens. Where a window
+ * kept one of the same section under both, the newer stays.
+ */
+export function moveDrafts(shelf: Shelf, from: string, to: string): void {
+  if (from === to) return;
+  const prefix = `${PREFIX}${encodeURIComponent(from)}:`;
+  for (const key of draftKeys(shelf)) {
+    if (!key.startsWith(prefix)) continue;
+    const target = `${PREFIX}${encodeURIComponent(to)}:${key.slice(prefix.length)}`;
+    // A newer Quillipi's draft, on either side, is left as it is.
+    const moving = parse(shelf, key);
+    if (!moving) continue;
+    const there = parse(shelf, target);
+    if (!there && read(shelf, target) !== null) continue;
+    if (!there || moving.at > there.at) {
+      try {
+        shelf.setItem(target, read(shelf, key) ?? '');
+      } catch {
+        // full, or turned off: it stays where it was
+        continue;
+      }
+    }
+    remove(shelf, key);
+  }
+}
+
+function read(shelf: Shelf, key: string): string | null {
+  try {
+    return shelf.getItem(key);
+  } catch {
+    return null;
   }
 }
 

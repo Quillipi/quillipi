@@ -255,14 +255,15 @@ export const TOOLS = {
       // A chat's first map here has no last visit, so it gets what happened recently instead.
       const heard = engine.heardBy(agent);
       const caller = [
-        youLine(agent, context.offer, modeWords(context.mode, engine.personName)),
+        // Held commits wait for the person the AI works for (since 0.9.1, when there are several).
+        youLine(agent, context.offer, modeWords(context.mode, agent.person?.name ?? engine.personName)),
         heard.line,
         engine.hereNow(agent),
         engine.sinceRead(agent, heard.blocks),
         engine.wentIn(agent),
         ...(fresh ? engine.recently(agent) : []),
       ].filter(Boolean);
-      const map = mapText(engine, previous ? await changeSummary(engine, previous) : [], context.notebooks, caller);
+      const map = mapText(engine, previous.commit ? await changeSummary(engine, previous.commit, previous.seen) : [], context.notebooks, caller);
       return read?.length ? `${map}\n\n${await readSections(engine, agent, read)}` : map;
     },
   }),
@@ -304,7 +305,7 @@ export const TOOLS = {
     schema: { since: z.string().optional() },
     readOnly: true,
     async run(engine, agent, { since }) {
-      const from = since ?? engine.noteAgentVisit(agent) ?? 'head';
+      const from = since ?? engine.noteAgentVisit(agent).commit ?? 'head';
       return changesText(engine, agent, from);
     },
   }),
@@ -629,19 +630,35 @@ function folderName(folder: string): string {
   return folder ? `${folder}/` : 'the top';
 }
 
-/** One line per changed section, such as "overview: 2 edited, 1 added". */
-async function changeSummary(engine: Engine, since: string): Promise<string[]> {
+/**
+ * One line per changed section, such as "overview: 2 edited, 1 added": what changed since the
+ * commit the chat saw last time, leaving out what it was already told then (`seen`, the change
+ * count of its last visit; since 0.9.1), such as work still uncommitted since. A change the change
+ * log no longer keeps, and a block moved within its section, which the log doesn't record, are
+ * always told.
+ */
+async function changeSummary(engine: Engine, since: string, seen?: number): Promise<string[]> {
   const before = await versionAt(engine, since);
   const after = await versionAt(engine, 'now');
+  const told = (section: string, block: string) => {
+    const at = seen === undefined ? undefined : engine.changedAt(section, block);
+    return at !== undefined && at <= seen!;
+  };
   const lines: string[] = [];
   for (const id of new Set([...before.sections.keys(), ...after.sections.keys()])) {
-    const counts = countChanges(diffBlocks(before.sections.get(id) ?? [], after.sections.get(id) ?? []));
+    const diff = diffBlocks(before.sections.get(id) ?? [], after.sections.get(id) ?? []);
+    const fresh = {
+      changes: new Map([...diff.changes].filter(([block, change]) => change === 'moved' || !told(id, block))),
+      removed: diff.removed.map((removal) => ({ ...removal, blocks: removal.blocks.filter((block) => !told(id, block.id)) })).filter((removal) => removal.blocks.length),
+    };
+    const counts = countChanges(fresh);
+    const moved = moveOf(before, after, id);
     const parts = [
       counts.modified && `${counts.modified} edited`,
       counts.added && `${counts.added} added`,
       counts.removed && `${counts.removed} removed`,
       counts.moved && `${counts.moved} moved`,
-      moveOf(before, after, id),
+      moved && !told('', 'layout') ? moved : undefined,
     ].filter(Boolean);
     if (parts.length) lines.push(`${id}: ${parts.join(', ')}`);
   }

@@ -114,7 +114,7 @@ export function Agents() {
 
           <Card
             title="AI instructions for every notebook"
-            text="Your way of working, such as “write completely and correctly”. Every AI gets them at the start of every chat, before a notebook’s own instructions, so you don’t have to say them again."
+            text="Your way of working, such as “write completely and correctly”. Your AIs get them at the start of every chat, before a notebook’s own instructions, so you don’t have to say them again. Nobody else’s AIs get yours."
             action={
               <Button onClick={() => setInstructing(true)}>
                 <PencilLine className="size-4" aria-hidden="true" /> {shared?.text ? 'Edit' : 'Write them'}
@@ -124,7 +124,7 @@ export function Agents() {
             {shared?.text ? (
               <pre className="scroll-quiet max-h-40 overflow-auto rounded-xl border border-border bg-surface px-3.5 py-3 font-mono text-[12.5px] leading-relaxed whitespace-pre-wrap">{shared.text}</pre>
             ) : (
-              <p className="rounded-xl border border-dashed border-input bg-surface px-3.5 py-3 text-[13.5px] text-muted-foreground">None yet. An AI gets only each notebook’s own instructions.</p>
+              <p className="rounded-xl border border-dashed border-input bg-surface px-3.5 py-3 text-[13.5px] text-muted-foreground">None yet. Your AIs get only each notebook’s own instructions.</p>
             )}
             <p className="mt-2.5 flex items-center gap-1.5 text-[12.5px] text-muted-foreground">
               <ShieldCheck className="size-3.5 text-added" aria-hidden="true" />

@@ -45,6 +45,9 @@ describe('connections in the library', () => {
 
   it('gives a second connection of the same name " (2)", ignoring case, and only among one person’s', () => {
     const { library: shelf } = library();
+    // Another person, let in by being in an organization here (since 0.9.1).
+    const org = shelf.makeOrg(OWNER, { name: 'Acme', slug: 'acme' });
+    shelf.join('9001', shelf.inviteLink(OWNER, org.id).id, 1);
     const names = [
       shelf.actorFor({ person: OWNER, client: 'cursor-1', app: 'Cursor' }),
       shelf.actorFor({ person: OWNER, client: 'cursor-2', app: 'cursor' }),

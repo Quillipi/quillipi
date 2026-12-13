@@ -21,16 +21,45 @@
  * - Organizations (since 0.9.0): an address checked as it is typed, one made with the Teams plan's
  *   early access, its name, address and colour changed, one deleted when it holds no notebooks, its
  *   audit log; and a notebook moved between the person's spaces.
+ * - People (since 0.9.1): an organization's People, inviting GitHub accounts, its invite link,
+ *   cancelling an invite, roles, removing someone, and leaving.
+ *
+ * Since 0.9.1 many people sign in, so every request first asks the library, in one call, whether
+ * its session still stands and what its person may reach (library.ts, session): someone who signed
+ * out everywhere signs in again, someone only invited is sent to their invite, and someone let in
+ * no more is told so; for a notebook's call, the same call finds the notebook.
  *
  * Calls that change something, and live connections, must come from Quillipi's own address: the
- * cookie alone would let another site's form or script act for the owner.
+ * cookie alone would let another site's form or script act for the person.
  */
-import { type AccessKey, type AgentConnection, type AgentsData, type HomeData, type Me, type Person, type Space, type Updates, estimateTokens, isAiMode } from '@inklog/core';
+import {
+  type AccessKey,
+  type AgentConnection,
+  type AgentsData,
+  type HomeData,
+  MAX_INVITES_AT_ONCE,
+  type Me,
+  type OrgInvite,
+  type OrgPeople,
+  type OrgRole,
+  type Person,
+  type Space,
+  type Updates,
+  type WaitingInvite,
+  estimateTokens,
+  isAiMode,
+  isGitHubLogin,
+  isInviteRole,
+} from '@inklog/core';
 import { library } from './door.js';
 import { withPerson } from './editor-door.js';
 import type { Env, Served } from './env.js';
+import { type Account, Budget, GitHubApp, findAccount } from './github.js';
+import { inviteLink } from './invite.js';
 import { fingerprint, newKey } from './keys.js';
-import { type Session, readSession } from './session.js';
+import { type InviteView, type SessionCheck, mayEnter } from './library.js';
+import type { InviteRecord, Invitee } from './orgs.js';
+import { SESSION_COOKIE, type Session, clearCookie, readSession } from './session.js';
 import { grantsOf } from './sign-in.js';
 
 const HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
@@ -41,10 +70,17 @@ export async function appApi(request: Request, env: Served): Promise<Response> {
   const url = new URL(request.url);
   const changing = !['GET', 'HEAD'].includes(request.method) || request.headers.get('upgrade') !== null;
   if (changing && request.headers.get('origin') !== new URL(env.PUBLIC_URL).origin) return json({ error: 'This call must come from Quillipi itself.' }, 403);
+  // One library call: whether this session still stands, who it is, and a notebook's call's notebook.
+  const check = await library(env).session(signedIn.session.user, signedIn.session.issued, notebookPath(url.pathname)?.address);
+  if (check.ended) return signedOut(json({ error: 'You signed out everywhere. Sign in again.', signIn: '/signin' }, 401));
+  if (check.standing === 'invited') return json({ error: 'Join the organization that invited you first.', invite: '/invite' }, 403);
+  if (!mayEnter(check.standing)) {
+    return signedOut(json({ error: `This GitHub account isn’t in this Quillipi any more. Ask ${env.OWNER_NAME ?? 'its owner'} or an Admin of your organization to invite you again.`, gone: true }, 403));
+  }
 
   let response: Response;
   try {
-    response = await route(request, url, env, signedIn.session);
+    response = await route(request, url, env, signedIn.session, check);
   } catch (error) {
     // Refusals from the library (a taken title, the daily limit) are the person's to fix.
     response = json({ error: errorText(error) }, 400);
@@ -57,14 +93,28 @@ export async function appApi(request: Request, env: Served): Promise<Response> {
   return response;
 }
 
-/** `session` is the one account let in: its ID is the owner's (readSession checked it). */
-async function route(request: Request, url: URL, env: Env, { user, login }: Session): Promise<Response> {
+/** A response that also signs this browser out, for a session that has ended. */
+function signedOut(response: Response): Response {
+  response.headers.append('set-cookie', clearCookie(SESSION_COOKIE));
+  return response;
+}
+
+/** `session` is someone let in (appApi checked it), the owner or a person in one of the organizations; `check` is what the library said of them. */
+async function route(request: Request, url: URL, env: Served, { user, login }: Session, check: SessionCheck): Promise<Response> {
   const path = url.pathname;
   const method = request.method;
-  // Both are set once Quillipi is set up; until then the GitHub name stands in for the owner's.
-  const me: Me = { login, name: env.OWNER_NAME ?? login, github: env.GITHUB_OWNER ?? '', id: user };
+  const owner = check.standing === 'owner';
+  // The owner's name comes from Quillipi's settings, everyone else's from their GitHub profile, as the library keeps them.
+  const me: Me = {
+    login: check.person?.login ?? login,
+    name: check.person?.name ?? (owner ? env.OWNER_NAME : undefined) ?? login,
+    github: env.GITHUB_OWNER ?? '',
+    id: user,
+    owner,
+    ...(env.OWNER_NAME ? { ownerName: env.OWNER_NAME } : {}),
+  };
 
-  if (path.startsWith('/api/n/') || path.startsWith('/api/o/')) return notebookCall(request, path, env, user);
+  if (path.startsWith('/api/n/') || path.startsWith('/api/o/')) return notebookCall(request, path, env, check);
   if (path === '/api/library/ws') {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return json({ error: 'Open this as a WebSocket.' }, 426);
     // The library hears whose connection it is from the Worker, as a room does, whatever the browser sent.
@@ -76,17 +126,22 @@ async function route(request: Request, url: URL, env: Env, { user, login }: Sess
     case 'GET /api/home': {
       const shelf = library(env);
       // Opening Home is a visit; its answer says when the one before was, for "since your last visit".
-      const [cards, orgs, lastVisit, directory, aiConnected, firstAi] = await Promise.all([
+      // Get started, with its updates and first AI, is the owner's: it is about the Quillipi itself.
+      const [cards, orgs, lastVisit, directory, aiConnected, firstAi, waiting, ais] = await Promise.all([
         shelf.cardsFor(user),
         shelf.orgsOf(user),
-        shelf.visit(login),
+        shelf.visit(user),
         shelf.directory(undefined, user),
-        connected(env, user),
-        shelf.firstAi(),
+        owner ? connected(env, user) : true,
+        owner ? shelf.firstAi() : undefined,
+        shelf.waiting(user),
+        shelf.aisOf(user),
       ]);
-      const turnOn = updates(env);
-      // An AI connected or a key made while the owner was away rings the bell (since 0.7.4).
-      const rights = await shelf.rightsSince(lastVisit);
+      const turnOn = owner ? updates(env) : undefined;
+      // An AI of yours connected or a key made while you were away rings the bell (since 0.7.4), and
+      // so does someone joining or leaving an organization you run (since 0.9.1).
+      const [rights, people] = await Promise.all([shelf.rightsSince(lastVisit, user), shelf.peopleNews(user, lastVisit)]);
+      const invites = await Promise.all(waiting.map((view) => waitingInvite(env, view)));
       return json({
         me,
         cards,
@@ -97,11 +152,14 @@ async function route(request: Request, url: URL, env: Env, { user, login }: Sess
         aiConnected,
         ...(firstAi ? { firstAi } : {}),
         ...(turnOn ? { updates: turnOn } : {}),
+        ...(invites.length ? { invites } : {}),
+        ...(people.length ? { people } : {}),
+        ais,
       } satisfies HomeData);
     }
     // Not a visit, so asking it again and again leaves "since your last visit" alone.
     case 'GET /api/updates': {
-      const turnOn = updates(env);
+      const turnOn = owner ? updates(env) : undefined;
       return json(turnOn ? { updates: turnOn } : {});
     }
     case 'GET /api/notebooks': {
@@ -137,21 +195,22 @@ async function route(request: Request, url: URL, env: Env, { user, login }: Sess
       const { name, slug, colour } = await body<{ name?: unknown; slug?: unknown; colour?: unknown }>(request);
       return json(await library(env).makeOrg(user, { name: String(name ?? ''), slug: String(slug ?? ''), ...(typeof colour === 'string' ? { colour } : {}) }));
     }
-    // The owner's AI instructions for every notebook, which every AI gets before a notebook's own.
+    // Your AI instructions for every notebook, which your own AIs get before a notebook's own (each person's since 0.9.1).
     case 'GET /api/instructions': {
-      const text = await library(env).instructions();
+      const text = await library(env).instructions(user);
       return json({ text, tokens: estimateTokens(text) });
     }
     case 'POST /api/instructions': {
       const { text } = await body<{ text?: unknown }>(request);
       if (typeof text !== 'string') throw new Error('Send the instructions as text.');
-      await library(env).setInstructions(text);
+      await library(env).setInstructions(text, user);
       return json({ ok: true });
     }
+    // Your AIs: their connections, keys and the log of changes to them; Workers KV is the owner's, whose Cloudflare plan it is.
     case 'GET /api/agents': {
       const shelf = library(env);
-      const [apps, keys, rights, kv] = await Promise.all([connections(env, user), shelf.keys(user), shelf.rights(), shelf.kvToday()]);
-      return json({ connections: apps, keys, rights, kv } satisfies AgentsData);
+      const [apps, keys, rights, kv] = await Promise.all([connections(env, user), shelf.keys(user), shelf.rights(20, user), owner ? shelf.kvToday() : undefined]);
+      return json({ connections: apps, keys, rights, ...(kv ? { kv } : {}) } satisfies AgentsData);
     }
     // What an AI or a key may do (since 0.7.4): its mode, its notebooks (a list of IDs, or null for every one), or both.
     case 'POST /api/agents/rights': {
@@ -170,7 +229,7 @@ async function route(request: Request, url: URL, env: Env, { user, login }: Sess
       if (typeof name !== 'string') throw new Error('Send the key’s name as text.');
       const key = newKey();
       const chosen = isAiMode(mode) ? mode : readOnly === true ? 'read' : 'edit';
-      const made: AccessKey = await library(env).makeKey(user, name, chosen, await fingerprint(key), [me.name, me.login]);
+      const made: AccessKey = await library(env).makeKey(user, name, chosen, await fingerprint(key), [me.name, me.login, ...(await library(env).peopleNames())]);
       return json({ key: made, secret: key });
     }
     case 'POST /api/keys/delete': {
@@ -187,10 +246,11 @@ async function route(request: Request, url: URL, env: Env, { user, login }: Sess
     case 'POST /api/agents/rename': {
       const { id, name } = await body<{ id?: unknown; name?: unknown }>(request);
       if (typeof name !== 'string') throw new Error('Send the new name as text.');
-      await library(env).renameConnection(user, String(id ?? ''), name, [me.name, me.login]);
+      await library(env).renameConnection(user, String(id ?? ''), name, [me.name, me.login, ...(await library(env).peopleNames())]);
       return json({ ok: true });
     }
     case 'GET /api/settings':
+      if (!owner) return json({ error: 'Only the owner of this Quillipi sees its settings.' }, 403);
       return json({ settings: await library(env).settingsView() });
   }
   const archive = /^\/api\/notebooks\/([^/]+)\/archive$/.exec(path);
@@ -207,10 +267,56 @@ async function route(request: Request, url: URL, env: Env, { user, login }: Sess
     const space: Space = to ? { kind: 'org', id: to } : { kind: 'person', id: user };
     return json(await library(env).move(user, decodeURIComponent(move[1]!), space));
   }
-  const org = /^\/api\/orgs\/([^/]+)(\/delete|\/audit)?$/.exec(path);
+  const person = /^\/api\/orgs\/([^/]+)\/people\/([^/]+)(\/remove)?$/.exec(path);
+  if (person && method === 'POST') {
+    const [id, target] = [decodeURIComponent(person[1]!), decodeURIComponent(person[2]!)];
+    if (person[3]) {
+      await library(env).removePerson(user, id, target);
+      return json({ ok: true });
+    }
+    const { role } = await body<{ role?: unknown }>(request);
+    return json(await library(env).setRole(user, id, target, String(role ?? '') as OrgRole));
+  }
+  const cancel = /^\/api\/orgs\/([^/]+)\/invites\/([^/]+)\/cancel$/.exec(path);
+  if (cancel && method === 'POST') {
+    await library(env).cancelInvite(user, decodeURIComponent(cancel[1]!), decodeURIComponent(cancel[2]!));
+    return json({ ok: true });
+  }
+  const org = /^\/api\/orgs\/([^/]+)(\/delete|\/audit|\/people|\/invites|\/link|\/leave)?$/.exec(path);
   if (org) {
     const id = decodeURIComponent(org[1]!);
     if (method === 'GET' && org[2] === '/audit') return json({ entries: await library(env).auditLog(user, id) });
+    // People (since 0.9.1): who is in it, and for its Owners and Admins the invites waiting, each with its link.
+    if (method === 'GET' && org[2] === '/people') {
+      const { people, invites } = await library(env).orgPeople(user, id);
+      return json({ people, ...(invites ? { invites: await Promise.all(invites.map((invite) => orgInvite(env, invite, invite.byName))) } : {}) } satisfies OrgPeople);
+    }
+    if (method === 'POST' && org[2] === '/invites') {
+      const { usernames, role } = await body<{ usernames?: unknown; role?: unknown }>(request);
+      if (!Array.isArray(usernames) || !usernames.every((each) => typeof each === 'string')) throw new Error('Send the GitHub usernames as a list.');
+      if (!isInviteRole(role)) throw new Error('Invite people as Members or Admins.');
+      const logins = [...new Map(usernames.map((each) => each.trim().replace(/^@/, '')).filter(Boolean).map((each) => [each.toLowerCase(), each])).values()];
+      if (!logins.length) throw new Error('Give at least one GitHub username.');
+      if (logins.length > MAX_INVITES_AT_ONCE) throw new Error(`Invite at most ${MAX_INVITES_AT_ONCE} people at once.`);
+      const bad = logins.find((each) => !isGitHubLogin(each));
+      if (bad !== undefined) throw new Error(`“${bad}” isn’t a GitHub username: those have only letters, digits and single hyphens.`);
+      // Only Owners and Admins invite, which is checked again where the invites are kept; asked here
+      // first, so nobody else can make Quillipi look people up on GitHub.
+      const mine = (await library(env).orgsOf(user)).find((each) => each.id === id);
+      if (!mine) throw new Error('No such organization.');
+      if (mine.role !== 'owner' && mine.role !== 'admin') throw new Error(`Only Owners and Admins of ${mine.name} invite people.`);
+      const invitees = await Promise.all(logins.map((each) => lookUp(env, each)));
+      const made = await library(env).invitePeople(user, id, invitees, role);
+      return json({ invites: await Promise.all(made.map((invite) => orgInvite(env, invite, me.name))) });
+    }
+    if (method === 'POST' && org[2] === '/link') {
+      const { reset } = await body<{ reset?: unknown }>(request);
+      return json(await orgInvite(env, await library(env).inviteLink(user, id, reset === true), me.name));
+    }
+    if (method === 'POST' && org[2] === '/leave') {
+      await library(env).leave(user, id);
+      return json({ ok: true });
+    }
     if (method === 'POST' && org[2] === '/delete') {
       const { name } = await body<{ name?: unknown }>(request);
       await library(env).deleteOrg(user, id, String(name ?? ''));
@@ -238,14 +344,68 @@ async function route(request: Request, url: URL, env: Env, { user, login }: Sess
  * (since 0.9.0): /api/n/<name>/… for the person's own, /api/o/<org>/n/<name>/… for an
  * organization's, or by its room, as links from before it moved do. The room hears its own name.
  */
-async function notebookCall(request: Request, path: string, env: Env, user: string): Promise<Response> {
+async function notebookCall(request: Request, path: string, env: Env, { opened, gone }: SessionCheck): Promise<Response> {
   const parsed = notebookPath(path);
   if (!parsed) return json({ error: 'Not found.' }, 404);
-  const opened = await library(env).openFor(user, parsed.address);
+  // Someone who left the organization, or was removed, is told so (since 0.9.1); anyone else, of a notebook they can't see, nothing.
+  if (!opened && gone) return json({ error: gone.how === 'left' ? `You left ${gone.org}, so its notebooks are out of reach.` : `You’re no longer in ${gone.org}: an Owner or Admin removed you.`, gone: true }, 403);
   if (!opened) return json({ error: `No notebook "${parsed.address}".` }, 404);
   const url = new URL(request.url);
   url.pathname = `/api/n/${encodeURIComponent(opened.room)}${parsed.rest}`;
-  return env.NOTEBOOK.get(env.NOTEBOOK.idFromName(opened.room)).fetch(withPerson(new Request(url, request), opened.person));
+  const answer = await env.NOTEBOOK.get(env.NOTEBOOK.idFromName(opened.room)).fetch(withPerson(new Request(url, request), opened.person));
+  // The notebook's address now, so the app can put it in the address bar when it came by an older one (since 0.9.1).
+  if (answer.status === 101 || opened.address === parsed.address) return answer;
+  const moved = new Response(answer.body, answer);
+  moved.headers.set(ADDRESS_HEADER, encodeURIComponent(opened.address));
+  return moved;
+}
+
+/** The header that names a notebook's address now, on the answer to a call made by an older one. */
+export const ADDRESS_HEADER = 'quillipi-address';
+
+/** An invite as People shows it, with its signed link. */
+async function orgInvite(env: Env, invite: InviteRecord, byName: string): Promise<OrgInvite> {
+  return {
+    id: invite.id,
+    kind: invite.kind,
+    ...(invite.kind === 'person' && invite.person && invite.login ? { for: { id: invite.person, login: invite.login, ...(invite.name ? { name: invite.name } : {}) } } : {}),
+    role: invite.role,
+    made: invite.made,
+    ends: invite.ends,
+    by: { id: invite.by, name: byName },
+    link: await inviteLink(env as Served, invite),
+    ...(invite.kind === 'link' ? { joined: invite.joined } : {}),
+  };
+}
+
+/** An invite waiting for the person signed in, as Home shows it. */
+async function waitingInvite(env: Env, { invite, org, by }: InviteView): Promise<WaitingInvite> {
+  return { id: invite.id, org: { id: org.id, slug: org.slug, name: org.name, colour: org.colour }, role: invite.role, by, ends: invite.ends, link: await inviteLink(env as Served, invite) };
+}
+
+/**
+ * A GitHub account to invite, by its username, or why it can't be: none by that name, an
+ * organization rather than a person, or GitHub not answering. Asked with the GitHub App's token
+ * when it is set up, else with no key, which GitHub allows only a few times an hour.
+ */
+async function lookUp(env: Env, login: string): Promise<Invitee> {
+  const found = await findPerson(env, login);
+  if (found.kind === 'missing') throw new Error(`There is no GitHub account @${login}. Check the spelling.`);
+  if (found.kind === 'unknown') throw new Error(`GitHub couldn’t be asked about @${login} just now (${found.reason}). Try again in a minute.`);
+  if (found.kind === 'organization') throw new Error(`@${found.login} is a GitHub organization. Invite people by their own usernames.`);
+  return { id: String(found.id), login: found.login, ...(found.name ? { name: found.name } : {}) };
+}
+
+async function findPerson(env: Env, login: string): Promise<Account> {
+  const { GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey, GITHUB_OWNER: owner } = env;
+  if (appId && privateKey && owner) {
+    try {
+      return (await new GitHubApp({ appId, privateKey, owner, api: env.GITHUB_API }).user(login, new Budget(4))) ?? { kind: 'missing' };
+    } catch (error) {
+      console.warn('Could not look a GitHub account up with the GitHub App; asking without a key:', error);
+    }
+  }
+  return findAccount(login, env.GITHUB_API ? { api: env.GITHUB_API } : {});
 }
 
 /** A notebook's address and the rest of the path in a call to it: `/api/o/acme/n/roadmap/section` → acme/roadmap, /section. */

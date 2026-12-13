@@ -2,9 +2,11 @@
  * The app: it learns which Quillipi serves it (the cloud, with many notebooks, or the laptop, with
  * one), then shows the page the address names inside the frame (frame/Frame.tsx).
  */
+import { Check, Copy } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
-import { AnswerError, LibraryLive, Live, SetupNeeded, SignInNeeded, api, setNotebook, untilAnswered, whichHost } from './api';
+import { AnswerError, type Closed, InviteNeeded, LibraryLive, Live, NoAccess, SetupNeeded, SignInNeeded, api, setNotebook, untilAnswered, whenMoved, whichHost } from './api';
 import { TabBar } from './components/Tabs';
+import { moveDrafts, unsavedWords } from './editor/drafts';
 import { Frame } from './frame/Frame';
 import { HistoryPanel } from './frame/HistoryPanel';
 import { startServiceWorker } from './installable';
@@ -14,7 +16,7 @@ import { Home } from './pages/Home';
 import { OrgSettings } from './pages/OrgSettings';
 import { Overview } from './pages/Overview';
 import { SectionPage } from './pages/SectionPage';
-import { navigate, notebookOf, orgOf, useRoute } from './router';
+import { href, navigate, notebookOf, orgOf, parseRoute, useRoute } from './router';
 import { rememberSpace } from './spaces';
 import { rememberNotebook, useApp, useShelf } from './store';
 import { Button } from './ui/Button';
@@ -45,14 +47,19 @@ export function App() {
         else if (message.type === 'orgs') shelf.setOrgs(message.orgs);
         else if (message.type === 'org') shelf.putOrg(message.org);
         else if (message.type === 'org-removed') shelf.removeOrg(message.id);
-      });
+        // Quillipi closed it on purpose (since 0.9.1): you signed out everywhere, or may not come in any more.
+      }, shelf.setClosed);
     }, setError);
     return () => library?.close();
     // Once per page load: the host doesn't change.
   }, []);
 
+  const closed = useShelf((state) => state.closed);
+  // The notebook open when it closed, if any, whose words not saved yet are offered to copy.
+  const open = useApp((state) => state.notebook);
   if (error) return <Problem error={error} full />;
   if (!host) return <Notice full>Opening…</Notice>;
+  if (closed) return <ClosedNotice closed={closed} notebook={open} full />;
   return (
     <Frame>
       <Page />
@@ -87,6 +94,7 @@ function Page() {
 function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
   const [error, setError] = useState<Error>();
   const [live, setLive] = useState<Live>();
+  const [closed, setClosed] = useState<Closed>();
   const info = useApp((state) => state.info);
   const open = useApp((state) => state.notebook);
 
@@ -95,6 +103,20 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
     useApp.getState().openNotebook(id);
     rememberNotebook(id);
     setError(undefined);
+    setClosed(undefined);
+    // Opened by its address from before it moved, or by its room: the address bar gets the one it has now (since 0.9.1).
+    whenMoved((address) => {
+      if (useApp.getState().notebook !== id || address === id) return;
+      const route = parseCurrent();
+      if (route.page !== 'notebook' && route.page !== 'section') return;
+      // Words this device kept under the old address follow it, so they come back at the new one.
+      try {
+        moveDrafts(localStorage, id, address);
+      } catch {
+        // a browser that keeps nothing kept none
+      }
+      navigate({ ...route, id: address }, { replace: true });
+    });
     const { setInfo, setOnline } = useApp.getState();
     const connection = new Live(id, setOnline);
     setLive(connection);
@@ -125,11 +147,17 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
         setInfo(event.info);
       }
       if (event.type === 'connected' || event.type === 'back') catchUp();
+      // Quillipi closed it on purpose: you left, were removed, or signed out everywhere (since 0.9.1).
+      if (event.type === 'closed') {
+        catchingUp?.abort();
+        setClosed(event);
+      }
     });
     return () => {
       stop();
       catchingUp?.abort();
       connection.close();
+      whenMoved(undefined);
     };
   }, [id]);
 
@@ -150,7 +178,8 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
     return () => clearTimeout(timer);
   }, [id, working, infoAt]);
 
-  if (error) return <Problem error={error} />;
+  if (closed) return <ClosedNotice closed={closed} notebook={id} full={false} />;
+  if (error) return <Problem error={error} notebook={id} />;
   if (!info || !live || open !== id) return <Notice>Opening…</Notice>;
   return (
     <LiveContext.Provider value={live}>
@@ -198,9 +227,88 @@ function NotFound() {
   );
 }
 
+/** The route the address names now, read afresh (for a change made outside React). */
+function parseCurrent() {
+  return parseRoute(location.pathname);
+}
+
+/**
+ * Quillipi closed a page's connection on purpose (since 0.9.1). Signed out everywhere: sign in
+ * again. Out of an organization, or of this Quillipi: why, and any words this device still keeps
+ * that the notebook never got, to copy before going.
+ */
+function ClosedNotice({ closed, notebook, full }: { closed: Closed; notebook?: string; full: boolean }) {
+  if (closed.signedOut) {
+    return (
+      <Notice title="You’re signed out" full={full}>
+        <p>{closed.reason}</p>
+        <p>
+          <a href={`/signin?next=${encodeURIComponent(location.pathname)}`}>Sign in again</a>
+        </p>
+      </Notice>
+    );
+  }
+  return (
+    <Notice title="You can’t open this any more" full={full}>
+      <p>{closed.reason}</p>
+      {notebook && <Unsaved notebook={notebook} />}
+      <p>
+        <a href="/">Go to your Home</a>
+      </p>
+    </Notice>
+  );
+}
+
+/** Words this device keeps that the notebook never got, each section's with Copy (since 0.9.1). */
+function Unsaved({ notebook }: { notebook: string }) {
+  const [copied, setCopied] = useState<string>();
+  let found: { section: string; text: string }[] = [];
+  try {
+    found = unsavedWords(localStorage, notebook);
+  } catch {
+    // a browser that keeps nothing kept none
+  }
+  if (!found.length) return null;
+  return (
+    <div className="mt-2 flex flex-col gap-2 text-left">
+      <p>These words weren’t saved before your access ended. They stay on this device; copy them now:</p>
+      {found.map(({ section, text }) => (
+        <div key={section} className="rounded-xl border border-border bg-surface p-3">
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <span className="truncate text-[12.5px] font-medium text-foreground">{section}</span>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                void navigator.clipboard.writeText(text).then(
+                  () => setCopied(section),
+                  () => setCopied(undefined),
+                )
+              }
+            >
+              {copied === section ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />} {copied === section ? 'Copied' : 'Copy'}
+            </Button>
+          </div>
+          <p className="max-h-32 overflow-y-auto text-[13px] whitespace-pre-wrap text-foreground">{text}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** Why a page couldn't open; `full` when it stands for the whole app, before the frame is drawn. */
-export function Problem({ error, full = false }: { error: Error; full?: boolean }) {
-  if (error instanceof SignInNeeded || error instanceof SetupNeeded) return <Notice full>{error.message}</Notice>;
+export function Problem({ error, full = false, notebook }: { error: Error; full?: boolean; notebook?: string }) {
+  if (error instanceof SignInNeeded || error instanceof SetupNeeded || error instanceof InviteNeeded) return <Notice full>{error.message}</Notice>;
+  // Out of an organization, or of this Quillipi (since 0.9.1): why, and where to go.
+  if (error instanceof NoAccess) {
+    return (
+      <Notice title="You can’t open this any more" full={full}>
+        <p>{error.message}</p>
+        {notebook && <Unsaved notebook={notebook} />}
+        <p>{error.signedOut ? <a href="/signin">Sign in with another account</a> : <a href={href({ page: 'home' })}>Go to your Home</a>}</p>
+      </Notice>
+    );
+  }
   if (error instanceof AnswerError) {
     return (
       <Notice title="Quillipi couldn't open this" full={full}>

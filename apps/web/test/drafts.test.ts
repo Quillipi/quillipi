@@ -5,7 +5,7 @@
  */
 import type { Block } from '@inklog/core';
 import { describe, expect, it } from 'vitest';
-import { Drafts, type Shelf } from '../src/editor/drafts';
+import { Drafts, type Shelf, moveDrafts, unsavedWords } from '../src/editor/drafts';
 
 const p = (id: string, text: string): Block => ({ id, type: 'p', text });
 const DAY = 24 * 60 * 60 * 1000;
@@ -171,5 +171,35 @@ describe('taking drafts back', () => {
     expect(() => drafts.of('inklog', 'plan').drop()).not.toThrow();
     expect(await drafts.toTakeBack('inklog', 'plan')).toEqual([]);
     expect(() => drafts.tidy()).not.toThrow();
+  });
+});
+
+describe('words a notebook never got, when access ends (0.9.1)', () => {
+  it('gives every window’s new and changed words in the notebook, section by section, as plain text', () => {
+    const store = shelf();
+    windowOn(store, 'w1').drafts.of('acme/roadmap', 'plan').keep({ base, blocks: page, pins: [] });
+    windowOn(store, 'w2').drafts.of('acme/roadmap', 'plan').keep({ base, blocks: [...base, p('oooooooo', 'From the phone, **bold**.')], pins: [] });
+    windowOn(store, 'w1').drafts.of('acme/roadmap', 'risks').keep({ base, blocks: base, pins: [] });
+    windowOn(store, 'w1').drafts.of('acme/roadmap-2', 'plan').keep({ base, blocks: page, pins: [] });
+    store.items.set('inklog:draft:acme%2Froadmap:broken:w9', '{not json');
+    expect(unsavedWords(store, 'acme/roadmap')).toEqual([{ section: 'plan', text: 'Quillipi is quick.\n\nNew, offline.\n\nFrom the phone, bold.' }]);
+    expect(unsavedWords(store, 'acme/elsewhere')).toEqual([]);
+  });
+});
+
+describe('drafts of a moved notebook (0.9.1)', () => {
+  it('go under its new address as the app follows it, the newer staying where a window kept both', async () => {
+    let now = 1000;
+    const store = shelf();
+    const at = (time: number) => new Drafts(store, 'w1', async () => new Set(), () => time);
+    at(now).of('acme/roadmap', 'plan').keep({ base, blocks: page, pins: [] });
+    new Drafts(store, 'w2', async () => new Set(), () => now).of('acme/roadmap', 'risks').keep({ base, blocks: page, pins: [] });
+    now = 500;
+    at(now).of('roadmap', 'plan').keep({ base, blocks: base, pins: [] });
+    store.items.set('inklog:draft:acme%2Froadmap:later:w1', JSON.stringify({ format: 2, at: 1 }));
+    moveDrafts(store, 'acme/roadmap', 'roadmap');
+    expect([...store.items.keys()].filter((key) => key.startsWith('inklog:draft:')).sort()).toEqual(['inklog:draft:acme%2Froadmap:later:w1', 'inklog:draft:roadmap:plan:w1', 'inklog:draft:roadmap:risks:w2']);
+    expect((await at(2000).toTakeBack('roadmap', 'plan'))[0]?.blocks).toEqual(page);
+    expect(unsavedWords(store, 'roadmap').map((found) => found.section)).toEqual(['plan', 'risks']);
   });
 });

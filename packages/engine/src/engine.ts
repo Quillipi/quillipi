@@ -401,6 +401,12 @@ interface VisitRecord {
    * was the new chat's, so v0 isn't at work here now for it (since 0.7.3).
    */
   handed?: boolean;
+  /**
+   * The change count at its last map or changes, so map's 'since your last visit' tells each change
+   * once (since 0.9.1). Before, it counted from the last commit the chat saw, so uncommitted work
+   * was told again on every map until someone committed it.
+   */
+  seenN?: number;
 }
 
 /** A commit by someone else that took a chat's changes: which, whose (a maker key), and the blocks, as [section, block]. */
@@ -2486,16 +2492,31 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     return before;
   }
 
-  /** An agent's visit: returns the commit it saw on its last one, and keeps this one's. */
-  noteAgentVisit(agent: AgentRef): string | undefined {
+  /**
+   * An agent's visit: returns the commit it saw on its last one, and how far it had seen then on the
+   * change count (`seen`, since 0.9.1), and keeps this one's.
+   */
+  noteAgentVisit(agent: AgentRef): { commit?: string; seen?: number } {
     const actor = agentActor(agent);
     const key = this.seeAgent(actor);
     // Before 0.6.0 a visit was kept under the agent's name; its first visit since moves it to its key.
     const previous = this.state.seen[key] ?? (actor.visit ? undefined : this.state.seen[actor.agent]);
     if (!actor.visit) delete this.state.seen[actor.agent];
     if (this.head) this.state.seen[key] = this.head;
+    const record = this.state.visits?.[key];
+    const seen = record?.seenN;
+    if (record) record.seenN = this.state.changeCount ?? 0;
     this.repoChanged();
-    return previous;
+    return { ...(previous ? { commit: previous } : {}), ...(seen !== undefined ? { seen } : {}) };
+  }
+
+  /**
+   * Where a block's latest change stands on the change count, while the change log keeps it: for
+   * telling a chat only what changed after it last looked. The arrangement is the section "" and
+   * the block `layout`.
+   */
+  changedAt(section: string, block: string): number | undefined {
+    return this.changeLog.last(section, block)?.n;
   }
 
   // ---------------------------------------------------------------------------

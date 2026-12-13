@@ -14,11 +14,17 @@
  * A click on a notebook's folder opens the notebook. New notebook is one press away in three
  * places: the band, the last folder, and the panel.
  *
- * A new Quillipi shows the Get started card first (GetStarted.tsx): in a copy, turn on updates;
- * then connect an AI app and make the first notebook, until every step is done.
+ * A new Quillipi shows its owner the Get started card first (GetStarted.tsx): in a copy, turn on
+ * updates; then connect an AI app and make the first notebook, until every step is done.
+ *
+ * Since 0.9.1 other people come in: an organization's band shows its people's faces, which open its
+ * People, and Invite for its Owners and Admins; someone who just joined, or has no AI connected yet,
+ * gets a Connect your AI card on top of the organization's Home (chosen from previews on
+ * 2026-12-12); invites waiting for you show on every Home; and your own Home, empty, says your
+ * notebooks there are yours alone.
  */
-import type { NotebookCard, RecentEdit, SectionMark } from '@inklog/core';
-import { ArrowUpDown, Check, ChevronDown, ChevronRight, Ellipsis, FileText, Plus, Search } from 'lucide-react';
+import type { NotebookCard, Org, OrgPerson, RecentEdit, SectionMark, WaitingInvite } from '@inklog/core';
+import { ArrowUpDown, Check, ChevronDown, ChevronRight, Ellipsis, FileText, Mail, Plus, Search, Sparkles, UserPlus, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Notice, Problem } from '../App';
 import { api } from '../api';
@@ -55,6 +61,7 @@ export function Home() {
   const here = useHere();
   const route = useRoute();
   const orgs = useShelf((state) => state.orgs);
+  const me = useShelf((state) => state.me);
   if (error) return <Problem error={error} />;
   // An organization's Home once you are known to be in it.
   if (route.page === 'home' && route.org && !orgs.some((org) => org.slug === route.org)) {
@@ -70,8 +77,9 @@ export function Home() {
     );
   }
   const live = cards.filter((card) => !card.archived && inSpace(card, here));
-  // Get started is about the Quillipi itself, so it is on your own Home.
+  // Get started is about the Quillipi itself, so it is on its owner's own Home.
   const progress = getStarted(cards, aiConnected, updates);
+  const owner = me?.owner !== false;
 
   return (
     <main className="flex min-h-0 flex-1 flex-col">
@@ -83,15 +91,19 @@ export function Home() {
             <p className="text-muted-foreground">Opening…</p>
           ) : (
             <>
-              {here.kind === 'person' && progress.show && <GetStarted progress={progress} updates={updates} firstAi={firstAi} alone={!live.length} />}
+              <InvitesWaiting />
+              {here.kind === 'person' && owner && progress.show && <GetStarted progress={progress} updates={updates} firstAi={firstAi} alone={!live.length} />}
+              {here.kind === 'org' && <ConnectCard org={here.org} />}
               {live.length > 0 ? (
                 <>
                   <RecentlyEdited cards={live} />
                   <Notebooks cards={live} here={here} />
                   <Sections cards={live} />
                 </>
+              ) : here.kind === 'org' ? (
+                <EmptyOrg here={here} />
               ) : (
-                here.kind === 'org' && <EmptyOrg here={here} />
+                !owner && <EmptyYours />
               )}
             </>
           )}
@@ -136,6 +148,12 @@ function SpaceBand({ here }: { here: Here }) {
       </nav>
       <span className="truncate text-[12.5px] text-muted-foreground max-sm:hidden">{orgLine(org)}</span>
       <span className="flex-1" />
+      <BandFaces org={org} />
+      {(org.role === 'owner' || org.role === 'admin') && (
+        <Button variant="outline" onClick={() => useShelf.getState().setInviting(org)}>
+          <UserPlus className="size-4" aria-hidden="true" /> Invite
+        </Button>
+      )}
       <ButtonLink href={href({ page: 'settings', org: org.slug })} onClick={follow} variant="outline">
         <SettingsIcon className="size-4" aria-hidden="true" /> Settings
       </ButtonLink>
@@ -145,6 +163,147 @@ function SpaceBand({ here }: { here: Here }) {
         </Button>
       )}
     </Band>
+  );
+}
+
+/** The faces of who is in an organization, a few, which open its People (since 0.9.1). */
+function BandFaces({ org }: { org: Org }) {
+  const [people, setPeople] = useState<OrgPerson[]>();
+  useEffect(() => {
+    let current = true;
+    api.people(org.id).then(
+      (found) => current && setPeople(found.people),
+      () => current && setPeople(undefined),
+    );
+    return () => {
+      current = false;
+    };
+  }, [org.id, org.members]);
+  if (!people || people.length < 2) return null;
+  const shown = people.slice(0, 4);
+  const more = people.length - shown.length;
+  const to = `${href({ page: 'settings', org: org.slug })}#people`;
+  return (
+    <a
+      href={to}
+      onClick={follow}
+      aria-label={`${people.length} people in ${org.name}. Open People`}
+      title={people.map((person) => person.name).join(', ')}
+      className="flex shrink-0 items-center rounded-full py-0.5 pr-1 pl-0.5 outline-none transition-colors hover:bg-black/[0.04] focus-visible:ring-2 focus-visible:ring-ring max-sm:hidden"
+    >
+      {shown.map((person, index) => (
+        <Face key={person.id} name={person.name} login={person.login} size={28} className={cn(index > 0 && '-ml-2')} />
+      ))}
+      {more > 0 && <span className="-ml-2 grid size-7 place-items-center rounded-full bg-secondary text-[11px] font-semibold text-muted-foreground ring-2 ring-background">+{more}</span>}
+    </a>
+  );
+}
+
+/**
+ * Invites waiting for you to organizations you aren't in yet (since 0.9.1), on every Home until you
+ * answer them on the invite page; Quillipi sends no email, so this is where they show.
+ */
+function InvitesWaiting() {
+  const invites = useShelf((state) => state.invites);
+  if (!invites.length) return null;
+  return (
+    <section aria-label="Invites for you" className="flex flex-col gap-2">
+      {invites.map((invite: WaitingInvite) => (
+        <div key={invite.id} className="flex items-center gap-3 rounded-[18px] border border-brand-tint bg-brand-soft px-4 py-3 max-sm:flex-wrap">
+          <OrgTile org={invite.org} size={34} />
+          <p className="min-w-0 flex-1 text-[13.5px] leading-snug">
+            <strong className="font-semibold">{invite.by}</strong> invited you to join <strong className="font-semibold">{invite.org.name}</strong>, as {invite.role === 'admin' ? 'an Admin' : 'a Member'}.
+          </p>
+          <ButtonLink href={invite.link} variant="primary">
+            <Mail className="size-4" aria-hidden="true" /> Open the invite
+          </ButtonLink>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/**
+ * Connect your AI, on top of an organization's Home (chosen from previews on 2026-12-12): for
+ * someone who just joined (the invite page brings them with ?joined=1) or who has no AI connected
+ * yet. It goes once their first AI connects, or when they close it, remembered on this device.
+ */
+function ConnectCard({ org }: { org: Org }) {
+  const ais = useShelf((state) => state.ais);
+  const [joined] = useState(() => new URLSearchParams(location.search).get('joined') === '1');
+  const key = `inklog:connect-card:${org.id}`;
+  const [closed, setClosed] = useState(() => {
+    try {
+      return localStorage.getItem(key) === 'closed';
+    } catch {
+      return false;
+    }
+  });
+  // The note is for this visit: the address loses it, so a reload doesn't say it again.
+  useEffect(() => {
+    if (joined) history.replaceState(null, '', location.pathname);
+  }, [joined]);
+  const close = () => {
+    setClosed(true);
+    try {
+      localStorage.setItem(key, 'closed');
+    } catch {
+      // a browser that keeps nothing shows it again next time
+    }
+  };
+  if (ais === undefined || (ais > 0 && !joined) || (closed && !joined)) return null;
+  return (
+    <section aria-label="Connect your AI" className="relative overflow-hidden rounded-[22px] border border-border bg-background p-5 shadow-tile">
+      <button type="button" aria-label="Close" onClick={close} className="absolute top-3 right-3 grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground touch:size-11">
+        <X className="size-4" aria-hidden="true" />
+      </button>
+      {joined && (
+        <p className="mb-2 flex items-center gap-1.5 text-[13px] font-semibold text-added" role="status">
+          <Check className="size-4" strokeWidth={2.6} aria-hidden="true" /> You joined {org.name}
+        </p>
+      )}
+      {ais ? (
+        <p className="pr-10 text-[14px] leading-relaxed">
+          Your AIs already connected here see <code className="rounded-md bg-surface px-1.5 py-0.5 text-[13px]">{org.slug}/</code> on their next call: nothing to add.
+        </p>
+      ) : (
+        <>
+          <h2 className="pr-10 text-[16px] font-semibold tracking-[-0.015em]">Connect your AI to {org.name}’s notebooks</h2>
+          <p className="mt-1 text-[13.5px] leading-relaxed text-muted-foreground">
+            The same address as here, <code className="rounded-md bg-surface px-1.5 py-0.5 text-[12.5px] text-foreground">{location.host}/mcp</code>. Your AI then reads and writes them from any chat, with every change carrying its name.
+          </p>
+          <div className="mt-3.5 flex flex-wrap items-center gap-2">
+            <ButtonLink href={href({ page: 'agents' })} onClick={follow} variant="primary">
+              <Sparkles className="size-4" aria-hidden="true" /> Connect your AI
+            </ButtonLink>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** Your own Home with nothing in it yet, for someone who isn't this Quillipi's owner: what is theirs here, and their organizations. */
+function EmptyYours() {
+  const orgs = useShelf((state) => state.orgs);
+  const me = useShelf((state) => state.me);
+  return (
+    <section aria-label="Your own notebooks" className="grid place-items-center rounded-[24px] border border-dashed border-border px-6 py-12 text-center">
+      <h2 className="text-[18px] font-semibold tracking-[-0.015em]">Notebooks of your own</h2>
+      <p className="mt-1.5 max-w-md text-[14px] leading-relaxed text-muted-foreground">
+        Notebooks you make here are yours alone: nobody else in this Quillipi sees them. Everything here is kept in {me?.ownerName ?? 'its owner'}’s Cloudflare and GitHub.
+      </p>
+      <div className="mt-5 flex flex-wrap justify-center gap-2">
+        {orgs.map((org) => (
+          <ButtonLink key={org.id} href={href({ page: 'home', org: org.slug })} onClick={follow} variant="outline">
+            <OrgTile org={org} size={20} /> Open {org.name}
+          </ButtonLink>
+        ))}
+        <Button variant="primary" onClick={create}>
+          <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" /> New notebook
+        </Button>
+      </div>
+    </section>
   );
 }
 

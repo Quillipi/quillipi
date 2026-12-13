@@ -87,11 +87,11 @@ describe('folders on the laptop', () => {
     await engine.flush();
     const stop = watchSections(engine, dir);
     try {
-      // chokidar needs a moment to start watching before it reports changes.
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      // The watcher reports changes only once it has looked at every file.
+      await stop.ready;
       fs.mkdirSync(path.join(dir, 'sections/archive'), { recursive: true });
       git(dir, 'mv', 'sections/overview.md', 'sections/archive/overview.md');
-      for (let waited = 0; engine.info().sections[0]?.folder !== 'archive' && waited < 5000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+      for (let waited = 0; engine.info().sections[0]?.folder !== 'archive' && waited < 15_000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
       expect(engine.info().sections).toMatchObject([{ id: 'overview', folder: 'archive' }]);
       expect(engine.pending()).toEqual([{ ...LAYOUT_CHANGE, change: 'moved', makers: [{ kind: 'person', name: 'Karan' }], by: ['person'], held: false, included: true }]);
     } finally {

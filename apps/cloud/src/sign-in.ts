@@ -1,16 +1,17 @@
 /**
- * Sign-in for the door, letting in one person, from any AI app. workers-oauth-provider is the
- * authorization server that apps talk to (discovery, registration, tokens); this module is its
- * /authorize page and GitHub's callback:
+ * Sign-in for the door, from any AI app. workers-oauth-provider is the authorization server that
+ * apps talk to (discovery, registration, tokens); this module is its /authorize page and GitHub's
+ * callback:
  *
  * 1. GET /authorize shows which app asks and where access will be sent, and what it may do (since
  *    0.7.4), with Continue and Cancel.
  * 2. POST /authorize: on Continue, the browser goes to GitHub, with PKCE, and the mode chosen rides
  *    along in the sign-in's own sealed record, so nothing outside this browser's sign-in can set it.
  * 3. GET /callback: GitHub sends the browser back with a code. The code becomes a GitHub token,
- *    used once to ask who signed in and then dropped. Only GITHUB_USER_ID is let in, and the app
- *    gets its own code. The app's sign-in becomes its connection in the library (library.ts), which
- *    its work is credited to.
+ *    used once to ask who signed in and then dropped. The owner and the people in an organization
+ *    here are let in (since 0.9.1; before, only GITHUB_USER_ID); someone only invited joins first.
+ *    The app gets its own code, and its sign-in becomes its person's connection in the library
+ *    (library.ts), which its work is credited to.
  *
  * Every app reaches GitHub through Quillipi's one GitHub App, so without the consent page a
  * stranger's app could ride on the owner's GitHub session (MCP calls this the confused deputy). The
@@ -20,7 +21,7 @@ import { AuthorizationError, CimdFetchError, type ConsentDescription, type Grant
 import { type AiMode, isAiMode } from '@inklog/core';
 import { type DoorProps, library } from './door.js';
 import type { Env, Served } from './env.js';
-import { type Caller, MAX_AI_NAME, type Via, aiName, isPersonName } from './library.js';
+import { type Caller, MAX_AI_NAME, type Via, aiName, isPersonName, mayEnter } from './library.js';
 import { consentPage, isAppLink, messagePage, pageHeaders } from './pages.js';
 import { base64url } from './session.js';
 import { isSetUp } from './settings.js';
@@ -98,12 +99,18 @@ export function callback(request: Request, env: Served): Promise<Response> {
       return new Response(null, { status: 302, headers });
     }
     const user = await whoSignedIn(env, github, code, data.verifier, callbackUrl(env));
-    if (String(user.id) !== github.userId) {
-      throw new SignInError(403, 'This GitHub account can’t use Quillipi', `Only ${github.login} can. You signed in to GitHub as ${user.login}. Switch accounts on GitHub, then connect again from the app.`);
+    const shelf = library(env);
+    const standing = await shelf.standing(String(user.id));
+    if (standing === 'invited') {
+      throw new SignInError(403, 'Join first', `An invite waits for ${user.login} here. Open ${new URL('/invite', env.PUBLIC_URL).href} to join, then connect again from the app.`);
     }
+    if (!mayEnter(standing)) {
+      throw new SignInError(403, 'This GitHub account isn’t in this Quillipi', `You signed in to GitHub as ${user.login}. Only ${env.OWNER_NAME ?? github.login} and the people in one of this Quillipi’s organizations can connect an AI here. Switch accounts on GitHub, or ask to be invited, then connect again from the app.`);
+    }
+    await shelf.keepPerson({ id: String(user.id), login: user.login, ...(user.name ? { name: user.name } : {}) });
     const app = await oauth.describeConsent(original);
-    // An app may not take a person's name, so its work is never taken for theirs.
-    const agent = agentName(app, [env.OWNER_NAME, github.login, user.login, user.name]);
+    // An app may not take a person's name, anyone's here, so its work is never taken for theirs.
+    const agent = agentName(app, [env.OWNER_NAME, github.login, user.login, user.name, ...(await shelf.peopleNames())]);
     const props: DoorProps = { agent };
     const scope = original.scope.includes(OFFLINE) ? [SCOPE, OFFLINE] : [SCOPE];
     // The app's connection, with where it signs in from and, if it is new, what it may do; and for
@@ -130,7 +137,7 @@ async function consent(request: Request, env: Served, github: GitHubSignIn): Pro
   // Described before the consent begins, so an app that can't be looked up leaves nothing stored.
   const app = await oauth.describeConsent(authRequest);
   const { handle, headers } = await oauth.beginConsent(authRequest);
-  return new Response(consentPage(app, handle, github.login), { headers: pageHeaders(headers, [githubWeb(env), app.redirectUri]) });
+  return new Response(consentPage(app, handle, env.OWNER_NAME ?? github.login), { headers: pageHeaders(headers, [githubWeb(env), app.redirectUri]) });
 }
 
 async function decide(request: Request, env: Served, github: GitHubSignIn): Promise<Response> {
@@ -148,18 +155,32 @@ async function decide(request: Request, env: Served, github: GitHubSignIn): Prom
   const mode: AiMode = isAiMode(chosen) ? chosen : 'edit';
   const { state, headers } = await oauth.beginUpstream(approved.request, { data: { verifier, mode }, headers: approved.headers });
   const authorizeAt = new URL('/login/oauth/authorize', githubWeb(env));
+  const login = await loginHint(env, github);
   authorizeAt.search = new URLSearchParams({
     client_id: github.clientId,
     redirect_uri: callbackUrl(env),
     state,
     code_challenge: await pkceChallenge(verifier),
     code_challenge_method: 'S256',
-    login: github.login, // GitHub suggests the right account
+    ...(login ? { login } : {}),
     allow_signup: 'false',
   }).toString();
   headers.set('location', authorizeAt.href);
   return new Response(null, { status: 302, headers });
 }
+
+/**
+ * The account GitHub is asked to suggest at sign-in: the owner's while nobody else can come in, as
+ * before 0.9.1; once other people can, none, since anyone of them may be signing in.
+ */
+export async function loginHint(env: Env, github: GitHubSignIn): Promise<string | undefined> {
+  try {
+    return (await library(env).alone()) ? github.login : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 
 /**
  * Trades GitHub's code for a GitHub token and asks GitHub whose it is. The token isn't kept.

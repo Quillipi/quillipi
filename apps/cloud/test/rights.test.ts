@@ -140,7 +140,7 @@ describe('what a connection may do, in the library', () => {
     expect(library.kvToday()).toMatchObject({ reads: 1, writes: 0 });
   });
 
-  it('comes to a library from 0.7.3 as two columns and two tables, leaving its storage version at 2', async () => {
+  it('comes to a library from 0.7.3 as two columns and two tables, which every release since opens the same way', async () => {
     const sql = nodeSql();
     sql.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     sql.exec("INSERT INTO settings (key, value) VALUES ('storage', '2')");
@@ -152,7 +152,8 @@ describe('what a connection may do, in the library', () => {
     const { library } = await shelf(undefined, sql);
     expect(library.access(chatgpt)).toMatchObject({ mode: 'edit' });
     expect(library.keys(OWNER)).toEqual([expect.objectContaining({ id: 'n8nkey22', mode: 'read' })]);
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '2' }]);
+    // Modes alone left it at 2; 0.9.1 raises it to 3 when people can join.
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '3' }]);
     // A list it can't read gives no notebook, never every one.
     sql.exec("UPDATE connections SET notebooks = 'not json' WHERE id = 'chatgpt2'");
     expect(library.access(chatgpt)).toMatchObject({ notebooks: [] });

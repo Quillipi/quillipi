@@ -105,7 +105,7 @@ describe('signing the browser in', () => {
     expect(html).toContain('Continue with GitHub');
     expect(html).toContain('<title>Sign in to Quillipi</title>');
     expect(html).toContain('<span>Quillipi</span>');
-    expect(html).toContain('This Quillipi belongs to OctoCat.');
+    expect(html).toContain('This Quillipi belongs to The Octocat.');
     expect(html).toContain('value="/n/gym-rollup"');
     expect(page.headers.get('content-security-policy')).toContain("form-action 'self' https://github.com");
 
@@ -124,7 +124,7 @@ describe('signing the browser in', () => {
     // GitHub's token was used once, to ask who signed in.
     expect(a.github.requests).toEqual(['POST /login/oauth/access_token', 'GET /user']);
 
-    expect(await (await browser.open('/api/me')).json()).toEqual({ login: 'OctoCat', name: 'The Octocat', github: 'octo-notebooks', id: '583231' });
+    expect(await (await browser.open('/api/me')).json()).toEqual({ login: 'OctoCat', name: 'The Octocat', github: 'octo-notebooks', id: '583231', owner: true, ownerName: 'The Octocat' });
     // Signed in, the sign-in page goes straight on.
     expect((await browser.open('/signin?next=%2Fagents')).headers.get('location')).toBe('/agents');
   });
@@ -136,7 +136,7 @@ describe('signing the browser in', () => {
       const browser = new Browser(a);
       const back = await browser.signIn();
       expect(back.status).toBe(403);
-      expect(await back.text()).toContain(`You’re signed in to GitHub as ${account.login}. Only OctoCat can use this Quillipi.`);
+      expect(await back.text()).toContain(`You’re signed in to GitHub as ${account.login}. Only The Octocat and the people invited to one of this Quillipi’s organizations can come in.`);
       expect(browser.cookies.size).toBe(0);
     }
   });
@@ -253,7 +253,7 @@ describe('signing the browser in', () => {
 
     const browser = new Browser(a);
     expect((await browser.signIn('/agents')).headers.get('location')).toBe('/agents');
-    expect(await (await browser.open('/api/me')).json()).toEqual({ login: 'OctoCat', name: 'The Octocat', github: 'octo-notebooks', id: '583231' });
+    expect(await (await browser.open('/api/me')).json()).toEqual({ login: 'OctoCat', name: 'The Octocat', github: 'octo-notebooks', id: '583231', owner: true, ownerName: 'The Octocat' });
     expect(await (await browser.post('/api/notebooks', { title: 'Gym rollup' })).json()).toMatchObject({ id: 'gym-rollup', createdBy: 'The Octocat' });
 
     const { settings } = (await (await browser.open('/api/settings')).json()) as { settings: SettingView[] };
@@ -298,8 +298,10 @@ describe('the session cookie', () => {
     const other = valueOf(await sessionCookie({ user: '583231', login: 'OctoCat' }, { ...env, SESSION_SECRET: `${SECRET}-other` } as Env, now));
     expect(await readSession(withCookie(other), env, now)).toBeUndefined();
     expect(await readSession(withCookie(value), env, now + 91 * 24 * 60 * 60 * 1000)).toBeUndefined();
+    // Another account's genuine cookie is read: whether they may still come in is the library's to say (since 0.9.1).
     const someoneElse = await seal({ user: '1234', login: 'x', issued: now, expires: now + 1e9 }, SECRET);
-    expect(await readSession(withCookie(someoneElse), env, now)).toBeUndefined();
+    expect(await readSession(withCookie(someoneElse), env, now)).toMatchObject({ session: { user: '1234' } });
+    expect(await readSession(withCookie(await seal({ user: 'not a number', login: 'x', issued: now, expires: now + 1e9 }, SECRET)), env, now)).toBeUndefined();
     expect(await readSession(withCookie('garbage'), env, now)).toBeUndefined();
     expect(await unseal('a.b.c', SECRET)).toBeUndefined();
   });
@@ -361,7 +363,7 @@ describe("the app's calls", () => {
     expect(await (await browser.post('/api/notebooks', { title: '   ' })).json()).toEqual({ error: 'A new notebook needs a title.' });
 
     const first = (await (await browser.open('/api/home')).json()) as { me: unknown; cards: { id: string }[]; lastVisit?: number; default?: string };
-    expect(first.me).toEqual({ login: 'OctoCat', name: 'The Octocat', github: 'octo-notebooks', id: '583231' });
+    expect(first.me).toEqual({ login: 'OctoCat', name: 'The Octocat', github: 'octo-notebooks', id: '583231', owner: true, ownerName: 'The Octocat' });
     expect(first.cards.map((card) => card.id).sort()).toEqual(['gym-rollup', 'gym-rollup-2']);
     expect(first.lastVisit).toBeUndefined();
     expect(first.default).toBe('gym-rollup');

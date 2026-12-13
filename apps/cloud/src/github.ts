@@ -132,6 +132,20 @@ export class GitHubApp {
     return token;
   }
 
+  /**
+   * A GitHub account by its username, asked with the App's token for its organization (since
+   * 0.9.1): inviting people looks them up this way, counted against the App's own requests rather
+   * than the few an address may make with no key. Undefined when there is no such account.
+   */
+  async user(login: string, budget: Budget): Promise<Found | undefined> {
+    const token = await this.organizationToken(budget);
+    const found = await this.call(budget, 'GET', `/users/${encodeURIComponent(login)}`, { token, accept: [404] });
+    if (found.status === 404) return undefined;
+    const body = found.body as { id?: unknown; login?: unknown; name?: unknown; type?: unknown } | undefined;
+    if (typeof body?.id !== 'number' || typeof body.login !== 'string') throw new GitHubError(`GitHub didn't say who @${login} is.`);
+    return { kind: body.type === 'Organization' ? 'organization' : 'user', id: body.id, login: body.login, ...nameOf(body.name) };
+  }
+
   /** The Git Data API on one notebook repo. */
   repo(repo: string, budget: Budget): RepoClient {
     return new RepoClient(this, repo, budget);
@@ -318,7 +332,19 @@ export interface GitHubAccess {
 }
 
 /** A GitHub account by its name, as GitHub spells it, or what kept Quillipi from finding it. */
-export type Account = { kind: 'organization' | 'user'; login: string; id: number } | { kind: 'missing' } | { kind: 'unknown'; reason: string };
+export type Account = Found | { kind: 'missing' } | { kind: 'unknown'; reason: string };
+
+/** A GitHub account that was found: an organization or a person, with the name its profile shows, if any (since 0.9.1). */
+export interface Found {
+  kind: 'organization' | 'user';
+  login: string;
+  id: number;
+  name?: string;
+}
+
+function nameOf(name: unknown): { name?: string } {
+  return typeof name === 'string' && name.trim() ? { name: name.trim() } : {};
+}
 
 /**
  * Looks an account up in GitHub's public API, with no key: an organization, a person, or no one.
@@ -332,11 +358,11 @@ export async function findAccount(name: string, access: GitHubAccess = {}): Prom
     return { kind: 'unknown', reason: error instanceof Error ? error.message : String(error) };
   }
   if (response.status === 404) return { kind: 'missing' };
-  const body = (await response.json().catch(() => undefined)) as { login?: unknown; id?: unknown; type?: unknown; message?: unknown } | undefined;
+  const body = (await response.json().catch(() => undefined)) as { login?: unknown; id?: unknown; type?: unknown; name?: unknown; message?: unknown } | undefined;
   if (!response.ok || typeof body?.login !== 'string' || typeof body.id !== 'number') {
     return { kind: 'unknown', reason: `GitHub answered ${response.status}${typeof body?.message === 'string' ? `: ${body.message}` : ''}` };
   }
-  return { kind: body.type === 'Organization' ? 'organization' : 'user', login: body.login, id: body.id };
+  return { kind: body.type === 'Organization' ? 'organization' : 'user', login: body.login, id: body.id, ...nameOf(body.name) };
 }
 
 /** A GitHub App as GitHub hands it over at the end of the manifest flow, with its keys. */

@@ -5,7 +5,7 @@
 import type { Block } from './blocks.js';
 import type { Change } from './diff.js';
 import type { TreeItem } from './layout.js';
-import type { Org, Space } from './spaces.js';
+import type { Org, PeopleNews, Space, WaitingInvite } from './spaces.js';
 
 export type Author = 'person' | 'agent';
 
@@ -474,6 +474,14 @@ export interface Me {
   id?: string;
   /** The GitHub organization that holds the notebooks' repos. */
   github: string;
+  /**
+   * Whether they own this Quillipi (since 0.9.1): its settings, its updates, its Workers KV and
+   * adding notebooks from GitHub are theirs. Missing from a Quillipi before 0.9.1, where only the
+   * owner could sign in.
+   */
+  owner?: boolean;
+  /** The owner's name, for the people they invited ("Karan Bhutak's Quillipi"). */
+  ownerName?: string;
 }
 
 /** Everything Home draws, in one request. */
@@ -494,6 +502,12 @@ export interface HomeData {
   rights?: RightsChange[];
   /** The organizations the person is in (since 0.9.0); `cards` holds their notebooks too, each with its space. */
   orgs?: Org[];
+  /** Invites waiting for this person, to organizations they aren't in yet (since 0.9.1). */
+  invites?: WaitingInvite[];
+  /** People who joined or left an organization they manage since the last visit, for the bell (since 0.9.1). */
+  people?: PeopleNews[];
+  /** How many of this person's AI apps and access keys can use the notebooks now, for an organization's Connect your AI card (since 0.9.1). */
+  ais?: number;
 }
 
 /** A copy's update check: its GitHub repository, and whether its last build found the workflow there. */
@@ -552,8 +566,8 @@ export interface AgentsData {
   keys: AccessKey[];
   /** The latest changes to what AIs may do, newest first (since 0.7.4). */
   rights: RightsChange[];
-  /** This Quillipi's Workers KV operations today, UTC (since 0.7.4). */
-  kv: KvUsage;
+  /** This Quillipi's Workers KV operations today, UTC (since 0.7.4): for its owner only (since 0.9.1), whose Cloudflare plan it is. */
+  kv?: KvUsage;
 }
 
 // ---------------------------------------------------------------------------
@@ -617,6 +631,14 @@ export interface KvUsage {
 
 /** Workers KV's free plan, a day: Cloudflare stops operations of a kind past its limit until 00:00 UTC. */
 export const KV_FREE_A_DAY: Readonly<Record<Exclude<keyof KvUsage, 'day'>, number>> = { reads: 100_000, writes: 1_000, deletes: 1_000, lists: 1_000 };
+
+/**
+ * Why Quillipi closed a live connection, as its close code (since 0.9.1): the person signed out
+ * everywhere, or lost access, by leaving, being removed or being let in no more. The app then stops
+ * reconnecting and says why, keeping unsaved words on the device, rather than trying again forever.
+ */
+export const CLOSE_SIGNED_OUT = 4401;
+export const CLOSE_NO_ACCESS = 4403;
 
 /**
  * What the library tells Home's live connection: every card the person may see when it connects,

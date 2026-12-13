@@ -23,10 +23,11 @@ describe('AI instructions on a laptop', () => {
     const engine = await openFolder(dir);
     const stop = watchSections(engine, dir);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      // The watcher sees edits only once it has looked at every file.
+      await stop.ready;
       const file = path.join(dir, 'AGENTS.md');
       fs.writeFileSync(file, `${fs.readFileSync(file, 'utf8')}\nWrite completely and correctly.\n`);
-      for (let waited = 0; !engine.instructions() && waited < 5000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+      for (let waited = 0; !engine.instructions() && waited < 15_000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
       expect(engine.instructions()).toBe('Write completely and correctly.');
       expect(engine.pending()).toEqual([{ ...INSTRUCTIONS_CHANGE, change: 'modified', makers: [{ kind: 'person', name: 'Karan' }], by: ['person'], held: false, included: true }]);
       expect(await runTool(engine, 'Claude via Claude Code', 'map', {})).toMatch(/^Instructions from Karan[\s\S]*Write completely and correctly\./);
