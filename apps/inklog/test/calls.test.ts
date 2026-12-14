@@ -4,15 +4,15 @@ import { runTool } from '@inklog/engine';
 import { type CallRecord, SESSION_GAP_MS, readCalls, renderCalls, sessionsOf } from '@inklog/engine';
 import { Engine } from '@inklog/engine';
 import { RepoFiles } from '../src/repo.js';
-import { initFolder, openFolder } from '../src/setup.js';
-import { tempFolder } from './helpers.js';
+import { initFolder } from '../src/setup.js';
+import { openNotebook, tempFolder } from './helpers.js';
 
 const AGENT = 'Claude via claude.ai';
 
 async function openNew(): Promise<Engine> {
   const dir = path.join(tempFolder(), 'notebook');
   await initFolder(dir, { name: 'Karan', email: 'karan@example.com' });
-  return openFolder(dir);
+  return openNotebook(dir);
 }
 
 function call(at: number, tool: string, returned: number, agent = AGENT, extra: Partial<CallRecord> = {}): CallRecord {

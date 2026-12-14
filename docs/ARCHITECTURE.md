@@ -833,6 +833,13 @@ each AI call       grant or key (its person) ──► library.access ──► 
   in, Join or Not now are forms posted with Quillipi's own `Origin`. The page's
   `Content-Security-Policy` allows GitHub's avatars and a form that ends at GitHub. `/invite` lists
   the invites waiting for the signed-in person, or opens the only one.
+- **The GitHub App must be public** (since 0.9.2). GitHub lets only the members of the account
+  that owns a private App sign in to it, and answers anyone else with its 404, so new copies make
+  it public, and the owner of an older one sees, on People and in the Invite dialog, a notice
+  linking to the App's Advanced settings (`OrgPeople.githubApp`). Quillipi learns the App's slug
+  and owner from `GET /app` and asks `GET /apps/{slug}` without a key, which GitHub answers only
+  for public Apps (`GitHubApp.visibility`); the answer is kept in the library, asked again after a
+  minute while private and a day once public, and nothing is said when GitHub can't be asked.
 - **Who signs in.** The browser's sign-in (`app-sign-in.ts`) lets in the owner, people in an
   organization, those an invite waits for (sent to `/invite`) and anyone coming back from a valid
   invite link (`inviteLetsIn`); anyone else gets a page saying whose Quillipi it is. An AI's sign-in
@@ -934,8 +941,10 @@ editor's files and its sockets.
   the notebook or changes its line or colour, committed at once on its own, like renaming a
   repository, leaving anything uncommitted as it was.
 
-The engine reaches files and history only through `NotebookStore` (`store.ts`). On a laptop
-that is a folder with Git (`RepoFiles`); in the cloud it is SQLite in a Durable Object. Every
+The engine reaches files and history only through `NotebookStore` (`store.ts`). On a laptop that is
+a folder with Git (`RepoFiles`), which writes a file through a temporary file and a rename, so a
+crash never leaves half a file; each write has a temporary file of its own (since 0.9.2), so two
+writers of one file never take each other's. In the cloud it is SQLite in a Durable Object. Every
 store passes the same contract tests, every store gives Git's own blob, tree and commit IDs
 (checked against the real git program), and the engine's tests run both on a folder and in memory.
 
@@ -1553,7 +1562,9 @@ The setup is one page that ticks off four steps, sent by the Worker with no scri
    `github.com/organizations/<org>/settings/apps/new` with the setup's `state`; GitHub shows the
    App filled in, the person presses Create, and GitHub returns to `GET /setup/app` with a one-time
    code that Quillipi trades for the App's ID, keys and owner (`appFromManifest`). The App is
-   private, with no webhook, Contents write, Metadata read and Repository creation write, three
+   public (private before 0.9.2: since 2025-06-24 GitHub lets only the members of the account that
+   owns a private App sign in to it, so the people invited to an organization couldn't), with no
+   webhook, Contents write, Metadata read and Repository creation write, three
    callbacks (`/callback`, `/signin/callback`, `/setup/callback`), `setup_url` `/setup/installed`
    and `setup_on_update`. Quillipi checks the App belongs to the organization, and that its
    permissions let it make repos (`canMakeRepos`); if not, the page links to the App's permissions
@@ -1815,6 +1826,7 @@ are remembered per notebook in local storage.
 | Only the owner makes organizations (since 0.9.1) | Everything runs in the owner's Cloudflare and GitHub accounts, so someone invited can't bring in people the owner never chose |
 | Invite links signed, not stored; Reset raises a version (since 0.9.1) | Nothing secret is kept, so a copy of the database lets nobody in, and one Reset stops every copy of a link at once |
 | A link makes only Members; Members don't invite (since 0.9.1) | A link can travel further than meant; who may manage people is chosen by name |
+| The GitHub App is public (since 0.9.2) | GitHub lets only its owning organization's members sign in to a private App; public lets the people invited sign in, and anyone else signing in or installing it gets nothing here |
 | AI instructions for every notebook are each person's (since 0.9.1) | One person's rules shouldn't steer another's AI; an organization's own instructions come with T4 |
 | Settings kept in the library, a Worker variable winning when it holds a value | A fresh deploy works with no file to edit, the public repo holds nobody's values, and anyone can still keep a key as a Worker secret |
 | Renaming a notebook is a commit of its own | The title lives in `inklog.json` so it travels with the history; committing it at once, like renaming a repository, says when it was called what and leaves other work uncommitted |
@@ -1846,7 +1858,15 @@ are remembered per notebook in local storage.
   the MCP protocol end to end, and remote access as Claude uses it, driven by the MCP SDK's own
   OAuth client. Tests on real Git and the watcher can need more than Vitest's usual 5 seconds on a
   busy Windows machine, so every test has 30 (`vitest.config.ts`, since 0.9.1), and the watcher's
-  tests write only once it is ready (`watchSections(...).ready`), not after a fixed wait.
+  tests write only once it is ready (`watchSections(...).ready`), not after a fixed wait. A
+  one-way signal, such as the editor's typing signal, is waited for by what it changes
+  (`engine.hereNow`), and a check of what a live connection got leaves out the notebook's info,
+  which comes 200 ms after any change, such as an AI's first call (since 0.9.2). Tests open
+  notebooks with `openNotebook` (`test/helpers.ts`), which saves what each engine still holds
+  before the test's folders are deleted, as Quillipi does on exit: a save still waiting would come
+  during or after the deletion and make the folder again. A test that opens a folder a second time
+  saves the first engine first, as a restart does, so one engine writes a folder at a time, as in
+  the laptop program (since 0.9.2).
 - `apps/cloud/test`: the cloud's store against the same contract on `node:sqlite`, the Worker's
   routes, sign-in and `/mcp` end to end (the MCP SDK's own OAuth client, a browser that keeps
   cookies, GitHub's side of sign-in with PKCE checked, and KV in memory, in `apps.ts`), including
@@ -2033,7 +2053,9 @@ are remembered per notebook in local storage.
   Quillipi's own page, Acme's Home), a stranger refused but let in by the link until Reset, an
   invite for someone else, sessions ended at once, the reason a notebook is out of reach, the new
   address after a move, the invites waiting and Not now, the sign-in limits for someone let in no
-  more, and a member's AI connecting as them and refused once they are out.
+  more, and a member's AI connecting as them and refused once they are out; since 0.9.2 a private
+  GitHub App stopping invited people at GitHub, as the stand-in GitHub now does, with the owner's
+  notice until the App is public.
   `packages/engine/test/visits.test.ts` has `map` telling each change once, and a visit kept by
   0.9.0. `apps/web/test` has the live connection stopping on 4401 and 4403 (`live.test.ts`), the
   words a notebook never got and drafts following a moved notebook (`drafts.test.ts`), the bell's

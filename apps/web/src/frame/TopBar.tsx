@@ -16,6 +16,7 @@ import { install, update, useInstall } from '../installable';
 import { cn } from '../lib/cn';
 import { homeNews, localClock, nextHoldEnd, notebookNews } from '../news';
 import { navigate, notebookOf, useRoute } from '../router';
+import { signOut } from '../sign-out';
 import { useApp, useShelf } from '../store';
 import { Button } from '../ui/Button';
 import { Dialog, DialogActions } from '../ui/Dialog';
@@ -220,20 +221,4 @@ export function Account() {
       )}
     </>
   );
-}
-
-/** Signing out is a form posted from Quillipi itself, so another site can't do it; `everywhere` ends every other session too (since 0.9.1). */
-function signOut(everywhere = false): void {
-  const form = document.createElement('form');
-  form.method = 'post';
-  form.action = '/signout';
-  if (everywhere) {
-    const field = document.createElement('input');
-    field.type = 'hidden';
-    field.name = 'everywhere';
-    field.value = '1';
-    form.append(field);
-  }
-  document.body.append(form);
-  form.submit();
 }

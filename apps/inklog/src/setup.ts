@@ -65,6 +65,9 @@ export async function importMarkdown(from: string, dir: string): Promise<{ impor
     const engine = await openFolder(dir);
     await engine.flush(); // writes the files back in Quillipi's format, with IDs
     await engine.commit(`Import ${imported.length} document${imported.length === 1 ? '' : 's'}`);
+    // And the commit's local state, so the import is finished when it returns: a save left waiting
+    // would come 200 ms later, while whatever opens the folder next is writing it too.
+    await engine.flush();
   }
   return { imported, skipped };
 }

@@ -220,6 +220,8 @@ function libraryStub(library: Library) {
     leave: (...args: Parameters<Library['leave']>) => library.leave(...args),
     peopleNews: async (...args: Parameters<Library['peopleNews']>) => library.peopleNews(...args),
     aiConnected: async () => library.aiConnected(),
+    appVisibility: async () => library.appVisibility(),
+    keepAppVisibility: async (seen: Parameters<Library['keepAppVisibility']>[0]) => library.keepAppVisibility(seen),
     firstAi: async () => library.firstAi(),
     noteAiConnected: async (name?: string) => library.noteAiConnected(name),
     startSetup: async (record: Parameters<Library['startSetup']>[0]) => library.startSetup(record),

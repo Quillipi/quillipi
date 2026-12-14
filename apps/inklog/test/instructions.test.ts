@@ -5,9 +5,9 @@ import path from 'node:path';
 import { INSTRUCTIONS_CHANGE } from '@inklog/core';
 import { runTool } from '@inklog/engine';
 import { describe, expect, it } from 'vitest';
-import { initFolder, openFolder } from '../src/setup.js';
+import { initFolder } from '../src/setup.js';
 import { watchSections } from '../src/watch.js';
-import { tempFolder } from './helpers.js';
+import { openNotebook, tempFolder } from './helpers.js';
 
 const KARAN = { name: 'Karan', email: 'karan@example.com' };
 
@@ -20,7 +20,7 @@ describe('AI instructions on a laptop', () => {
     const dir = path.join(tempFolder(), 'gyms');
     await initFolder(dir, KARAN);
     expect(fs.readFileSync(path.join(dir, '.gitattributes'), 'utf8')).toContain('* text=auto eol=lf');
-    const engine = await openFolder(dir);
+    const engine = await openNotebook(dir);
     const stop = watchSections(engine, dir);
     try {
       // The watcher sees edits only once it has looked at every file.

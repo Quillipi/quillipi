@@ -10,8 +10,8 @@ import { runTool } from '@inklog/engine';
 import { Engine } from '@inklog/engine';
 import { createMcpServer } from '@inklog/engine';
 import { APP_HEADERS, type Server, startServer } from '../src/server.js';
-import { initFolder, openFolder } from '../src/setup.js';
-import { tempFolder } from './helpers.js';
+import { initFolder } from '../src/setup.js';
+import { openNotebook, tempFolder } from './helpers.js';
 
 const running: { server: Server; engine: Engine }[] = [];
 afterEach(async () => {
@@ -24,7 +24,7 @@ afterEach(async () => {
 async function start() {
   const dir = path.join(tempFolder(), 'docs');
   await initFolder(dir, { name: 'Karan', email: 'karan@example.com' });
-  const engine = await openFolder(dir);
+  const engine = await openNotebook(dir);
   const webRoot = tempFolder();
   fs.writeFileSync(path.join(webRoot, 'index.html'), '<!doctype html><title>Quillipi</title>');
   const server = await startServer(engine, { port: 4600 + Math.floor(Math.random() * 300), webRoot, notebook: 'docs' });
@@ -180,15 +180,19 @@ describe('server', () => {
     const { engine, base, cookie } = await start();
     const editor = await live(base, cookie);
     const [heading] = engine.section('overview')!.blocks;
+    const hash = blockHash(heading!);
     editor.socket.send(JSON.stringify({ type: 'typing', section: 'overview', blocks: [heading!.id] }));
-    const replace = { path: 'overview', ops: [{ op: 'replace', id: heading!.id, base: blockHash(heading!), text: 'Renamed' }] };
-    let reply = '';
-    for (let i = 0; i < 50 && !reply.includes('typing'); i++) {
-      reply = await runTool(engine, 'Claude via Claude Code', 'patch', replace);
-      if (!reply.includes('typing')) await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    expect(reply).toBe(`✗ ^${heading!.id}: Karan is typing in it now, so nothing changed. Try again in a few seconds, or edit other blocks.`);
-    expect(editor.messages).toEqual([]);
+    // Nothing answers the signal, so wait until the notebook has heard it: on a slow computer that
+    // takes a while, and an AI that calls before then may change the block, as it should.
+    await until(() => engine.hereNow('Claude via Claude Code').includes('Karan typing in overview'));
+    const replace = { path: 'overview', ops: [{ op: 'replace', id: heading!.id, base: hash, text: 'Renamed' }] };
+    expect(await runTool(engine, 'Claude via Claude Code', 'patch', replace)).toBe(
+      `✗ ^${heading!.id}: Karan is typing in it now, so nothing changed. Try again in a few seconds, or edit other blocks.`,
+    );
+    expect(blockHash(engine.section('overview')!.blocks[0]!)).toBe(hash);
+    // The notebook's info may come at any time (an AI's first call is news for the editor, 200 ms
+    // later), but nothing else does.
+    expect(editor.messages.filter((message) => message.type !== 'repo')).toEqual([]);
     const conflict = await fetch(`${base}/api/n/docs/conflict?id=nope`, { headers: { cookie } });
     expect(await conflict.json()).toEqual({ error: 'That version is no longer kept.' });
     editor.socket.close();
@@ -210,7 +214,7 @@ describe('MCP', () => {
   it('lists the tools with instructions and answers calls', async () => {
     const dir = path.join(tempFolder(), 'docs');
     await initFolder(dir, { name: 'Karan', email: 'karan@example.com' });
-    const engine = await openFolder(dir);
+    const engine = await openNotebook(dir);
     const server = createMcpServer({ call: (name, args, agent) => runTool(engine, agent, name, args) }, '0.1.0');
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: 'claude-code', version: '1.0.0' });

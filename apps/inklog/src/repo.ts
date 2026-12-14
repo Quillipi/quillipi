@@ -14,6 +14,9 @@ interface TreeFile {
   mode: string;
 }
 
+/** How many temporary files this process has made, so each write's has a number of its own. */
+let temporaries = 0;
+
 /** A notebook as a folder of files with Git history: the store on a laptop. */
 export class RepoFiles implements NotebookStore {
   constructor(readonly dir: string) {}
@@ -45,9 +48,7 @@ export class RepoFiles implements NotebookStore {
 
   /**
    * Writes through a temporary file and a rename, so a crash never leaves half a file. Writes to one
-   * file go one after another, in the order asked, and the last one asked for is what stays: they
-   * share its temporary file, so two at once had the first rename take it and the second fail with
-   * ENOENT (seen on Windows, 2026-12-06, when a commit and a flush both saved .inklog/state.json).
+   * file go one after another, in the order asked, so the last one asked for is what stays.
    */
   async write(rel: string, content: string | Uint8Array): Promise<void> {
     const file = this.full(rel);
@@ -63,19 +64,21 @@ export class RepoFiles implements NotebookStore {
   /** Each file's last write, waiting or under way. */
   private readonly writing = new Map<string, Promise<void>>();
 
+  /**
+   * Each write has a temporary file of its own. With one per file, two writers shared it and the
+   * first rename took the other's file, failing it with ENOENT: on Windows, a commit and a flush
+   * (2026-12-06, before the queue above), then two engines on one folder (2026-12-14).
+   */
   private async writeNow(file: string, content: string | Uint8Array): Promise<void> {
     await fsp.mkdir(path.dirname(file), { recursive: true });
-    const temporary = `${file}.${process.pid}.tmp`;
-    await fsp.writeFile(temporary, content);
-    // On Windows, a virus scanner or search indexer can hold a file for a moment; try again briefly.
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await fsp.rename(temporary, file);
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (attempt === 5 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 40 * attempt));
-      }
+    const temporary = `${file}.${process.pid}-${++temporaries}.tmp`;
+    try {
+      await fsp.writeFile(temporary, content);
+      await renameOver(temporary, file);
+    } catch (error) {
+      // Left behind, it would show in Git as a new file. The write's own error is the one to report.
+      await fsp.rm(temporary, { force: true }).catch(() => {});
+      throw error;
     }
   }
 
@@ -227,5 +230,21 @@ export class RepoFiles implements NotebookStore {
     const key = (entry: (typeof entries)[number]) => (entry.type === 'tree' ? `${entry.path}/` : entry.path);
     entries.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
     return git.writeTree({ fs, dir: this.dir, tree: entries });
+  }
+}
+
+/**
+ * Puts a temporary file in a file's place. On Windows, a virus scanner or search indexer can hold a
+ * file for a moment; try again briefly.
+ */
+async function renameOver(temporary: string, file: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fsp.rename(temporary, file);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt === 5 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 40 * attempt));
+    }
   }
 }

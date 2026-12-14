@@ -8,6 +8,7 @@
 import { CLOSE_NO_ACCESS, CLOSE_SIGNED_OUT } from '@inklog/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { callTool } from '../src/door.js';
+import { appSettingsUrl } from '../src/github.js';
 import { inviteAt, inviteToken } from '../src/invite.js';
 import { LIBRARY_STORAGE, Library, type LibraryChange, NEW_NOTEBOOKS_PER_DAY } from '../src/library.js';
 import { PER_VISITOR } from '../src/sign-in-limits.js';
@@ -574,6 +575,47 @@ describe('sign-in limits for people let in no more', () => {
     for (let n = 0; n < PER_VISITOR + 1; n++) statuses.push((await authorize()).status);
     expect(statuses.slice(0, PER_VISITOR)).not.toContain(429);
     expect(statuses.at(-1)).toBe(429);
+  });
+});
+
+describe('a private GitHub App (0.9.2)', () => {
+  it('stops people outside its organization at GitHub, and tells the owner on People until it is public', async () => {
+    const start = Date.UTC(2026, 11, 13, 6);
+    vi.useFakeTimers({ now: start, toFake: ['Date'] });
+    const c = await cloud({}, { rooms: 'real' });
+    c.github.appPublic = false;
+    const karan = await owner(c);
+    const org = await (await post(karan, '/api/orgs', { name: 'Acme', slug: 'acme' })).json();
+    // The App's owner, as GitHub's `GET /app` names it.
+    const settings = `https://github.com/organizations/${c.github.owner}/settings/apps/quillipi-test/advanced`;
+    const people = async () => (await karan.open(new URL(`/api/orgs/${org.id}/people`, ORIGIN))).json();
+    expect((await people()).githubApp).toEqual({ private: true, settings });
+    // As on GitHub since 2025-06-24: someone invited can't sign in to a private App.
+    const link = new URL((await (await post(karan, `/api/orgs/${org.id}/link`, {})).json()).link);
+    c.github.signedIn = PRIYA;
+    await expect(signIn(c, new Browser(c), link.pathname)).rejects.toThrow('GitHub: 404');
+    // Asked again at most once a minute while private; once public, the notice goes.
+    c.github.appPublic = true;
+    const asked = c.github.requests.filter((request) => request.startsWith('GET /apps/')).length;
+    expect((await people()).githubApp).toEqual({ private: true, settings });
+    expect(c.github.requests.filter((request) => request.startsWith('GET /apps/')).length).toBe(asked);
+    vi.setSystemTime(start + 61_000);
+    expect(await people()).not.toHaveProperty('githubApp');
+    const browser = new Browser(c);
+    expect((await signIn(c, browser, link.pathname)).headers.get('location')).toBe(link.pathname);
+    // Once public, GitHub is asked again only a day later; members never see the notice.
+    await browser.open(link, form('decision=join'));
+    expect(await (await browser.open(new URL(`/api/orgs/${org.id}/people`, ORIGIN))).json()).not.toHaveProperty('githubApp');
+  });
+
+  it('says nothing when GitHub can’t be asked, and names the App’s settings for an account or an organization', async () => {
+    const c = await cloud({}, { rooms: 'real' });
+    c.github.use(async (request, next) => (new URL(request.url).pathname.startsWith('/apps/') ? new Response('{"message":"API rate limit exceeded"}', { status: 403 }) : next(request)));
+    const karan = await owner(c);
+    const org = await (await post(karan, '/api/orgs', { name: 'Acme', slug: 'acme' })).json();
+    expect(await (await karan.open(new URL(`/api/orgs/${org.id}/people`, ORIGIN))).json()).not.toHaveProperty('githubApp');
+    expect(appSettingsUrl('https://github.com/', { slug: 'quillipi-kimet', owner: 'Ki-met', organization: false })).toBe('https://github.com/settings/apps/quillipi-kimet/advanced');
+    expect(appSettingsUrl('https://github.com', { slug: 'quillipi', owner: 'Qi-notebooks', organization: true })).toBe('https://github.com/organizations/Qi-notebooks/settings/apps/quillipi/advanced');
   });
 });
 

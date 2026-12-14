@@ -324,16 +324,20 @@ function show(ctx: Context, owner: string, found: { record: SetupRecord } | unde
 }
 
 /**
- * What Quillipi's GitHub App is, as GitHub's manifest flow takes it: private, with no webhook, the
+ * What Quillipi's GitHub App is, as GitHub's manifest flow takes it: public, with no webhook, the
  * permissions the mirror needs, the three sign-in returns (the AI apps', the browser's and the setup's),
- * and where GitHub returns after it is made and after it is installed.
+ * and where GitHub returns after it is made and after it is installed. Public since 0.9.2: GitHub
+ * lets only the members of the organization that owns a private App sign in to it, so the people
+ * invited to the owner's organizations couldn't. Public lets any GitHub account sign in or install
+ * it, which gives them nothing here: Quillipi decides who comes in, and an install elsewhere reaches
+ * only what its own account chose.
  */
 export function manifest(origin: string, organization: string) {
   return {
     name: `Quillipi ${organization}`.slice(0, APP_NAME_LENGTH).replace(/[\s-]+$/, ''),
     url: origin,
     description: 'Keeps the history of your Quillipi notebooks: a private repo for each notebook, in this organization.',
-    public: false,
+    public: true,
     hook_attributes: { url: `${origin}/`, active: false },
     redirect_url: `${origin}/setup/app`,
     callback_urls: [`${origin}/callback`, `${origin}/signin/callback`, `${origin}/setup/callback`],

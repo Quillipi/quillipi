@@ -24,15 +24,28 @@ describe('writing a file', () => {
     expect(await repo.read('.inklog/state.json')).toBe('{"n":19}');
   });
 
-  it('writes a file again after a write to it failed', async () => {
+  it('takes writes to one file from two stores on one folder at once, as from two engines', async () => {
+    const dir = tempFolder();
+    const stores = [new RepoFiles(dir), new RepoFiles(dir)];
+    const writes = Array.from({ length: 20 }, (_, n) => stores[n % 2]!.write('.inklog/state.json', `{"n":${n}}`));
+    const settled = await Promise.allSettled(writes);
+    expect(settled.filter((one) => one.status === 'rejected')).toEqual([]);
+    // Each store keeps its own order, so the file holds the last write of one of them, whole.
+    expect(['{"n":18}', '{"n":19}']).toContain(await stores[0]!.read('.inklog/state.json'));
+    expect(fs.readdirSync(path.join(dir, '.inklog'))).toEqual(['state.json']);
+  });
+
+  it('writes a file again after a write to it failed, leaving no temporary file', async () => {
     const dir = tempFolder();
     const repo = new RepoFiles(dir);
     // A folder where the file should be makes the write fail.
     await repo.write('spot/inside.txt', 'x');
     await expect(repo.write('spot', 'y')).rejects.toThrow();
+    expect(fs.readdirSync(dir)).toEqual(['spot']);
     fs.rmSync(path.join(dir, 'spot'), { recursive: true });
     await repo.write('spot', 'z');
     expect(await repo.read('spot')).toBe('z');
+    expect(fs.readdirSync(dir)).toEqual(['spot']);
   });
 });
 

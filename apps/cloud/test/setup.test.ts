@@ -161,7 +161,8 @@ describe('a fresh Quillipi', () => {
     expect(JSON.parse(form.get('manifest')!)).toEqual(manifest(ORIGIN, ORG));
     expect(manifest(ORIGIN, ORG)).toMatchObject({
       name: 'Quillipi octo-notebooks',
-      public: false,
+      // Public since 0.9.2, so the people invited to an organization can sign in to it.
+      public: true,
       hook_attributes: { active: false },
       redirect_url: `${ORIGIN}/setup/app`,
       callback_urls: [`${ORIGIN}/callback`, `${ORIGIN}/signin/callback`, `${ORIGIN}/setup/callback`],

@@ -4,6 +4,32 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.9.2 (2026-12-13)
+
+Fixes from 0.9.1's live check, with a second GitHub account. Nothing to set up, and no storage
+change: going back to 0.9.1 works.
+
+- **Invited people can sign in.** Since June 2025 GitHub lets only the members of the
+  organization that owns a private GitHub App sign in to it, and Quillipi made its App private,
+  so the people you invited got GitHub's 404. New Quillipis make their App public. If yours was
+  set up before, People and the Invite dialog tell you, with a link to the App's Advanced
+  settings, where **Make public** fixes it; the notice goes once GitHub says it is public. Public
+  lets any GitHub account sign in to the App or install it, which gives them nothing here:
+  Quillipi still lets in only you and the people you invite.
+- **Copy link copies only the link**, ready to paste in an address bar or a message; Copy all
+  still gives a line for each person.
+- **A username shows once** for someone with no name on GitHub.
+- **Someone out of every organization is offered Sign out**, not a Home they can't open.
+- **The laptop program** gives every save a temporary file of its own, so two saves of one file at
+  once can't fail one of them with `ENOENT`, even from two engines on one folder, as a test on
+  Windows found. A save that fails removes its temporary file, which Git would otherwise show as a
+  new file. `quillipi import` finishes saving before it returns.
+- **Tests on Windows:** the typing test waits until the notebook has heard the signal, and leaves
+  out the notebook's info, which can arrive at any time, so it passes on a slow machine. Every
+  laptop test saves the notebooks it opened before their folders are deleted, as Quillipi does on
+  exit, so no save comes during or after the deletion and no `inklog-test-…` folder is left in the
+  computer's temporary folder.
+
 ## 0.9.1 (2026-12-12)
 
 **People join** (Teams, step T2b): invite people to an organization, by their GitHub username or

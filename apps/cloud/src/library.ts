@@ -78,6 +78,7 @@ import {
 } from '@inklog/core';
 import { UserError } from '@inklog/engine';
 import { type SqlDatabase, claimStorage } from './durable-store.js';
+import type { AppVisibility } from './github.js';
 import type { NewNotebookDetails } from './notebook-host.js';
 import { type InviteRecord, type Invitee, type NewOrg, type OrgChange, type OrgRecord, Orgs, type SlugCheck } from './orgs.js';
 import { SECRETS, SETTINGS, type SettingName, type SettingView, type Settings, isSetting, newSecret, own } from './settings.js';
@@ -114,6 +115,8 @@ export const SETUPS_KEPT = 20;
 const AI_CONNECTED_KEY = 'claude';
 /** The key in the settings table that keeps the name of the AI that connected first (0.6.4), for Get started. */
 const FIRST_AI_KEY = 'first_ai';
+/** The key in the settings table that keeps what GitHub last said of the GitHub App's visibility (0.9.2). */
+const APP_VISIBILITY_KEY = 'github_app_visibility';
 /**
  * The shape of the library's storage that this code reads and writes: its tables and what they
  * hold. 1 is the shape it kept from step 3.3, including before it was recorded; 2 (0.6.0) adds the
@@ -721,6 +724,25 @@ export class Library {
         ...(!secret && value !== undefined ? { value } : {}),
       };
     });
+  }
+
+  /** What GitHub last said of the GitHub App's visibility, and when (since 0.9.2); nothing before it was asked. */
+  appVisibility(): (AppVisibility & { at: number }) | undefined {
+    const row = this.sql.exec('SELECT value FROM settings WHERE key = ?', APP_VISIBILITY_KEY).toArray()[0];
+    if (!row) return undefined;
+    try {
+      const kept = JSON.parse(String(row.value)) as AppVisibility & { at: number };
+      const sound = typeof kept.public === 'boolean' && typeof kept.slug === 'string' && typeof kept.owner === 'string' && typeof kept.organization === 'boolean' && typeof kept.at === 'number';
+      return sound ? kept : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Keeps what GitHub said of the GitHub App's visibility, dated now. */
+  keepAppVisibility(seen: AppVisibility): void {
+    const { public: open, slug, owner, organization } = seen;
+    this.sql.exec('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', APP_VISIBILITY_KEY, JSON.stringify({ public: open, slug, owner, organization, at: this.now() }));
   }
 
   /** Whether an AI app has connected at least once, for Home's Get started card. */

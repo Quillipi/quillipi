@@ -120,6 +120,10 @@ export class FakeGitHub {
   selection: 'all' | 'selected' = 'all';
   /** Permissions GitHub drops from a manifest, to test an App made without one Quillipi needs. */
   dropPermissions: string[] = [];
+  /** Whether the App is public, which lets anyone sign in to it and lets `GET /apps/<slug>` answer without a key (0.9.2). */
+  appPublic = true;
+  /** The members of the organization that owns the App, by GitHub number: the only ones who can sign in to it while it is private. */
+  members = new Set<number>([583231]);
   private manifestCodes = new Map<string, { expires: number }>();
   private codes = new Map<string, { challenge: string; redirectUri: string; user: { id: number; login: string }; expires: number }>();
   private userTokens = new Map<string, { id: number; login: string }>();
@@ -128,6 +132,11 @@ export class FakeGitHub {
     this.owner = owner;
     this.addAccount(owner, 92_000_001, 'Organization');
     this.addAccount('OctoCat', 583231, 'User');
+  }
+
+  /** The App's slug: the one made from a manifest, or the test App's. */
+  get appSlug(): string {
+    return this.app?.slug ?? 'quillipi-test';
   }
 
   addAccount(login: string, id: number, type: 'User' | 'Organization'): void {
@@ -153,6 +162,7 @@ export class FakeGitHub {
     this.callbacks = manifest.callback_urls;
     this.orgInstalled = false;
     this.app = { id: Number(this.appId), slug: manifest.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), name: manifest.name, owner: org.login, permissions, setupUrl: manifest.setup_url };
+    this.appPublic = manifest.public === true;
     const code = randomBytes(10).toString('hex');
     this.manifestCodes.set(code, { expires: this.now() + 3_600_000 });
     const back = new URL(manifest.redirect_url);
@@ -238,6 +248,8 @@ export class FakeGitHub {
     const redirectUri = params.get('redirect_uri')!;
     if (!this.callbacks.includes(redirectUri)) throw new Error('GitHub: redirect_uri_mismatch');
     if (params.get('code_challenge_method') !== 'S256' || params.get('code_challenge')?.length !== 43) throw new Error('GitHub: expected an S256 code challenge');
+    // Since 2025-06-24 only the members of the organization that owns a private App can sign in to it.
+    if (!this.appPublic && !this.members.has(this.signedIn.id)) throw new Error('GitHub: 404, This is not the web page you are looking for (a private App)');
     const code = randomBytes(10).toString('hex');
     this.codes.set(code, { challenge: params.get('code_challenge')!, redirectUri, user: this.signedIn, expires: this.now() + 600_000 });
     const back = new URL(redirectUri);
@@ -279,7 +291,12 @@ export class FakeGitHub {
     }
     if (path === '/app' && method === 'GET') {
       if (!this.appSignedIn(request)) return reply(401, { message: 'A JSON web token could not be decoded' });
-      return reply(200, { id: Number(this.appId), slug: this.app?.slug, permissions: this.app?.permissions ?? {} });
+      return reply(200, { id: Number(this.appId), slug: this.appSlug, owner: { login: this.owner, type: 'Organization' }, permissions: this.app?.permissions ?? {} });
+    }
+    if ((match = /^\/apps\/([^/]+)$/.exec(path)) && method === 'GET') {
+      // A private App is found only with a key; asked without one, GitHub says it isn't there.
+      const found = decodeURIComponent(match[1]!) === this.appSlug && (this.appPublic || request.headers.has('authorization'));
+      return found ? reply(200, { slug: this.appSlug, owner: { login: this.owner, type: 'Organization' } }) : reply(404, { message: 'Not Found' });
     }
     if (path === '/user' && method === 'GET') {
       const user = this.userTokens.get((request.headers.get('authorization') ?? '').replace(/^Bearer /, ''));

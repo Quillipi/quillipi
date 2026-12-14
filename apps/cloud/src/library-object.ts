@@ -17,6 +17,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { durableSql } from './durable-store.js';
 import { personFrom } from './editor-door.js';
 import type { Env } from './env.js';
+import type { AppVisibility } from './github.js';
 import {
   type Access,
   type AddedNotebook,
@@ -298,6 +299,14 @@ export class LibraryObject extends DurableObject<Env> {
   /** The settings as the signed-in owner may see them: no secret's value. */
   settingsView(): SettingView[] {
     return this.open().settingsView(this.env);
+  }
+
+  appVisibility(): (AppVisibility & { at: number }) | undefined {
+    return this.open().appVisibility();
+  }
+
+  keepAppVisibility(seen: AppVisibility): void {
+    this.open().keepAppVisibility(seen);
   }
 
   aiConnected(): boolean {

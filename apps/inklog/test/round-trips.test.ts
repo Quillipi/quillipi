@@ -6,8 +6,8 @@ import { readCalls } from '@inklog/engine';
 import { Engine } from '@inklog/engine';
 import { MemoryStore } from '@inklog/engine';
 import { initNotebook } from '@inklog/engine';
-import { initFolder, openFolder } from '../src/setup.js';
-import { tempFolder } from './helpers.js';
+import { initFolder } from '../src/setup.js';
+import { openNotebook, tempFolder } from './helpers.js';
 
 const AGENT = 'Claude via claude.ai';
 const KARAN = { name: 'Karan', email: 'karan@example.com' };
@@ -19,7 +19,7 @@ const openers: [string, () => Promise<Engine>][] = [
     async () => {
       const dir = path.join(tempFolder(), 'notebook');
       await initFolder(dir, KARAN);
-      return openFolder(dir);
+      return openNotebook(dir);
     },
   ],
   [

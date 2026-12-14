@@ -54,13 +54,13 @@ import {
 import { library } from './door.js';
 import { withPerson } from './editor-door.js';
 import type { Env, Served } from './env.js';
-import { type Account, Budget, GitHubApp, findAccount } from './github.js';
+import { type Account, Budget, GitHubApp, appSettingsUrl, findAccount } from './github.js';
 import { inviteLink } from './invite.js';
 import { fingerprint, newKey } from './keys.js';
 import { type InviteView, type SessionCheck, mayEnter } from './library.js';
 import type { InviteRecord, Invitee } from './orgs.js';
 import { SESSION_COOKIE, type Session, clearCookie, readSession } from './session.js';
-import { grantsOf } from './sign-in.js';
+import { githubWeb, grantsOf } from './sign-in.js';
 
 const HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
 
@@ -289,7 +289,9 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     // People (since 0.9.1): who is in it, and for its Owners and Admins the invites waiting, each with its link.
     if (method === 'GET' && org[2] === '/people') {
       const { people, invites } = await library(env).orgPeople(user, id);
-      return json({ people, ...(invites ? { invites: await Promise.all(invites.map((invite) => orgInvite(env, invite, invite.byName))) } : {}) } satisfies OrgPeople);
+      // The owner hears while the GitHub App is private, since invited people can't sign in then (0.9.2).
+      const app = invites && check.standing === 'owner' ? await privateApp(env) : undefined;
+      return json({ people, ...(invites ? { invites: await Promise.all(invites.map((invite) => orgInvite(env, invite, invite.byName))) } : {}), ...(app ? { githubApp: app } : {}) } satisfies OrgPeople);
     }
     if (method === 'POST' && org[2] === '/invites') {
       const { usernames, role } = await body<{ usernames?: unknown; role?: unknown }>(request);
@@ -381,6 +383,36 @@ async function orgInvite(env: Env, invite: InviteRecord, byName: string): Promis
 /** An invite waiting for the person signed in, as Home shows it. */
 async function waitingInvite(env: Env, { invite, org, by }: InviteView): Promise<WaitingInvite> {
   return { id: invite.id, org: { id: org.id, slug: org.slug, name: org.name, colour: org.colour }, role: invite.role, by, ends: invite.ends, link: await inviteLink(env as Served, invite) };
+}
+
+/** How long what GitHub said of the App's visibility holds: a private one is asked again soon, since its owner is about to change it. */
+const PRIVATE_APP_RECHECK_MS = 60_000;
+const PUBLIC_APP_RECHECK_MS = 24 * 60 * 60_000;
+
+/**
+ * Where the owner makes the GitHub App public, while it is private (since 0.9.2): GitHub lets only
+ * the members of the account that owns a private App sign in to it, so the people invited would get
+ * GitHub's 404. Asked of GitHub at most once a minute while private and once a day once public; when
+ * GitHub can't be asked, nothing is said.
+ */
+async function privateApp(env: Env): Promise<OrgPeople['githubApp']> {
+  const { GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey, GITHUB_OWNER: owner } = env;
+  if (!appId || !privateKey || !owner) return undefined;
+  const lib = library(env);
+  let known = await lib.appVisibility();
+  const stale = !known || Date.now() - known.at > (known.public ? PUBLIC_APP_RECHECK_MS : PRIVATE_APP_RECHECK_MS);
+  if (stale) {
+    try {
+      const seen = await new GitHubApp({ appId, privateKey, owner, api: env.GITHUB_API }).visibility(new Budget(3));
+      if (seen) {
+        await lib.keepAppVisibility(seen);
+        known = { ...seen, at: Date.now() };
+      }
+    } catch (error) {
+      console.warn('Could not ask GitHub whether the GitHub App is public:', error);
+    }
+  }
+  return known && !known.public ? { private: true, settings: appSettingsUrl(githubWeb(env), known) } : undefined;
 }
 
 /**

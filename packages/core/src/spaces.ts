@@ -173,6 +173,12 @@ export interface OrgInvite {
 export interface OrgPeople {
   people: OrgPerson[];
   invites?: OrgInvite[];
+  /**
+   * For the Quillipi's owner, while its GitHub App is private (since 0.9.2): GitHub then lets only
+   * the members of the App's own organization sign in, so invited people get GitHub's 404 until it
+   * is made public at `settings`, the App's Advanced settings.
+   */
+  githubApp?: { private: true; settings: string };
 }
 
 /** An invite waiting for the person signed in, as Home and the invite page show it (T2b). */

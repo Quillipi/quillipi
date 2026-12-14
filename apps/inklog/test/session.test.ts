@@ -6,8 +6,8 @@ import type { RepoFiles } from '../src/repo.js';
 import { ownerTools } from '../src/owner.js';
 import { type Server, startServer } from '../src/server.js';
 import { rememberedPublicUrl, serve } from '../src/session.js';
-import { initFolder, openFolder } from '../src/setup.js';
-import { tempFolder } from './helpers.js';
+import { initFolder } from '../src/setup.js';
+import { openNotebook, tempFolder } from './helpers.js';
 
 const servers: Server[] = [];
 afterEach(async () => {
@@ -17,7 +17,7 @@ afterEach(async () => {
 async function notebook(): Promise<{ dir: string; engine: Engine }> {
   const dir = path.join(tempFolder(), 'notebook');
   await initFolder(dir, { name: 'Karan', email: 'karan@example.com' });
-  return { dir, engine: await openFolder(dir) };
+  return { dir, engine: await openNotebook(dir) };
 }
 
 async function startOwner(engine: Engine): Promise<Server> {

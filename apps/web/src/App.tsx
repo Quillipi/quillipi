@@ -10,6 +10,7 @@ import { moveDrafts, unsavedWords } from './editor/drafts';
 import { Frame } from './frame/Frame';
 import { HistoryPanel } from './frame/HistoryPanel';
 import { startServiceWorker } from './installable';
+import { signOut } from './sign-out';
 import { LiveContext } from './live-context';
 import { Agents } from './pages/Agents';
 import { Home } from './pages/Home';
@@ -59,7 +60,7 @@ export function App() {
   const open = useApp((state) => state.notebook);
   if (error) return <Problem error={error} full />;
   if (!host) return <Notice full>Opening…</Notice>;
-  if (closed) return <ClosedNotice closed={closed} notebook={open} full />;
+  if (closed) return <ClosedNotice closed={closed} notebook={open} full out />;
   return (
     <Frame>
       <Page />
@@ -237,7 +238,11 @@ function parseCurrent() {
  * again. Out of an organization, or of this Quillipi: why, and any words this device still keeps
  * that the notebook never got, to copy before going.
  */
-function ClosedNotice({ closed, notebook, full }: { closed: Closed; notebook?: string; full: boolean }) {
+/**
+ * Why a page closed: signed out everywhere, or access ended. `out` is for someone let out of every
+ * organization here, who can't come in at all, so Sign out is offered rather than Home (since 0.9.2).
+ */
+function ClosedNotice({ closed, notebook, full, out = false }: { closed: Closed; notebook?: string; full: boolean; out?: boolean }) {
   if (closed.signedOut) {
     return (
       <Notice title="You’re signed out" full={full}>
@@ -253,7 +258,13 @@ function ClosedNotice({ closed, notebook, full }: { closed: Closed; notebook?: s
       <p>{closed.reason}</p>
       {notebook && <Unsaved notebook={notebook} />}
       <p>
-        <a href="/">Go to your Home</a>
+        {out ? (
+          <button type="button" className="font-medium text-brand hover:underline" onClick={() => signOut()}>
+            Sign out
+          </button>
+        ) : (
+          <a href="/">Go to your Home</a>
+        )}
       </p>
     </Notice>
   );

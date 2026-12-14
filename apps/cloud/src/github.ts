@@ -146,6 +146,29 @@ export class GitHubApp {
     return { kind: body.type === 'Organization' ? 'organization' : 'user', id: body.id, login: body.login, ...nameOf(body.name) };
   }
 
+  /**
+   * Whether people outside the account that owns the App can sign in with it (since 0.9.2). GitHub
+   * lets only that account's members sign in to a private App, and answers `GET /apps/{slug}`
+   * without a key for public Apps only. Undefined when GitHub doesn't say either way, such as when
+   * the keyless calls allowed from the Worker's address are used up.
+   */
+  async visibility(budget: Budget): Promise<AppVisibility | undefined> {
+    const own = await this.call(budget, 'GET', '/app', { jwt: true });
+    const body = own.body as { slug?: unknown; owner?: { login?: unknown; type?: unknown } } | undefined;
+    if (typeof body?.slug !== 'string' || typeof body.owner?.login !== 'string') throw new GitHubError('GitHub didn’t say which App this is.');
+    budget.spend();
+    let status: number;
+    try {
+      const response = await this.send(new Request(`${this.api}/apps/${encodeURIComponent(body.slug)}`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'Quillipi', 'x-github-api-version': '2022-11-28' } }));
+      status = response.status;
+      await response.body?.cancel();
+    } catch {
+      return undefined;
+    }
+    if (status !== 200 && status !== 404) return undefined;
+    return { public: status === 200, slug: body.slug, owner: body.owner.login, organization: body.owner.type === 'Organization' };
+  }
+
   /** The Git Data API on one notebook repo. */
   repo(repo: string, budget: Budget): RepoClient {
     return new RepoClient(this, repo, budget);
@@ -219,6 +242,21 @@ export class GitHubApp {
 export interface Reply {
   status: number;
   body: unknown;
+}
+
+/** A GitHub App's visibility, with what its settings' address needs: its slug and the account that owns it. */
+export interface AppVisibility {
+  public: boolean;
+  slug: string;
+  owner: string;
+  organization: boolean;
+}
+
+/** Where the owner makes the App public: its Advanced settings on GitHub. */
+export function appSettingsUrl(web: string, app: Pick<AppVisibility, 'slug' | 'owner' | 'organization'>): string {
+  const base = web.replace(/\/$/, '');
+  const slug = encodeURIComponent(app.slug);
+  return app.organization ? `${base}/organizations/${encodeURIComponent(app.owner)}/settings/apps/${slug}/advanced` : `${base}/settings/apps/${slug}/advanced`;
 }
 
 export interface ListedCommit {

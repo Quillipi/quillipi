@@ -8,7 +8,7 @@
  * safe to send anywhere; the organization's link lets in whoever holds it, so Reset is one press.
  */
 import { type InviteRole, MAX_INVITES_AT_ONCE, type Org, type OrgInvite, type OrgPeople, ROLE_TEXT, isGitHubLogin } from '@inklog/core';
-import { Check, Copy, Link2, RefreshCw, X } from 'lucide-react';
+import { Check, Copy, ExternalLink, Link2, RefreshCw, TriangleAlert, X } from 'lucide-react';
 import { type ClipboardEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { cn } from '../lib/cn';
@@ -99,10 +99,11 @@ export function Invite({ org, onClose, onChanged }: { org: Org; onClose(): void;
   return (
     <Dialog title={`Invite people to ${org.name}`} description={made ? undefined : 'They sign in with GitHub at this address, and their AIs use the same connector.'} onClose={onClose} className="w-[min(560px,calc(100vw-32px))]">
       {made ? (
-        <Sent org={org} invites={made} onMore={() => setMade(undefined)} onClose={onClose} />
+        <Sent org={org} invites={made} app={people?.githubApp} onMore={() => setMade(undefined)} onClose={onClose} />
       ) : (
         <>
           <form onSubmit={(event) => void send(event)} className="flex flex-col gap-4">
+            <PrivateApp app={people?.githubApp} />
             <div>
               <label htmlFor="invite-usernames" className="mb-1.5 block text-[13px] font-medium">
                 GitHub usernames
@@ -188,8 +189,28 @@ export function Invite({ org, onClose, onChanged }: { org: Org; onClose(): void;
   );
 }
 
+/**
+ * For the Quillipi's owner while its GitHub App is private (since 0.9.2): GitHub lets only the
+ * members of the organization that owns a private App sign in to it, so the people invited get
+ * GitHub's 404 until the owner makes it public in the App's Advanced settings.
+ */
+export function PrivateApp({ app }: { app?: OrgPeople['githubApp'] }) {
+  if (!app) return null;
+  return (
+    <div role="note" className="flex gap-2.5 rounded-xl border border-removed/25 bg-removed/[0.06] p-3 text-[13px] leading-relaxed">
+      <TriangleAlert className="mt-0.5 size-4 shrink-0 text-removed" aria-hidden="true" />
+      <p>
+        People you invite sign in through your GitHub App, which is private, so GitHub will show them a 404. Make it public:{' '}
+        <a href={app.settings} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-brand hover:underline">
+          App settings → Advanced → Make public <ExternalLink className="size-3.5" aria-hidden="true" />
+        </a>
+      </p>
+    </div>
+  );
+}
+
 /** After inviting: each person's link to send, since Quillipi sends no email yet. */
-function Sent({ org, invites, onMore, onClose }: { org: Org; invites: OrgInvite[]; onMore(): void; onClose(): void }) {
+function Sent({ org, invites, app, onMore, onClose }: { org: Org; invites: OrgInvite[]; app?: OrgPeople['githubApp']; onMore(): void; onClose(): void }) {
   const lines = invites.map((invite) => `@${invite.for?.login ?? ''}: Join ${org.name} on Quillipi: ${invite.link}`).join('\n');
   return (
     <div className="flex flex-col gap-4">
@@ -197,6 +218,7 @@ function Sent({ org, invites, onMore, onClose }: { org: Org; invites: OrgInvite[
         <Check className="size-4" strokeWidth={2.6} aria-hidden="true" /> {invites.length === 1 ? 'Invited 1 person' : `Invited ${invites.length} people`}
       </p>
       <p className="text-[13.5px] leading-relaxed text-muted-foreground">Quillipi sends no email yet, so send each of them their link. It works only for their GitHub account, for 7 days.</p>
+      <PrivateApp app={app} />
       <ul className="flex flex-col divide-y divide-border rounded-2xl border border-border">
         {invites.map((invite) => (
           <li key={invite.id} className="flex items-center gap-3 px-3 py-2.5">
@@ -204,10 +226,11 @@ function Sent({ org, invites, onMore, onClose }: { org: Org; invites: OrgInvite[
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[13.5px] font-medium">{invite.for?.name ?? `@${invite.for?.login}`}</span>
               <span className="block truncate text-[12px] text-muted-foreground">
-                @{invite.for?.login} · {invite.role === 'admin' ? 'Admin' : 'Member'}
+                {invite.for?.name ? `@${invite.for.login} · ` : ''}
+                {invite.role === 'admin' ? 'Admin' : 'Member'}
               </span>
             </span>
-            <CopyButton text={`Join ${org.name} on Quillipi: ${invite.link}`} label="Copy link" />
+            <CopyButton text={invite.link} label="Copy link" />
           </li>
         ))}
       </ul>
@@ -260,7 +283,7 @@ export function InviteLink({ org, link, onChanged, titled = true }: { org: Org; 
           <div className="mt-2.5 flex items-center gap-2 max-sm:flex-col max-sm:items-stretch">
             <input readOnly value={live.link} aria-label="Invite link" onFocus={(event) => event.target.select()} className="h-9 min-w-0 flex-1 rounded-xl border border-input bg-surface px-3 font-mono text-[12.5px] text-muted-foreground outline-none touch:h-11" />
             <span className="flex gap-2">
-              <CopyButton text={`Join ${org.name} on Quillipi: ${live.link}`} label="Copy" />
+              <CopyButton text={live.link} label="Copy" />
               <Button onClick={() => setResetting(true)} disabled={busy}>
                 <RefreshCw className="size-3.5" aria-hidden="true" /> Reset
               </Button>

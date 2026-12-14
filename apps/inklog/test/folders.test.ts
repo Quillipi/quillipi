@@ -6,9 +6,9 @@ import { LAYOUT_CHANGE } from '@inklog/core';
 import { runTool } from '@inklog/engine';
 import { describe, expect, it } from 'vitest';
 import { RepoFiles } from '../src/repo.js';
-import { initFolder, openFolder } from '../src/setup.js';
+import { initFolder } from '../src/setup.js';
 import { watchSections } from '../src/watch.js';
-import { tempFolder } from './helpers.js';
+import { openNotebook, tempFolder } from './helpers.js';
 
 const KARAN = { name: 'Karan', email: 'karan@example.com' };
 const AGENT = 'Claude via Claude Code';
@@ -40,7 +40,7 @@ async function legacyFolder(): Promise<string> {
 describe('folders on the laptop', () => {
   it('upgrades a notebook from before folders in one commit, leaving Git clean', async () => {
     const dir = await legacyFolder();
-    const engine = await openFolder(dir);
+    const engine = await openNotebook(dir);
     await engine.flush();
     expect(git(dir, 'log', '--format=%s')).toBe('Upgrade to folders: a permanent ID in every section, and the folders in inklog.json\nStart inklog');
     expect(git(dir, 'status', '--porcelain')).toBe('');
@@ -54,7 +54,10 @@ describe('folders on the laptop', () => {
     expect(engine.pending()).toEqual([]);
     expect(await runTool(engine, AGENT, 'history', { path: 'plan' })).toMatch(/^#2 .*Upgrade to folders.*\n#1 .*Start inklog$/);
 
-    const again = await openFolder(dir);
+    // Opened again as after a restart, so the first engine saves what it holds first, as on exit:
+    // the AI's call above left it a save of local state, which would come while the second saves.
+    await engine.flush();
+    const again = await openNotebook(dir);
     expect(again.commitList()).toHaveLength(2);
     await again.flush();
   });
@@ -62,7 +65,7 @@ describe('folders on the laptop', () => {
   it('moves files when sections move, and commits the move with Git clean afterwards', async () => {
     const dir = path.join(tempFolder(), 'gyms');
     await initFolder(dir, KARAN);
-    const engine = await openFolder(dir);
+    const engine = await openNotebook(dir);
     await runTool(engine, AGENT, 'organize', { ops: [{ op: 'folder', name: 'Research' }, { op: 'section', name: 'Pricing', in: 'research' }], commit: 'Add research' });
     await engine.flush();
     expect(git(dir, 'status', '--porcelain')).toBe('');
@@ -81,7 +84,7 @@ describe('folders on the laptop', () => {
   it('sees a `git mv` made outside Quillipi as a move, through the file watcher', async () => {
     const dir = path.join(tempFolder(), 'gyms');
     await initFolder(dir, KARAN);
-    const engine = await openFolder(dir);
+    const engine = await openNotebook(dir);
     await engine.organize([{ op: 'folder', name: 'Archive' }], { kind: 'person' });
     await engine.commit('Add a folder');
     await engine.flush();

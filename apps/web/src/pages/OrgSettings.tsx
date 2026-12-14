@@ -21,7 +21,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { Notice, Problem } from '../App';
 import { api } from '../api';
 import { auditText } from '../audit';
-import { CopyButton, InviteLink } from '../dialogs/Invite';
+import { CopyButton, InviteLink, PrivateApp } from '../dialogs/Invite';
 import { AddressNote, useAddressCheck } from '../dialogs/address';
 import { SpaceChip } from '../frame/SpaceSwitcher';
 import { Band, TopBar } from '../frame/TopBar';
@@ -353,6 +353,7 @@ function People({ org }: { org: Org }) {
   if (error) return <p className="text-[13.5px] text-removed">{error}</p>;
   return (
     <div className="flex flex-col gap-6">
+      <PrivateApp app={data?.githubApp} />
       <Card
         title={data ? `People · ${count} of ${org.plan.members}` : 'People'}
         text={manager ? `Everyone in ${org.name}. Each signs in with GitHub here, and their AIs use the same connector.` : `Everyone in ${org.name}. Its Owners and Admins invite people and choose their roles.`}
@@ -379,8 +380,8 @@ function People({ org }: { org: Org }) {
                       {you && <span className="ml-1.5 font-normal text-muted-foreground">(you)</span>}
                     </span>
                     <span className="block truncate text-[12px] text-muted-foreground">
-                      {person.login ? `@${person.login}` : 'GitHub account'}
-                      {' · '}
+                      {/* The username, unless it is already the name shown above (an account with no name on GitHub). */}
+                      {!person.login ? 'GitHub account · ' : person.login.toLowerCase() === person.name.toLowerCase() ? '' : `@${person.login} · `}
                       {you ? 'Here now' : person.active ? <>Active <Ago at={person.active} /></> : <>Joined <Ago at={person.joined} /></>}
                       {person.ais ? ` · ${person.ais === 1 ? '1 AI' : `${person.ais} AIs`}` : ''}
                     </span>
@@ -497,7 +498,7 @@ function Waiting({ org, invite, onChanged }: { org: Org; invite: OrgInvite; onCh
         </span>
       </span>
       <span className="flex shrink-0 gap-2">
-        <CopyButton text={`Join ${org.name} on Quillipi: ${invite.link}`} label="Copy link" size="sm" />
+        <CopyButton text={invite.link} label="Copy link" size="sm" />
         <Button size="sm" onClick={() => void cancel()} disabled={busy}>
           {busy ? 'Cancelling…' : 'Cancel'}
         </Button>

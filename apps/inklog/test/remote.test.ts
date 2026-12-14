@@ -12,8 +12,8 @@ import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } fr
 import { afterEach, describe, expect, it } from 'vitest';
 import { Engine } from '@inklog/engine';
 import { type RemoteAccess, startRemoteAccess } from '../src/remote.js';
-import { initFolder, openFolder } from '../src/setup.js';
-import { tempFolder } from './helpers.js';
+import { initFolder } from '../src/setup.js';
+import { openNotebook, tempFolder } from './helpers.js';
 
 const CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
 
@@ -74,7 +74,7 @@ async function openDoor(dir?: string, port = 4700 + Math.floor(Math.random() * 2
     dir = path.join(tempFolder(), 'notebook');
     await initFolder(dir, { name: 'Karan', email: 'karan@example.com' });
   }
-  const engine = await openFolder(dir);
+  const engine = await openNotebook(dir);
   const publicUrl = new URL(`http://localhost:${port}`);
   const logs: string[] = [];
   const remote = await startRemoteAccess(engine, { publicUrl, port, version: '0.2.1', onChange: () => {}, log: (line) => logs.push(line) });

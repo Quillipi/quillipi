@@ -7,8 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { type Block } from '@inklog/core';
 import { describe, expect, it } from 'vitest';
-import { initFolder, openFolder } from '../src/setup.js';
-import { tempFolder } from './helpers.js';
+import { initFolder } from '../src/setup.js';
+import { openNotebook, tempFolder } from './helpers.js';
 
 const BOX = { id: 'k1', kind: 'box', label: 'Upload', x: 20, y: 20, w: 112, h: 44 };
 const EVIL = { id: 'k2"><img src=x onerror=alert(document.domain)>', kind: 'box', label: 'Hi', x: 200, y: 20, w: 112, h: 44 };
@@ -21,7 +21,7 @@ describe('canvases from outside', () => {
   it('writes only well-formed elements when an editor saves, and a preview without markup from them', async () => {
     const dir = path.join(tempFolder(), 'drawings');
     await initFolder(dir, { name: 'Karan', email: 'karan@example.com' });
-    const engine = await openFolder(dir);
+    const engine = await openNotebook(dir);
     const section = engine.section('overview')!;
     engine.save('overview', section.version, [...section.blocks, canvas([BOX, EVIL])]);
     await engine.flush();
@@ -33,13 +33,13 @@ describe('canvases from outside', () => {
   it('leaves out a crafted element when it opens a canvas file it didn’t write', async () => {
     const dir = path.join(tempFolder(), 'pulled');
     await initFolder(dir, { name: 'Karan', email: 'karan@example.com' });
-    const first = await openFolder(dir);
+    const first = await openNotebook(dir);
     const section = first.section('overview')!;
     first.save('overview', section.version, [...section.blocks, canvas([BOX])]);
     await first.flush();
     // As if a pull brought in someone else's version of the file.
     fs.writeFileSync(path.join(dir, 'canvas/k3m9pq2a.json'), JSON.stringify({ version: 1, elements: [BOX, EVIL] }));
-    const reopened = await openFolder(dir);
+    const reopened = await openNotebook(dir);
     const block = reopened.section('overview')!.blocks.find((candidate) => candidate.id === 'k3m9pq2a')!;
     expect(block.attrs?.elements).toEqual([BOX]);
   });

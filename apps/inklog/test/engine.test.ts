@@ -5,15 +5,15 @@ import { type Block, blockHash } from '@inklog/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runTool } from '@inklog/engine';
 import { Engine } from '@inklog/engine';
-import { importMarkdown, initFolder, openFolder } from '../src/setup.js';
-import { tempFolder } from './helpers.js';
+import { importMarkdown, initFolder } from '../src/setup.js';
+import { openNotebook, tempFolder } from './helpers.js';
 
 const AGENT = 'Claude via Claude Code';
 
 async function openNew(): Promise<{ dir: string; engine: Engine }> {
   const dir = path.join(tempFolder(), 'memedeck');
   await initFolder(dir, { name: 'Karan', email: 'karan@example.com' });
-  return { dir, engine: await openFolder(dir) };
+  return { dir, engine: await openNotebook(dir) };
 }
 
 function p(id: string, text: string): Block {
@@ -185,7 +185,7 @@ describe('import', () => {
     const readme = fs.readFileSync(path.join(dir, 'sections/readme.md'), 'utf8');
     expect(readme).toMatch(/^---\nid: readme\n---\n\n# Read me \^[a-z2-9]{8}\n\nA paragraph that is hard-wrapped\. \^[a-z2-9]{8}\n$/);
     expect(fs.readFileSync(path.join(dir, 'sections/product/sound-intelligence.md'), 'utf8')).toMatch(/^---\nid: sound-intelligence\n---\n\n## How it works/);
-    const engine = await openFolder(dir);
+    const engine = await openNotebook(dir);
     expect(engine.info().tree).toEqual([{ folder: 'product', name: 'Product', items: ['sound-intelligence'] }, 'readme']);
     await engine.flush();
     // Importing the same folder again finds every file in its place.
