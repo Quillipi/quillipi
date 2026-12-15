@@ -6,7 +6,7 @@
  *
  * Pure functions, so they are tested without a browser.
  */
-import type { Me, NotebookCard, Org } from '@inklog/core';
+import { type Me, type NotebookCard, type Org, canInOrg } from '@inklog/core';
 import { type Route, orgOf } from './router';
 
 /** The space you are in: yours, or an organization you are in. */
@@ -61,14 +61,17 @@ export function notebookLabel(card: NotebookCard, orgs: readonly Org[]): string 
   return org ? `${org.name} / ${card.title}` : card.title;
 }
 
-/** The spaces you can make notebooks in, and move one to: yours, and each organization you aren't a guest of. */
+/**
+ * The spaces you can make notebooks in, and move one to: yours, and each organization where you
+ * may make them (Members, unless its Owners and Admins turned that off; since 0.10.0).
+ */
 export function spacesToMakeIn(orgs: readonly Org[]): Here[] {
-  return [{ kind: 'person' }, ...orgs.filter((org) => org.role !== 'guest').map((org) => ({ kind: 'org' as const, org }))];
+  return [{ kind: 'person' }, ...orgs.filter((org) => canInOrg(org.role, 'make notebooks', org.rules)).map((org) => ({ kind: 'org' as const, org }))];
 }
 
-/** Whether you may move or archive a notebook in a space: your own, or as an organization's Owner or Admin. */
-export function mayManage(here: Here): boolean {
-  return here.kind === 'person' || here.org.role === 'owner' || here.org.role === 'admin';
+/** Where a notebook can move: the spaces you can make notebooks in, apart from the one it is in. */
+export function placesToMove(card: NotebookCard, orgs: readonly Org[]): Here[] {
+  return spacesToMakeIn(orgs).filter((space) => !inSpace(card, space));
 }
 
 /** What an organization's band says under its name: its plan, and who is in it. */

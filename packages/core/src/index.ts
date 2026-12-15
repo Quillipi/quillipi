@@ -1,3 +1,4 @@
+export * from './access.js';
 export * from './after-save.js';
 export * from './ai.js';
 export * from './blocks.js';

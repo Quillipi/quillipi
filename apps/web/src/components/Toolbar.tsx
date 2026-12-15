@@ -2,7 +2,9 @@
  * The editor's one toolbar row: undo and redo, the paragraph style, bold, italic and highlight, the
  * three kinds of list, moving a block, and Insert ▾; at its right end the switch between the
  * document, its file and what an AI sees. Every button has a name and its shortcut in its tooltip.
- * On a narrow screen the tools scroll sideways and the view switch folds into one small menu.
+ * On a narrow screen the tools scroll sideways and the view switch folds into one small menu. For
+ * someone who can only view the notebook (since 0.10.0), the tools give way to one calm line that
+ * says so (ViewOnly.tsx); the switch between views stays, since reading the file is reading too.
  */
 import type { Editor } from '@tiptap/core';
 import { useEditorState } from '@tiptap/react';
@@ -13,6 +15,7 @@ import { type BlockStyle, STYLE_NAMES, currentStyle, insertBlock, moveBlock, set
 import { type View, useApp } from '../store';
 import { MenuButton } from '../ui/Menu';
 import { Tooltip } from '../ui/Tooltip';
+import { ViewOnlyLine } from './ViewOnly';
 
 const STYLE_CHOICES: BlockStyle[] = ['paragraph', 'title', 'heading', 'subheading', 'quote', 'callout', 'code'];
 
@@ -22,14 +25,20 @@ const VIEWS: { view: View; label: string; hint: string }[] = [
   { view: 'agent', label: 'AI view', hint: 'What an AI reads through Quillipi' },
 ];
 
-export function Toolbar({ editor, onError }: { editor?: Editor; onError(message?: string): void }) {
+export function Toolbar({ editor, onError, readOnly = false }: { editor?: Editor; onError(message?: string): void; readOnly?: boolean }) {
   const view = useApp((state) => state.view);
   const viewing = useApp((state) => state.viewing);
   return (
     <div className="@container shrink-0 border-b border-border bg-background">
       <div className="flex h-12 items-center gap-2 pr-3 pl-2 max-md:pl-1">
-      <div className="no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto max-md:[mask-image:linear-gradient(to_right,black_calc(100%-28px),transparent)]">
-        {editor && view === 'doc' && !viewing ? <Formatting editor={editor} onError={onError} /> : <span className="px-2 text-[13px] text-muted-foreground">{viewing ? 'An earlier version, read-only' : view === 'file' ? 'The Markdown file, as Git and GitHub keep it' : view === 'agent' ? 'What an AI reads through Quillipi' : null}</span>}
+      <div className={readOnly ? 'flex min-w-0 flex-1 items-center' : 'no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto max-md:[mask-image:linear-gradient(to_right,black_calc(100%-28px),transparent)]'}>
+        {readOnly && view === 'doc' && !viewing ? (
+          <ViewOnlyLine />
+        ) : editor && view === 'doc' && !viewing ? (
+          <Formatting editor={editor} onError={onError} />
+        ) : (
+          <span className="px-2 text-[13px] text-muted-foreground">{viewing ? 'An earlier version, read-only' : view === 'file' ? 'The Markdown file, as Git and GitHub keep it' : view === 'agent' ? 'What an AI reads through Quillipi' : null}</span>
+        )}
       </div>
       <MenuButton
         label="Show"

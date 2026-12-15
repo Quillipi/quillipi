@@ -37,6 +37,8 @@ packages/core     Pure TypeScript, no I/O.
   protocol.ts       what the program and the editor send each other
   spaces.ts         where a notebook lives (since 0.9.0): a person's own or an organization's; its
                     room, name and address; organizations, their roles, plan and audit log's entries
+  access.ts         who may do what in a notebook (since 0.10.0): the four levels, what everyone in
+                    an organization gets, the Members' rules, and the sentences that say why not
 
 packages/engine   The engine, the agent tools and the stores. Runs anywhere JavaScript runs:
                   Node, a browser or a Cloudflare Worker, so the laptop and the cloud share it.
@@ -76,6 +78,8 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
                     the log's lines, and the Workers KV warning
   spaces.ts         the space you are in (yours or an organization's), which notebooks are in it,
                     and how they are named and reached (since 0.9.0)
+  levels.ts         what the app offers at each level (since 0.10.0): Share's choices, the line
+                    above a notebook you can only view, who can be added, who manages a notebook
   audit.ts          an organization's audit log in sentences
   index.css         the look: colours and type as tokens for Tailwind, and a few base rules
   editor/editor.css the document's own styles: the page, figures, the margin, the drawing editor
@@ -91,15 +95,18 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
   public/           the manifest, the app icons (icons/, drawn from icons/*.svg) and the
                     header rules Cloudflare applies to the app's files (_headers)
   ui/               the primitives, on Radix: Button, Menu, Dialog, Tooltip; the marks; the
-                    notebook's tile and folder (NotebookFolder); a space's tile (SpaceTile) and
-                    the Teams plan's card (PlanCard)
+                    notebook's tile and folder (NotebookFolder); a space's tile (SpaceTile), the
+                    Teams plan's card (PlanCard) and the parts of a Settings page (Settings, since
+                    0.10.0: tabs, cards and switches)
   dialogs/          New notebook, naming, moving and deleting, the AI instructions editor, New
                     key, what an AI may do (Rights), Make an organization (MakeOrg), Move to…
-                    (MoveNotebook), an organization's address as it is typed (address.tsx), and
-                    Invite with the invite link (Invite, since 0.9.1)
+                    (MoveNotebook), an organization's address as it is typed (address.tsx),
+                    Invite with the invite link (Invite, since 0.9.1), and Share (since 0.10.0)
   pages/            Home (yours or an organization's), a notebook's overview, a section, Agents,
-                    and an organization's Settings (OrgSettings, with People since 0.9.1)
-  components/       the tabs, the toolbar, the breadcrumb and the views
+                    an organization's Settings (OrgSettings, with People since 0.9.1 and Notebooks
+                    since 0.10.0) and a notebook's Settings (NotebookSettings, since 0.10.0)
+  components/       the tabs, the toolbar, the line above a notebook you can only view (ViewOnly),
+                    the breadcrumb and the views
 
 apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner's own account
   src/index.ts           the Worker: workers-oauth-provider in front, /status, and the /dev/
@@ -903,6 +910,89 @@ each AI call       grant or key (its person) ──► library.access ──► 
   Settings with faces on its band; Invite with usernames first and the link below; the invite page
   saying who, where and which account joins; and after joining, the organization's Home with
   Connect your AI on top.
+
+### Who may do what in a notebook (since 0.10.0)
+
+Step T3a of Design: Teams. Each notebook is a room in the shop, and every staff card now says how
+far its holder may go in each room: look, write, sign off other people's work, or hold the keys.
+The desk stamps the card at the door, and the room itself checks the stamp before anything
+happens, so a card changed at the desk is honoured in every room at once.
+
+```
+level         may                                                          (core/access.ts)
+Can view      read it and its history                                      read
+Can edit      write; commit their own work and work they wrote with others write
+Can review    also commit, approve or undo anyone's work                   review
+Full access   also its title, line, colour and AI instructions, who can   manage
+              see it, moving and archiving
+
+your level (levelIn)   your own notebook, or its organization's Owner or Admin      Full access
+                       a Member: the higher of what everyone gets (members) and your own level
+                       a Guest (T3b): your own level only          anyone else: none, as if it didn't exist
+each app call   library.openFor ──► level ──► Worker stamps quillipi-level ──► the room checks it (EditorApi)
+each AI call    library.route ──► the AI's mode, capped at its person's level (aiModeIn) ──► the door
+a change        library ──► rooms.access(room, person, level) ──► open pages hear their new level, or close
+```
+
+- **The levels** (`access.ts`): `can(level, action)` for the four actions, `levelIn` for a
+  person's level from their role, what everyone in the organization gets in that notebook
+  (`MembersGet`: Can edit, Can view or No access; `edit` for every notebook from before) and
+  their own level (`grants`, a row per room and person in the library). `whyNot` says why in one
+  sentence, which the app and AIs show as it is.
+- **Where it is decided.** The library works out the level wherever it lets someone in: `openFor`
+  for the app's calls and pages, `route` for an AI's tools, `cardsFor` for Home. The Worker sends
+  the level to the room in `quillipi-level` with `quillipi-person` (`withPerson`); a request with no
+  valid level is treated as Can view (`levelFrom`). The laptop sends none, and its one person may
+  do everything.
+- **The room checks every call** (`EditorApi`, `NEEDS`): reading needs Can view, writing Can edit,
+  the notebook's title, line, colour and AI instructions Full access. Above the level it answers
+  403 with `denied` and the sentence; a live save is answered with an error that says `denied`,
+  and typing is ignored. A refused call changes nothing. The engine keeps its own guard on ticking:
+  `setIncluded` refuses someone else's work to anyone who can't review, whoever calls it.
+- **Your own work, and work you wrote with others.** A change whose makers include you or one of
+  your AIs is yours to tick and commit with Can edit (`pending(viewer, review)`: `others` marks a
+  change made only by others); with Can review, anyone's. Undoing an AI's changes needs every AI
+  of that name to be yours (`aiIsTheirs`), since two people's AIs can share a name until T4 names
+  them with their person; the app hears which AIs those are (`yourAis`). Approving or rejecting
+  your own AI's waiting commit needs Can edit (`heldIsTheirs`); anyone else's, Can review.
+  Undoing a commit makes the undo your own uncommitted work, so it needs Can edit.
+- **An AI never does more than its person** (`aiModeIn`): with Can view its mode drops to read,
+  and its `you:` line and every refusal say so: "read only, since Priya can only view this
+  notebook". Its person's level is worked out on every call, so a change reaches it at its next.
+- **At once** (`accessChanged`, `tellRooms`): changing what everyone gets, someone's own level,
+  someone's role, a move or someone leaving tells the notebook's room each person whose level
+  changed (`rooms.access`). The room updates each open page's level (kept on its WebSocket,
+  `Attachment.level`) and sends it fresh info, or closes it with 4403 and the reason when they
+  can't see it any more. Home's connections hear the card change, or that it went (`lost`), and
+  only those who could see it hear its name.
+- **Share and Settings** (`accessList`, `setMembers`, `grant`, `setRules`; `/api/notebooks/:room/access`
+  and `/api/orgs/:id/rules`): everyone who can see a notebook may see who else can; only someone
+  with Full access changes it, and only for a notebook in an organization: a notebook of your own
+  is yours alone. A person must be in the organization to be given a level; Owners and Admins
+  have Full access by their role and get none of their own. A Member who makes a notebook in an
+  organization, or moves one in, gets Full access to it (`makerGetsFull`). Moving a notebook
+  drops every level of its own and takes what everyone gets from the new organization's rules.
+- **The Members' rules** (`OrgRules`, `orgs.rules`): whether Members make notebooks (on), whether
+  they invite people (off: when on, they invite by username, as Members, and see and cancel their
+  own invites), and what everyone gets in new notebooks (Can edit). Its Owners and Admins change
+  them in Settings → Notebooks and People. Every change to them, to what everyone gets in a
+  notebook, to someone's own level, and archiving, goes in the audit log.
+- **The app shows only what you may use** (`info.level`, `card.access`; `levels.ts`,
+  `useLevel` and `useCan` in `store.ts`): someone who can only view sees the page with a calm line
+  above it in place of the editor's tools, naming who can give them edit access; no New, no
+  dragging in the tree, and History to read. Share is a button in the notebook's tab bar; a
+  notebook's Settings (General, Access, AI instructions, Backup) and Move to… and Archive are for
+  Full access; View on GitHub is for the owner of this Quillipi, whose organization holds the
+  repos. A save refused because a level dropped keeps the words on the device, says so with Copy,
+  and sends them if edit access comes back.
+- **Storage 4 for the library** (`LIBRARY_STORAGE`): 0.9.2 knows nothing of levels and would show
+  a notebook with No access to everyone in its organization, so it must not open a library 0.10.0
+  saved. The upgrade adds the `grants` table and the organizations' `rules` column; every notebook
+  keeps what it gave before (everyone in its organization can edit). Rooms stay at 3: a level is
+  never kept in a room, only sent with each request.
+- **The screens** were chosen from previews on 2026-12-14: Share as a button in the notebook's tab
+  bar that opens a dialog (a sheet from the bottom on phones); a calm line above a page you can
+  only view, with the editing tools hidden; and a Settings page for each notebook, with tabs.
 
 ### The editor's addresses
 
@@ -1711,7 +1801,9 @@ engine). The library stays 2: its new table of people is one 0.7.4 never reads. 
 organizations' tables and each card's space, name and address, which 0.8.2 never reads, so both stay
 where they were (Organizations and spaces). 0.9.1 raises the library to 3: other people's own
 notebooks, invites and per-person instructions, defaults and logs, which 0.9.0 would show or apply
-to the owner (People join). A change an older
+to the owner (People join). 0.10.0 raises the library to 4: notebooks with No access for everyone in
+their organization, and people's own levels, which 0.9.2 would ignore and so show every notebook to
+everyone in it (Who may do what in a notebook); rooms stay 3, as no level is kept in them. A change an older
 release would simply not read doesn't raise them: 0.6.3 added the access keys' two columns
 to `connections` (`addColumns`, on every open, as new tables are made), which 0.6.2 never reads,
 so 0.6.2 still opens a library 0.6.3 saved, where keys don't work. 0.7.4 added two more columns
@@ -1760,9 +1852,13 @@ more AIs, is where it is going. What is in place for that, and what comes next:
   sign-in for invited people and their AIs, sessions that end at once and Sign out everywhere,
   People with roles, leaving and removal that stop their pages and AIs at once, each person's own
   instructions, default and log, and the library at storage 3.
-- **Next**, in Design: Teams (the InkLog notebook): who may do what in each notebook, Guests and
-  sharing (T3); AIs in teams (T4); live editing like Word (T5); review and the Inbox (T6); then
-  ready for teams (T7). Workers KV's free plan allows 1,000 writes a day, which a team's sign-ins
+- **In place since 0.10.0**: who may do what in a notebook (T3a): the four levels, what everyone
+  in an organization gets in each notebook and each person's own level, checked by the room on
+  every call and live on open pages; AIs capped at their person's level; Share, a notebook's
+  Settings and the Members' rules; the library at storage 4.
+- **Next**, in Design: Teams (the InkLog notebook): Guests and sharing a single notebook, and
+  deleting with 30 days to undo it (T3b); AIs in teams (T4); live editing like Word (T5); review
+  and the Inbox (T6); then ready for teams (T7). Workers KV's free plan allows 1,000 writes a day, which a team's sign-ins
   would reach (Risks there).
 
 ## Editor

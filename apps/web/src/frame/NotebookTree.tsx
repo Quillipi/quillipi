@@ -7,14 +7,15 @@
  *
  * Rows can be dragged onto a folder (into it) or above or below another row; every row has a ···
  * menu (also on right-click and the context-menu key) with Move to…, Move up and Move down, so
- * nothing needs a mouse. Search filters the sections by title.
+ * nothing needs a mouse. Search filters the sections by title. Someone who can only view the
+ * notebook (since 0.10.0) gets the tree to read: no New, no dragging, and a folder's menu only opens it.
  */
 import type { RepoInfo, TreeItem as Item } from '@inklog/core';
 import { Ellipsis, FileText, FolderPlus, House, Plus } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { href, navigate, notebookOf, useRoute } from '../router';
-import { useApp } from '../store';
+import { useApp, useCan } from '../store';
 import { TreeBranch, TreeFolder, TreeItem, TreeSection, TreeView } from '../tree/AnimatedTree';
 import { type Drop, type Row, dropOp, findSections, folderOfSection, foldersTo, itemsOf, parentOf } from '../tree/model';
 import { cn } from '../lib/cn';
@@ -38,6 +39,7 @@ export function NotebookTree() {
   const [moving, setMoving] = useState<Row>();
   const [deleting, setDeleting] = useState<Row>();
   const [error, setError] = useState<string>();
+  const writes = useCan('write');
   const id = notebookOf(route)!;
   const active = route.page === 'section' ? route.section : undefined;
 
@@ -70,6 +72,7 @@ export function NotebookTree() {
 
   const menuFor = (row: Row): (MenuItem | 'divider')[] => {
     const folder = row.kind === 'folder' ? row.path : undefined;
+    if (!writes) return folder !== undefined ? [{ label: 'Open folder page', onSelect: () => navigate({ page: 'notebook', id, folder }) }] : [];
     const siblings = itemsOf(info.tree, row.kind === 'folder' ? parentOf(row.path) : (folderOfSection(info.tree, row.id) ?? '')) ?? [];
     const at = siblings.findIndex((item) => (typeof item === 'string' ? row.kind === 'section' && item === row.id : row.kind === 'folder' && join(parentOf(row.path), item.folder) === row.path));
     const neighbour = (offset: number): Row | undefined => {
@@ -98,7 +101,7 @@ export function NotebookTree() {
 
   const rows = (items: readonly Item[], folder: string): ReactNode[] =>
     items.map((item) => {
-      if (typeof item === 'string') return <SectionRow key={item} id={item} notebook={id} title={titles.get(item) ?? item} mark={marks.get(item)} headings={active === item && outline?.section === item ? outline.headings : []} menu={menuFor({ kind: 'section', id: item })} onDrop={organize} tree={info.tree} />;
+      if (typeof item === 'string') return <SectionRow key={item} id={item} notebook={id} title={titles.get(item) ?? item} mark={marks.get(item)} headings={active === item && outline?.section === item ? outline.headings : []} menu={menuFor({ kind: 'section', id: item })} onDrop={organize} tree={info.tree} movable={writes} />;
       const path = join(folder, item.folder);
       const row: Row = { kind: 'folder', path };
       const open = expanded.includes(path);
@@ -111,7 +114,7 @@ export function NotebookTree() {
           onExpandedChange={(next) => useApp.getState().setExpanded(path, next)}
           end={<FolderMarks info={info} path={path} />}
           actions={<RowMenu label={`More for the folder ${item.name}`} items={menuFor(row)} folder />}
-          rowProps={dragProps(row, info.tree, organize, true)}
+          rowProps={dragProps(row, info.tree, organize, true, writes)}
         >
           {item.items.length ? rows(item.items, path) : [<TreeItem key="empty" id={`empty:${path}`} label="Empty folder" disabled />]}
         </TreeFolder>
@@ -174,6 +177,7 @@ export function NotebookTree() {
             <TreeSection
               title="Sections"
               actions={
+                writes && (
                 <>
                   <Tooltip label="New folder">
                     <button type="button" className={HEAD_BUTTON} aria-label="New folder" onClick={() => useApp.getState().setNaming({ kind: 'folder', folder: '' })}>
@@ -186,13 +190,14 @@ export function NotebookTree() {
                     </button>
                   </Tooltip>
                 </>
+                )
               }
             >
               {info.tree.length ? rows(info.tree, '') : [<TreeItem key="empty" id="empty:" label="No sections yet" disabled />]}
             </TreeSection>
           )}
         </TreeView>
-        {!searching && <DashedAdd onClick={() => useApp.getState().setNaming({ kind: 'section', folder: '' })}>New section</DashedAdd>}
+        {!searching && writes && <DashedAdd onClick={() => useApp.getState().setNaming({ kind: 'section', folder: '' })}>New section</DashedAdd>}
       </div>
       {moving && <MoveDialog row={moving} onClose={() => setMoving(undefined)} />}
       {deleting && <DeleteDialog row={deleting} onClose={() => setDeleting(undefined)} />}
@@ -202,7 +207,7 @@ export function NotebookTree() {
 
 const HEAD_BUTTON = 'grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring touch:size-10';
 
-function SectionRow({ id, notebook, title, mark, headings, menu, onDrop, tree }: {
+function SectionRow({ id, notebook, title, mark, headings, menu, onDrop, tree, movable }: {
   id: string;
   notebook: string;
   title: string;
@@ -211,6 +216,7 @@ function SectionRow({ id, notebook, title, mark, headings, menu, onDrop, tree }:
   menu: (MenuItem | 'divider')[];
   onDrop(op: object | undefined): void;
   tree: readonly Item[];
+  movable: boolean;
 }) {
   return (
     <TreeBranch
@@ -219,8 +225,8 @@ function SectionRow({ id, notebook, title, mark, headings, menu, onDrop, tree }:
       icon={FileText}
       expanded={headings.length > 0}
       end={<Marks mark={mark} />}
-      actions={<RowMenu label={`More for ${title}`} items={menu} />}
-      rowProps={dragProps({ kind: 'section', id }, tree, onDrop, false)}
+      actions={menu.length > 0 && <RowMenu label={`More for ${title}`} items={menu} />}
+      rowProps={dragProps({ kind: 'section', id }, tree, onDrop, false, movable)}
       onPress={() => navigate({ page: 'section', id: notebook, section: id })}
     >
       {headings.map((heading) => (
@@ -266,8 +272,12 @@ function RowMenu({ label, items, folder = false }: { label: string; items: (Menu
   );
 }
 
-/** Drag and drop on a row: where in the row the pointer is says before, after or (on a folder) inside. */
-function dragProps(row: Row, tree: readonly Item[], onDrop: (op: object | undefined) => void, folder: boolean) {
+/**
+ * Drag and drop on a row: where in the row the pointer is says before, after or (on a folder) inside.
+ * A right-click or the context-menu key opens the row's menu. Rows of a notebook you can only view
+ * don't move, so they only open their menu.
+ */
+function dragProps(row: Row, tree: readonly Item[], onDrop: (op: object | undefined) => void, folder: boolean, movable: boolean) {
   const where = (event: React.DragEvent<HTMLElement>): Drop => {
     const box = event.currentTarget.getBoundingClientRect();
     const y = (event.clientY - box.top) / box.height;
@@ -275,7 +285,21 @@ function dragProps(row: Row, tree: readonly Item[], onDrop: (op: object | undefi
     return y < 0.5 ? 'before' : 'after';
   };
   const clear = (element: HTMLElement) => delete element.dataset.drop;
+  const menu = {
+    onContextMenu: (event: React.MouseEvent<HTMLButtonElement>) => {
+      event.preventDefault();
+      openMenu(event.currentTarget.parentElement?.querySelector('[aria-haspopup=menu]'));
+    },
+    onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+        event.preventDefault();
+        openMenu(event.currentTarget.parentElement?.querySelector('[aria-haspopup=menu]'));
+      }
+    },
+  };
+  if (!movable) return menu;
   return {
+    ...menu,
     draggable: true,
     onDragStart: (event: React.DragEvent<HTMLButtonElement>) => {
       event.dataTransfer.setData(ROW_TYPE, JSON.stringify(row));
@@ -294,16 +318,6 @@ function dragProps(row: Row, tree: readonly Item[], onDrop: (op: object | undefi
       clear(event.currentTarget);
       const dragged = JSON.parse(event.dataTransfer.getData(ROW_TYPE) || 'null') as Row | null;
       if (dragged) onDrop(dropOp(tree, dragged, row, drop));
-    },
-    onContextMenu: (event: React.MouseEvent<HTMLButtonElement>) => {
-      event.preventDefault();
-      openMenu(event.currentTarget.parentElement?.querySelector('[aria-haspopup=menu]'));
-    },
-    onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
-      if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
-        event.preventDefault();
-        openMenu(event.currentTarget.parentElement?.querySelector('[aria-haspopup=menu]'));
-      }
     },
   };
 }

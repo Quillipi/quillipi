@@ -12,14 +12,15 @@
  *                 or the organization's address and its name (`acme/roadmap`), which is
  *                 /o/acme/n/roadmap in the app
  */
+import type { OrgRules } from './access.js';
 
 /** A person's own notebooks, by their GitHub account's number, or an organization's, by its permanent ID. */
 export type Space = { kind: 'person'; id: string } | { kind: 'org'; id: string };
 
 /**
  * A person's role in an organization (TD6). T2a had Owners only, each organization's maker; T2b
- * brings Admins and Members with invites; Guests come with T3's sharing, and what each may do in
- * each notebook.
+ * brings Admins and Members with invites; T3a what each may do in each notebook (access.ts); Guests
+ * come with T3b's sharing.
  */
 export type OrgRole = 'owner' | 'admin' | 'member' | 'guest';
 
@@ -29,8 +30,8 @@ export const ROLE_WORDS: Record<OrgRole, string> = { owner: 'Owner', admin: 'Adm
 /** What each role lets a person do, in one sentence, as Invite, People and the invite page say it (T2b). */
 export const ROLE_TEXT: Record<OrgRole, string> = {
   owner: 'Everything, also the plan, deleting the organization and other Owners.',
-  admin: 'Reads, writes and commits in its notebooks, and manages its people and settings.',
-  member: 'Reads, writes and commits in its notebooks, and makes new ones.',
+  admin: 'Full access to every notebook in it, and manages its people and settings.',
+  member: 'Works in the notebooks open to everyone in it, and in those shared with them.',
   guest: 'Only the notebooks shared with them.',
 };
 
@@ -86,6 +87,8 @@ export interface Org {
   members: number;
   plan: OrgPlan;
   made: number;
+  /** What its Members may do, which its Owners and Admins choose (since 0.10.0); everyone in it sees them. */
+  rules: OrgRules;
 }
 
 /** The longest organization name, and address (as GitHub's organization names). */
@@ -124,12 +127,25 @@ export interface AuditEntry {
     | 'joined'
     | 'left'
     | 'removed'
-    | 'role changed';
+    | 'role changed'
+    /** Since 0.10.0 (T3a): what everyone gets in a notebook, a person's own level there, the Members' rules, archiving. */
+    | 'notebook access'
+    | 'notebook shared'
+    | 'notebook unshared'
+    | 'org rules'
+    | 'notebook archived'
+    | 'notebook unarchived';
   /** The organization's name, or a notebook's title, as it was then. */
   name?: string;
-  /** Before and after, for a rename, an address, a colour or a role; for a move, the space it came from or went to; for an invite, its role. */
+  /**
+   * Before and after, for a rename, an address, a colour or a role; for a move, the space it came from
+   * or went to; for an invite, its role; for a notebook's access, what everyone or the person gets
+   * (a level, or `none`); for a rule, its value (`on`, `off`, or what new notebooks give).
+   */
   was?: string;
   now?: string;
+  /** Which of the Members' rules changed (since 0.10.0). */
+  rule?: keyof OrgRules;
   /** The person an entry is about, when it isn't who did it: the one invited, removed or given a role. */
   about?: { id: string; name: string; login?: string };
   /** How someone joined: with the invite link, or with an invite for their account, and who sent it. */

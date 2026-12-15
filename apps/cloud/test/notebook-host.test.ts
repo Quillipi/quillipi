@@ -77,7 +77,7 @@ describe("the editor in a notebook's room (step 3.4a)", () => {
     const engine = await notebook.open();
     const before = engine.section('overview')!;
     const blocks = [...before.blocks, { id: 'k1k1k1k1', type: 'p' as const, text: 'Typed on the phone' }];
-    const reply = await notebook.editorMessage(save('overview', before.version, blocks), 'phone', OWNER);
+    const reply = await notebook.editorMessage(save('overview', before.version, blocks), 'phone', OWNER, 'edit');
     expect(reply).toMatchObject({ type: 'saved', request: 1, section: 'overview' });
     const update = sent.find((entry) => entry.message.type === 'section');
     expect(update).toMatchObject({ except: 'phone', message: { section: 'overview', blocks, actor: { kind: 'person' } } });
@@ -94,12 +94,12 @@ describe("the editor in a notebook's room (step 3.4a)", () => {
     const first = room(sql).notebook;
     const engine = await first.open();
     const before = engine.section('overview')!;
-    await first.editorMessage(save('overview', before.version, [...before.blocks, { id: 'k1k1k1k1', type: 'p', text: 'Before the nap' }]), 'laptop', OWNER);
+    await first.editorMessage(save('overview', before.version, [...before.blocks, { id: 'k1k1k1k1', type: 'p', text: 'Before the nap' }]), 'laptop', OWNER, 'edit');
     await engine.flush();
 
     // The room naps: its memory goes, the editor's connection stays, and the next message wakes it.
     const woken = room(sql).notebook;
-    const stale = await woken.editorMessage(save('overview', before.version, [...before.blocks, { id: 'k1k1k1k1', type: 'p', text: 'Before the nap' }, { id: 'k2k2k2k2', type: 'p', text: 'After' }], 2), 'laptop', OWNER);
+    const stale = await woken.editorMessage(save('overview', before.version, [...before.blocks, { id: 'k1k1k1k1', type: 'p', text: 'Before the nap' }, { id: 'k2k2k2k2', type: 'p', text: 'After' }], 2), 'laptop', OWNER, 'edit');
     expect(stale).toMatchObject({ type: 'saved', request: 2, stale: true });
     expect((await woken.open()).section('overview')!.blocks.map((block) => block.text)).toEqual([before.blocks[0]!.text, 'Before the nap']);
   });
@@ -108,7 +108,7 @@ describe("the editor in a notebook's room (step 3.4a)", () => {
     const sql = nodeSql();
     const { notebook } = room(sql);
     const call = (method: string, path: string, body = '') =>
-      notebook.editorCall({ method, path, query: new URLSearchParams(), body: async () => new TextEncoder().encode(body) }, OWNER);
+      notebook.editorCall({ method, path, query: new URLSearchParams(), body: async () => new TextEncoder().encode(body) }, OWNER, 'full');
     expect(await call('GET', 'repo')).toMatchObject({ status: 200, json: { backup: { state: 'off', text: 'Not backed up: the GitHub App is not set up here.' } } });
     expect(await call('POST', 'details', JSON.stringify({ name: 'Renamed' }))).toMatchObject({ status: 200, json: { commit: { number: 2 } } });
     expect(await call('POST', 'sections', JSON.stringify({ title: 'Plan' }))).toMatchObject({ status: 200, json: { id: 'plan' } });
@@ -130,7 +130,7 @@ describe('a person and an AI in the room (M5)', () => {
     await notebook.reportSoon();
     const before = reports;
     const send: ServerMessage[] = [];
-    expect(await notebook.editorMessage(JSON.stringify({ type: 'typing', section: 'overview', blocks: [heading.id] }), 'laptop', OWNER, (reply) => send.push(reply))).toBeUndefined();
+    expect(await notebook.editorMessage(JSON.stringify({ type: 'typing', section: 'overview', blocks: [heading.id] }), 'laptop', OWNER, 'edit', (reply) => send.push(reply))).toBeUndefined();
     expect(send).toEqual([]);
     expect(reports).toBe(before);
     expect(await notebook.runTool(AGENT, 'patch', { path: 'overview', ops: [{ op: 'replace', id: heading.id, base: blockHash(heading), text: 'Renamed' }] })).toMatch(/The Octocat is typing in it now/);
@@ -152,7 +152,7 @@ describe('a person and an AI in the room (M5)', () => {
       },
     });
     const before = (await notebook.open()).section('overview')!;
-    await notebook.editorMessage(save('overview', before.version, [...before.blocks, { id: 'k1k1k1k1', type: 'p', text: 'Typed.' }]), 'laptop', OWNER, () => order.push('reply'));
+    await notebook.editorMessage(save('overview', before.version, [...before.blocks, { id: 'k1k1k1k1', type: 'p', text: 'Typed.' }]), 'laptop', OWNER, 'edit', () => order.push('reply'));
     expect(order.slice(0, 3)).toEqual(['reply', 'report', 'news from agent']);
   });
 
@@ -163,7 +163,7 @@ describe('a person and an AI in the room (M5)', () => {
     const before = engine.section('overview')!;
     await notebook.runTool(AGENT, 'patch', { path: 'overview', ops: [{ op: 'replace', id: heading!.id, base: blockHash(heading!), text: 'Gym plan' }] });
     // The person's save, sent before the editor heard of Claude's title, changed the same words.
-    await notebook.editorMessage(save('overview', before.version, [{ ...heading!, text: 'Gym rollup' }]), 'laptop', OWNER);
+    await notebook.editorMessage(save('overview', before.version, [{ ...heading!, text: 'Gym rollup' }]), 'laptop', OWNER, 'edit');
     expect(engine.section('overview')!.blocks[0]!.text).toBe('Gym rollup');
     expect((await notebook.summary()).kept).toBe(1);
   });

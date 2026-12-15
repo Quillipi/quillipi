@@ -10,7 +10,7 @@ import { useState } from 'react';
 import { api } from '../api';
 import { cn } from '../lib/cn';
 import { navigate, notebookOf, parseRoute } from '../router';
-import { type Here, addressOf, spaceName, spacesToMakeIn } from '../spaces';
+import { type Here, addressOf, placesToMove, spaceName } from '../spaces';
 import { useShelf } from '../store';
 import { Button } from '../ui/Button';
 import { Dialog, DialogActions } from '../ui/Dialog';
@@ -18,8 +18,7 @@ import { OrgTile, PersonTile } from '../ui/SpaceTile';
 
 export function MoveNotebook({ card, onClose }: { card: NotebookCard; onClose(): void }) {
   const orgs = useShelf((state) => state.orgs);
-  const from = card.space?.kind === 'org' ? card.space.id : undefined;
-  const options = spacesToMakeIn(orgs).filter((space) => (space.kind === 'org' ? space.org.id : undefined) !== from);
+  const options = placesToMove(card, orgs);
   const [chosen, setChosen] = useState<Here | undefined>(options[0]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -39,7 +38,7 @@ export function MoveNotebook({ card, onClose }: { card: NotebookCard; onClose():
       const route = parseRoute(location.pathname);
       if (notebookOf(route) === before) {
         const next = addressOf(moved);
-        navigate(route.page === 'section' ? { ...route, id: next } : route.page === 'notebook' ? { ...route, id: next } : route, { replace: true });
+        navigate(route.page === 'section' || route.page === 'notebook' || route.page === 'notebook-settings' ? { ...route, id: next } : route, { replace: true });
       }
     } catch (failure) {
       setError((failure as Error).message);

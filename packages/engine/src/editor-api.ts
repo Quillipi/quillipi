@@ -6,7 +6,21 @@
  * can't drift apart. Each home keeps only what is its own: sign-in, address checks, the built
  * editor's files and its sockets.
  */
-import { type Block, type NotebookOverview, type PendingChange, type Person, type PersonActor, type RepoInfo, type ServerMessage, estimateTokens, renderRead } from '@inklog/core';
+import {
+  type Action,
+  type Block,
+  type Level,
+  type NotebookOverview,
+  type PendingChange,
+  type Person,
+  type PersonActor,
+  type RepoInfo,
+  type ServerMessage,
+  can,
+  estimateTokens,
+  renderRead,
+  whyNot,
+} from '@inklog/core';
 import { ORGANIZE_OPS, mapText, organizeOps, toolList } from './agent.js';
 import { type Engine, type SectionEvent, UserError } from './engine.js';
 import { LAYOUT, checkPath } from './store.js';
@@ -46,9 +60,43 @@ export type EditorReply = { status: number; json: unknown } | { status: number; 
 
 /**
  * What open editors hear, as a function of whose editor it is (since 0.8.0): a section changed
- * elsewhere is the same for everyone, and the notebook's info is each person's own view of it.
+ * elsewhere is the same for everyone, and the notebook's info is each person's own view of it, with
+ * what they may do there (`level`, since 0.10.0), which the host knows for each connection.
  */
-export type Update = (viewer: Person) => ServerMessage;
+export type Update = (viewer: Person, level?: Level) => ServerMessage;
+
+/**
+ * What each of the editor's calls needs (since 0.10.0, Design: Teams TD6): reading, writing, other
+ * people's work, or the notebook's settings. Committing, ticking, approving and undoing need more
+ * when the work is someone else's, which those calls check as they answer.
+ */
+const NEEDS: Record<string, Action> = {
+  'GET repo': 'read',
+  'GET overview': 'read',
+  'POST visit': 'read',
+  'POST details': 'manage',
+  'GET section': 'read',
+  'GET snapshot': 'read',
+  'GET agent-view': 'read',
+  'GET instructions': 'read',
+  'POST instructions': 'manage',
+  'GET history': 'read',
+  'GET commit': 'read',
+  // It turns a commit back into the person's own uncommitted work, which they then commit like any other.
+  'POST undo': 'write',
+  'POST sections': 'write',
+  'POST organize': 'write',
+  'POST delete': 'write',
+  'POST commit': 'write',
+  'POST include': 'write',
+  'POST held': 'write',
+  'GET undo-ai': 'read',
+  'POST undo-ai': 'write',
+  'GET conflict': 'read',
+  // Dismissing a version kept for them touches nothing but their own list.
+  'POST conflict': 'read',
+  'POST assets': 'write',
+};
 
 export interface EditorApiOptions {
   /** Adds what only this home knows to the notebook's info, such as the laptop's remote access. */
@@ -60,7 +108,9 @@ export interface EditorApiOptions {
 /**
  * `Connection` is how the host names one open editor, such as its WebSocket. Every call and every
  * message from an editor comes with the person whose editor it is (since 0.8.0): on a laptop its
- * one person, and in the cloud whoever signed in, as the Worker tells the room.
+ * one person, and in the cloud whoever signed in, as the Worker tells the room. In the cloud it also
+ * comes with their level here (since 0.10.0), and nothing above it is done; on a laptop there is
+ * none, and its one person may do everything.
  */
 export class EditorApi<Connection = unknown> {
   /** The editor whose save is being applied. It gets the result as its reply, not as an update. */
@@ -71,18 +121,27 @@ export class EditorApi<Connection = unknown> {
     private readonly options: EditorApiOptions = {},
   ) {}
 
-  /** The notebook's info as `viewer` sees it. */
-  info(viewer: Person): RepoInfo {
-    const info = this.engine.info(viewer);
-    return this.options.info ? this.options.info(info) : info;
+  /** The notebook's info as `viewer` sees it, with their level when the host gives one. */
+  info(viewer: Person, level?: Level): RepoInfo {
+    const info = this.engine.info(viewer, mayReview(level));
+    const shown = this.options.info ? this.options.info(info) : info;
+    return level ? { ...shown, level } : shown;
   }
 
-  /** Answers one call by `by`. Mistakes the person can fix come back as 400 and unknown calls as 404; anything else is thrown for the host to log. */
-  async call(call: EditorCall, by: Person): Promise<EditorReply> {
+  /**
+   * Answers one call by `by`, at `level` when the host gives one. Mistakes the person can fix come
+   * back as 400, calls above their level as 403 with `denied`, and unknown calls as 404; anything
+   * else is thrown for the host to log.
+   */
+  async call(call: EditorCall, by: Person, level?: Level): Promise<EditorReply> {
     try {
-      if (call.method === 'GET' && call.path.startsWith('files/')) return await this.file(call.path.slice('files/'.length));
-      return { status: 200, json: await this.answer(call, by) };
+      if (call.method === 'GET' && call.path.startsWith('files/')) {
+        allow(level, 'read');
+        return await this.file(call.path.slice('files/'.length));
+      }
+      return { status: 200, json: await this.answer(call, by, level) };
     } catch (error) {
+      if (error instanceof Denied) return { status: 403, json: { error: error.message, denied: true } };
       if (error instanceof NotFound) return { status: 404, json: { error: 'Not found.' } };
       if (error instanceof UserError || error instanceof SyntaxError || (error instanceof Error && error.name === 'ZodError')) {
         return { status: 400, json: { error: errorMessage(error) } };
@@ -91,13 +150,18 @@ export class EditorApi<Connection = unknown> {
     }
   }
 
-  private async answer(call: EditorCall, by: Person): Promise<unknown> {
+  private async answer(call: EditorCall, by: Person, level?: Level): Promise<unknown> {
     const query = (name: string) => call.query.get(name) ?? '';
     const engine = this.engine;
     const actor: PersonActor = { kind: 'person', person: by };
+    const action = NEEDS[`${call.method} ${call.path}`];
+    if (!action) throw new NotFound();
+    allow(level, action);
+    // Whether they may take other people's work: commit it, approve it or undo it.
+    const review = mayReview(level);
     switch (`${call.method} ${call.path}`) {
       case 'GET repo':
-        return this.info(by);
+        return this.info(by, level);
       case 'GET overview': {
         const last = await engine.lastCommits();
         return { last: Object.fromEntries(last) } satisfies NotebookOverview;
@@ -162,16 +226,22 @@ export class EditorApi<Connection = unknown> {
         // `keys`: the changes the app showed ticked (since 0.6.2), so nothing it showed unticked goes in.
         const { message, keys } = await readJson<{ message?: unknown; keys?: unknown }>(call);
         if (keys !== undefined && !(Array.isArray(keys) && keys.every((key) => typeof key === 'string'))) throw new UserError('Send the ticked changes as a list.');
-        const late = keys ? lateChanges(engine.pending(by), keys) : '';
-        return { commit: (await engine.commit(String(message ?? ''), keys, by)) ?? null, ...(late ? { note: late } : {}) };
+        const late = keys ? lateChanges(engine.pending(by, review), keys) : '';
+        return { commit: (await engine.commit(String(message ?? ''), keys, by, review)) ?? null, ...(late ? { note: late } : {}) };
       }
       case 'POST include': {
         const { section, key, included } = await readJson<{ section?: unknown; key?: unknown; included?: unknown }>(call);
-        engine.setIncluded(String(section), String(key), Boolean(included), by);
+        if (included && !review) {
+          const change = engine.pending(by, review).find((candidate) => candidate.section === String(section) && candidate.key === String(key));
+          if (change?.others) throw new Denied(whyNot(level, 'review'));
+        }
+        engine.setIncluded(String(section), String(key), Boolean(included), by, review);
         return { ok: true };
       }
       case 'POST held': {
         const { index, approve } = await readJson<{ index?: unknown; approve?: unknown }>(call);
+        // Their own AI's waiting commit is theirs to approve or reject; anyone else's needs Can review.
+        if (!review && !engine.heldIsTheirs(Number(index), by)) throw new Denied(whyNot(level, 'review'));
         if (approve) return { commit: (await engine.approveHeld(Number(index), by)) ?? null };
         await engine.rejectHeld(Number(index), by);
         return { ok: true };
@@ -182,8 +252,13 @@ export class EditorApi<Connection = unknown> {
         return call.query.has('person') ? engine.undoPersonPlan(query('person')) : engine.undoAiPlan(query('name'));
       case 'POST undo-ai': {
         const { name, person } = await readJson<{ name?: unknown; person?: unknown }>(call);
-        if (typeof person === 'string' && person) return await engine.undoPerson(person, by);
+        // Their own words, or their own AIs', are theirs to undo; anyone else's need Can review.
+        if (typeof person === 'string' && person) {
+          if (!review && person !== by.id) throw new Denied(whyNot(level, 'review'));
+          return await engine.undoPerson(person, by);
+        }
         if (typeof name !== 'string' || !name) throw new UserError('Say which AI’s changes to undo.');
+        if (!review && !engine.aiIsTheirs(name, by)) throw new Denied(whyNot(level, 'review'));
         return await engine.undoAi(name, by);
       }
       case 'GET conflict': {
@@ -226,23 +301,26 @@ export class EditorApi<Connection = unknown> {
   }
 
   /**
-   * Answers a message from an editor's live connection, `from`, whose person is `by`. Returns the
-   * reply for that editor, or nothing for a message that isn't a save, such as the typing signal
-   * (since 0.7.1).
+   * Answers a message from an editor's live connection, `from`, whose person is `by`, at `level` when
+   * the host gives one. Returns the reply for that editor, or nothing for a message that isn't a save,
+   * such as the typing signal (since 0.7.1). Someone who may only view gets their save refused with
+   * `denied`, and their typing changes nothing, so it never holds a block from AIs (since 0.10.0).
    */
-  receive(text: string, from: Connection, by: Person): ServerMessage | undefined {
+  receive(text: string, from: Connection, by: Person, level?: Level): ServerMessage | undefined {
     let message: { type?: unknown; request?: unknown; section?: unknown; base?: unknown; blocks?: unknown; from?: unknown } | null;
     try {
       message = JSON.parse(text);
     } catch {
       return undefined;
     }
+    const writes = level === undefined || can(level, 'write');
     if (message?.type === 'typing') {
-      if (Array.isArray(message.blocks)) this.engine.typingIn(String(message.section), message.blocks.filter((block): block is string => typeof block === 'string'), by);
+      if (writes && Array.isArray(message.blocks)) this.engine.typingIn(String(message.section), message.blocks.filter((block): block is string => typeof block === 'string'), by);
       return undefined;
     }
     if (message?.type !== 'save') return undefined;
     const request = Number(message.request);
+    if (!writes) return { type: 'error', request, error: whyNot(level, 'write'), denied: true };
     try {
       if (!isBlockList(message.blocks)) throw new UserError('That save was not a list of blocks.');
       if (message.from !== undefined && !isBlockList(message.from)) throw new UserError('That save’s starting versions were not a list of blocks.');
@@ -269,7 +347,7 @@ export class EditorApi<Connection = unknown> {
       const message: ServerMessage = { type: 'section', section: event.id, version: event.version, blocks: event.blocks, actor: event.actor };
       send(() => message, this.saving);
     };
-    const onRepo = () => send((viewer) => ({ type: 'repo', info: this.info(viewer) }));
+    const onRepo = () => send((viewer, level) => ({ type: 'repo', info: this.info(viewer, level) }));
     this.engine.on('section', onSection).on('repo', onRepo);
     return () => void this.engine.off('section', onSection).off('repo', onRepo);
   }
@@ -289,6 +367,19 @@ function lateChanges(pending: readonly PendingChange[], keys: readonly string[])
 }
 
 class NotFound extends Error {}
+
+/** A call above the person's level here (since 0.10.0): answered with 403, saying why. */
+class Denied extends Error {}
+
+/** Refuses an action above the level, when there is one; a laptop gives none, and its one person may do everything. */
+function allow(level: Level | undefined, action: Action): void {
+  if (level !== undefined && !can(level, action)) throw new Denied(whyNot(level, action));
+}
+
+/** Whether someone at this level may take other people's work; with no level (a laptop), they may. */
+function mayReview(level: Level | undefined): boolean {
+  return level === undefined || can(level, 'review');
+}
 
 async function readJson<T>(call: EditorCall): Promise<T> {
   const value: unknown = JSON.parse(new TextDecoder().decode(await call.body(MAX_JSON_BYTES)) || '{}');

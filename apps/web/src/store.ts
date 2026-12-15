@@ -3,7 +3,7 @@
  * what is shown; it starts afresh whenever another notebook opens. `useShelf` is everything around
  * the notebooks: who is signed in and, in the cloud, the library's cards, kept live.
  */
-import type { HomeData, Me, NotebookCard, Org, PeopleNews, RepoInfo, RightsChange, Updates, WaitingInvite } from '@inklog/core';
+import { type Action, type HomeData, type Level, type Me, type NotebookCard, type Org, type PeopleNews, type RepoInfo, type RightsChange, type Updates, type WaitingInvite, can } from '@inklog/core';
 import type { Closed } from './api';
 import { create } from 'zustand';
 import { api } from './api';
@@ -165,6 +165,19 @@ export const useApp = create<AppState>()((set, get) => ({
   },
   setExpanded: (path, open) => set((state) => ({ expanded: open ? [...new Set([...state.expanded, path])] : state.expanded.filter((other) => other !== path) })),
 }));
+
+/**
+ * Your level in the notebook open now (since 0.10.0), as its room says in its info: Full access
+ * where there are no levels (a laptop). The app shows only what it lets you do (levels.ts).
+ */
+export function useLevel(): Level {
+  return useApp((state) => state.info?.level ?? 'full');
+}
+
+/** Whether you may do this in the notebook open now. */
+export function useCan(action: Action): boolean {
+  return can(useLevel(), action);
+}
 
 // Written only when what is remembered changed, not on every keystroke's save state or scroll.
 useApp.subscribe((state, before) => {

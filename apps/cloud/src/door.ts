@@ -17,6 +17,9 @@
  * again in the room; Commits wait for you has every commit held for its person's review in the room;
  * an AI limited to some notebooks is told of those alone and reaches no other. Only an AI that may
  * read and write every notebook can make one, since a new notebook would widen what it may use.
+ *
+ * An AI never does more than its person (since 0.10.0): where they can only view a notebook, it only
+ * reads there, and is told why, whatever its own mode.
  */
 import type { OAuthResourceContext } from '@cloudflare/workers-oauth-provider';
 import { type AgentRef, type AiMode, agentActor } from '@inklog/core';
@@ -116,21 +119,26 @@ export async function callTool(env: Env, who: Caller | AgentRef, tool: string, a
   if (tool === 'create_notebook') return createNotebook(env, who, (args ?? {}) as NewNotebook);
   const { notebook, ...toolArgs } = (args ?? {}) as { notebook?: string };
   // map names the notebooks, so an app that kept the instructions from when it connected still learns of new ones.
-  const { id, name, renamed, shared, directory, actor, mode } = await library(env).route(notebook, tool === 'map', isCaller(who) ? who : undefined);
+  const { id, name, renamed, shared, directory, actor, mode, limit } = await library(env).route(notebook, tool === 'map', isCaller(who) ? who : undefined);
   const agent = actor ?? agentActor(who as AgentRef);
-  const refusal = mode && refusalFor(tool, { actor: agent, mode });
+  const refusal = mode && refusalFor(tool, { actor: agent, mode }, limit);
   if (refusal) throw new UserError(refusal);
-  const reply = await room(env, id).runTool(id, agent, tool, toolArgs, { shared, directory, name, ...(mode ? { mode } : {}) });
+  const reply = await room(env, id).runTool(id, agent, tool, toolArgs, { shared, directory, name, ...(mode ? { mode } : {}), ...(limit ? { limit } : {}) });
   // An old name still works, and the AI is told the new one first, so it uses that from now on.
   return renamed ? `Note: "${renamed}" is now called "${name}". Pass notebook: "${name}" from now on.\n\n${reply}` : reply;
 }
 
-/** Why this connection may not use a tool, or undefined when it may. */
-function refusalFor(tool: string, access: Access): string | undefined {
+/**
+ * Why this connection may not use a tool, or undefined when it may. `limit` says why it may only read
+ * here when its person's level is the reason (since 0.10.0), rather than its own mode.
+ */
+function refusalFor(tool: string, access: Access, limit?: string): string | undefined {
   const name = access.actor.agent;
   if (tool === 'create_notebook') return canMakeNotebooks(access) ? undefined : `${name} can’t make notebooks: ${whyNoNewNotebooks(access.mode)} ${CHOSEN_BY_PEOPLE}`;
   const known = TOOLS[tool as ToolName];
-  if (known && !known.readOnly && access.mode === 'read') return `${name} may only read here, so it can’t use ${tool}. ${CHOSEN_BY_PEOPLE}`;
+  if (known && !known.readOnly && access.mode === 'read') {
+    return limit ? `${limit}, so ${name} may only read it, and can’t use ${tool}. Someone with Full access to it can change that, in its Share.` : `${name} may only read here, so it can’t use ${tool}. ${CHOSEN_BY_PEOPLE}`;
+  }
   return undefined;
 }
 

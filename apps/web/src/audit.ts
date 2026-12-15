@@ -1,9 +1,9 @@
 /**
  * An organization's audit log as its Settings show it (since 0.9.0): each entry in a sentence, who
- * first; since 0.9.1 people's invites, joining, leaving, removal and roles too. Pure, so it is
- * tested without a browser.
+ * first; since 0.9.1 people's invites, joining, leaving, removal and roles too; since 0.10.0 who can
+ * see each notebook, the Members' rules and archiving. Pure, so it is tested without a browser.
  */
-import { type AuditEntry, type AuditWho, ROLE_WORDS, type OrgRole } from '@inklog/core';
+import { type AuditEntry, type AuditWho, LEVEL_WORDS, MEMBERS_WORDS, ROLE_WORDS, type OrgRole, isLevel, isMembersGet } from '@inklog/core';
 
 /** Who did it, as the log names them: you, a person by name, or an AI and whom it worked for. */
 export function auditWho(who: AuditWho, me?: string): string {
@@ -48,6 +48,44 @@ export function auditWhat(entry: AuditEntry, me?: string): string {
       return `removed ${aboutWho(entry, me)}`;
     case 'role changed':
       return `made ${aboutWho(entry, me)} ${aRole(entry.now)}${entry.was ? `, was ${ROLE_WORDS[entry.was as OrgRole] ?? entry.was}` : ''}`;
+    // Who may do what in its notebooks (since 0.10.0)
+    case 'notebook access':
+      return `changed what everyone gets in ${name} to ${membersWords(entry.now)}${entry.was ? `, was ${membersWords(entry.was)}` : ''}`;
+    case 'notebook shared':
+      return entry.was ? `changed ${aboutWho(entry, me)} to ${levelWords(entry.now)} in ${name}, was ${levelWords(entry.was)}` : `gave ${aboutWho(entry, me)} ${levelWords(entry.now)} in ${name}`;
+    case 'notebook unshared':
+      return `took back ${levelWords(entry.was)} in ${name} from ${aboutWho(entry, me)}`;
+    case 'org rules':
+      return ruleWords(entry);
+    case 'notebook archived':
+      return `archived ${name}`;
+    case 'notebook unarchived':
+      return `brought ${name} back from the archive`;
+  }
+}
+
+/** What everyone in an organization gets in a notebook, as Share says it: "Can edit", "No access". */
+function membersWords(value: string | undefined): string {
+  return isMembersGet(value) ? MEMBERS_WORDS[value] : (value ?? '?');
+}
+
+/** A level as Share says it: "Can view", "Full access". */
+function levelWords(value: string | undefined): string {
+  return isLevel(value) ? LEVEL_WORDS[value].name : (value ?? '?');
+}
+
+/** A change to the Members' rules, as Settings word each rule. */
+function ruleWords(entry: AuditEntry): string {
+  const on = entry.now === 'on';
+  switch (entry.rule) {
+    case 'makeNotebooks':
+      return on ? 'let Members make notebooks' : 'stopped Members making notebooks';
+    case 'invite':
+      return on ? 'let Members invite people' : 'stopped Members inviting people';
+    case 'newNotebooks':
+      return `set what everyone gets in new notebooks to ${membersWords(entry.now)}${entry.was ? `, was ${membersWords(entry.was)}` : ''}`;
+    default:
+      return 'changed a rule';
   }
 }
 

@@ -5,21 +5,36 @@
  *
  * Since 0.8.0 the Worker also tells the room who is signed in, in the header PERSON_HEADER, which it
  * sets itself on every request it passes on (app-api.ts), so a browser can't choose it: only the
- * Worker reaches a room. Every call and live connection is then that person's.
+ * Worker reaches a room. Every call and live connection is then that person's. Since 0.10.0 it also
+ * tells the room their level there, in LEVEL_HEADER, the same way, and the room does nothing above
+ * it (Design: Teams, TD19: checked where the data is).
  */
-import type { Person } from '@inklog/core';
+import { type Level, type Person, isLevel } from '@inklog/core';
 import { type EditorCall, MAX_IMAGE_BYTES, UserError } from '@inklog/engine';
 import type { NotebookHost } from './notebook-host.js';
 
 /** The header that says whose request it is, from the Worker to a room. */
 export const PERSON_HEADER = 'quillipi-person';
+/** The header that says what they may do there (since 0.10.0), from the Worker to a room. */
+export const LEVEL_HEADER = 'quillipi-level';
 
-/** The request as the Worker passes it on to a room: the same, saying it is `person`'s, whatever the browser sent in that header. */
-export function withPerson(request: Request, person: Person): Request {
+/**
+ * The request as the Worker passes it on: the same, saying it is `person`'s, and to a room their
+ * `level` there, whatever the browser sent in those headers.
+ */
+export function withPerson(request: Request, person: Person, level?: Level): Request {
   const headers = new Headers(request.headers);
   // Encoded, since a header holds only Latin-1, and a name may not be.
   headers.set(PERSON_HEADER, encodeURIComponent(JSON.stringify({ id: person.id, login: person.login, name: person.name, email: person.email })));
+  if (level) headers.set(LEVEL_HEADER, level);
+  else headers.delete(LEVEL_HEADER);
   return new Request(request, { headers });
+}
+
+/** What the Worker said they may do; with nothing a level could be, only reading, so a slip never gives more. */
+export function levelFrom(request: Request): Level {
+  const level = request.headers.get(LEVEL_HEADER);
+  return isLevel(level) ? level : 'view';
 }
 
 /** Whose request this is, as the Worker said; undefined when it said nothing a person could be. */
@@ -46,10 +61,10 @@ export function editorPath(pathname: string): string {
 }
 
 /**
- * Answers one call, by `by`. `shared` gives the owner's instructions for every notebook, which only
- * the calls that show what an AI gets need, so the library is asked only for those.
+ * Answers one call, by `by` at `level`. `shared` gives the person's instructions for every notebook,
+ * which only the calls that show what an AI gets need, so the library is asked only for those.
  */
-export async function answerEditor(host: NotebookHost, request: Request, by: Person, shared: () => Promise<string>): Promise<Response> {
+export async function answerEditor(host: NotebookHost, request: Request, by: Person, level: Level, shared: () => Promise<string>): Promise<Response> {
   const url = new URL(request.url);
   const path = editorPath(url.pathname);
   // The body is read before answering, even by calls that don't use it: the Worker streams it
@@ -72,7 +87,7 @@ export async function answerEditor(host: NotebookHost, request: Request, by: Per
     },
   };
   const instructions = path === 'agent-view' || path === 'instructions' ? await shared() : undefined;
-  const reply = await host.editorCall(call, by, instructions || undefined);
+  const reply = await host.editorCall(call, by, level, instructions || undefined);
   if ('json' in reply) return Response.json(reply.json, { status: reply.status, headers: { 'cache-control': 'no-store' } });
   return new Response(reply.bytes, { status: reply.status, headers: reply.headers });
 }

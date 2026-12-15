@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { calls } from '../src/api';
 import { auditText } from '../src/audit';
 import { type Route, href, notebookOf, orgOf, parseRoute } from '../src/router';
-import { addressOf, avatarUrl, cardAt, homeOf, inSpace, initialsOf, mayManage, notebookLabel, orgLine, spaceHere, spaceName, spaceOfCard, spacesToMakeIn } from '../src/spaces';
+import { addressOf, avatarUrl, cardAt, homeOf, inSpace, initialsOf, notebookLabel, orgLine, placesToMove, spaceHere, spaceName, spaceOfCard, spacesToMakeIn } from '../src/spaces';
 
 const acme: Org = {
   id: 'k3f9b2m4',
@@ -18,6 +18,7 @@ const acme: Org = {
   members: 1,
   plan: { name: 'teams', state: 'early-access', price: 29, currency: 'USD', members: 10, guests: 10, since: 1 },
   made: 1,
+  rules: { makeNotebooks: true, invite: false, newNotebooks: 'edit' },
 };
 const beta: Org = { ...acme, id: 'p7q2r9s4', slug: 'beta', name: 'Beta', role: 'guest', members: 4 };
 
@@ -84,11 +85,22 @@ describe('the space you are in', () => {
     expect(spaceOfCard(roadmap, [])).toEqual({ kind: 'person' });
   });
 
-  it('says where notebooks can be made and moved, and who manages them', () => {
+  it('says where notebooks can be made and moved', () => {
     expect(spacesToMakeIn([acme, beta])).toEqual([{ kind: 'person' }, { kind: 'org', org: acme }]);
-    expect(mayManage({ kind: 'person' })).toBe(true);
-    expect(mayManage({ kind: 'org', org: acme })).toBe(true);
-    expect(mayManage({ kind: 'org', org: { ...acme, role: 'member' } })).toBe(false);
+    // Since 0.10.0 Members make notebooks only where its Owners and Admins let them; they always do.
+    const members = { ...acme, role: 'member' as const };
+    const closed = { ...members, rules: { ...members.rules, makeNotebooks: false } };
+    expect(spacesToMakeIn([members])).toEqual([{ kind: 'person' }, { kind: 'org', org: members }]);
+    expect(spacesToMakeIn([closed])).toEqual([{ kind: 'person' }]);
+    expect(spacesToMakeIn([{ ...closed, role: 'admin' }])).toHaveLength(2);
+    // A notebook moves to the spaces you make notebooks in, apart from its own: out of an organization closed to you, still home.
+    const roadmap = card('acme-roadmap', { space: { kind: 'org', id: acme.id } });
+    expect(placesToMove(roadmap, [closed])).toEqual([{ kind: 'person' }]);
+    expect(placesToMove(card('inklog'), [closed])).toEqual([]);
+    expect(placesToMove(card('inklog'), [acme])).toEqual([{ kind: 'org', org: acme }]);
+  });
+
+  it('says what an organization’s band says, and your face', () => {
     expect(orgLine(acme)).toBe('Teams, early access · Just you');
     expect(orgLine(beta)).toBe('Teams, early access · 4 people');
     expect(initialsOf({ name: 'Karan Bhutak', login: 'Ki-karan' })).toBe('KB');
@@ -124,5 +136,19 @@ describe('the audit log', () => {
     expect(auditText(entry({ what: 'removed', about: priya, was: 'member' }), '9001')).toBe('Karan Bhutak removed you.');
     expect(auditText(entry({ what: 'role changed', about: priya, was: 'member', now: 'admin' }))).toBe('Karan Bhutak made Priya Shah (@priya) an Admin, was Member.');
     expect(auditText(entry({ what: 'role changed', about: { id: '583231', name: 'Karan Bhutak' }, was: 'owner', now: 'admin', who: { kind: 'person', id: '9001', name: 'Priya Shah' } }), '583231')).toBe('Priya Shah made you an Admin, was Owner.');
+  });
+
+  it('says who can see each notebook, the Members’ rules and archiving (0.10.0)', () => {
+    const entry = (over: Partial<AuditEntry>): AuditEntry => ({ id: 1, at: 1, who: { kind: 'person', id: '583231', name: 'Karan Bhutak' }, what: 'org made', ...over });
+    const priya = { id: '9001', name: 'Priya Shah', login: 'priya' };
+    expect(auditText(entry({ what: 'notebook access', name: 'Roadmap', was: 'edit', now: 'none' }), '583231')).toBe('You changed what everyone gets in Roadmap to No access, was Can edit.');
+    expect(auditText(entry({ what: 'notebook shared', name: 'Roadmap', about: priya, now: 'review' }))).toBe('Karan Bhutak gave Priya Shah (@priya) Can review in Roadmap.');
+    expect(auditText(entry({ what: 'notebook shared', name: 'Roadmap', about: priya, was: 'review', now: 'full' }), '9001')).toBe('Karan Bhutak changed you to Full access in Roadmap, was Can review.');
+    expect(auditText(entry({ what: 'notebook unshared', name: 'Roadmap', about: priya, was: 'view' }))).toBe('Karan Bhutak took back Can view in Roadmap from Priya Shah (@priya).');
+    expect(auditText(entry({ what: 'org rules', rule: 'makeNotebooks', was: 'on', now: 'off' }))).toBe('Karan Bhutak stopped Members making notebooks.');
+    expect(auditText(entry({ what: 'org rules', rule: 'invite', was: 'off', now: 'on' }), '583231')).toBe('You let Members invite people.');
+    expect(auditText(entry({ what: 'org rules', rule: 'newNotebooks', was: 'edit', now: 'view' }))).toBe('Karan Bhutak set what everyone gets in new notebooks to Can view, was Can edit.');
+    expect(auditText(entry({ what: 'notebook archived', name: 'Roadmap' }))).toBe('Karan Bhutak archived Roadmap.');
+    expect(auditText(entry({ what: 'notebook unarchived', name: 'Roadmap', who: { kind: 'person', id: '9001', name: 'Priya Shah' } }))).toBe('Priya Shah brought Roadmap back from the archive.');
   });
 });

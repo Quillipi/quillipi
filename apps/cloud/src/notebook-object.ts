@@ -5,9 +5,11 @@
  * alarm runs the GitHub mirror's steps in the background.
  *
  * The editor reaches it at /api/n/<id>/… (the Worker checks the browser's sign-in first, and says
- * whose request it is, editor-door.ts): its calls through fetch, and its live connection as a
- * WebSocket that hibernates. Each live connection keeps its person through a nap (its attachment)
- * and is tagged with them, so one person's connections can be found (since 0.8.0). While a room
+ * whose request it is and their level here, editor-door.ts): its calls through fetch, and its live
+ * connection as a WebSocket that hibernates. Each live connection keeps its person through a nap (its
+ * attachment) and is tagged with them, so one person's connections can be found (since 0.8.0), and
+ * keeps their level, which the library changes at once when their access changes (since 0.10.0),
+ * so nothing above it is ever saved. While a room
  * naps, its memory goes but the connections stay open; the next message wakes it and the engine
  * opens again, and saves based on versions from before are answered as stale (engine.ts), so no
  * words are lost.
@@ -15,11 +17,11 @@
  * Its settings (who its commits are made as, and the GitHub App for its mirror) are read when it
  * wakes: the Worker's own variables, and from the library what they don't hold (settings.ts).
  */
-import { type AgentRef, type Person, type ServerMessage, parseMeta } from '@inklog/core';
+import { type AgentRef, CLOSE_NO_ACCESS, type Level, type Person, type ServerMessage, isLevel, parseMeta } from '@inklog/core';
 import { LAYOUT, type Update } from '@inklog/engine';
 import { DurableObject } from 'cloudflare:workers';
 import { DurableStore, durableSql } from './durable-store.js';
-import { answerEditor, asPerson, personFrom } from './editor-door.js';
+import { answerEditor, asPerson, levelFrom, personFrom } from './editor-door.js';
 import type { Env } from './env.js';
 import { GitHubApp } from './github.js';
 import { LIBRARY_NAME, closeReason } from './library.js';
@@ -60,25 +62,49 @@ export class NotebookObject extends DurableObject<Env> {
     return mirror ? mirror.retry() : 'The GitHub mirror is not set up here: the GitHub App, its private key and the organization for notebooks are needed.';
   }
 
-  /** The editor's calls and its live connection, at /api/n/<id>/…, by the person the Worker names. */
+  /** The editor's calls and its live connection, at /api/n/<id>/…, by the person the Worker names, at the level it says. */
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const [encoded, ...rest] = url.pathname.slice('/api/n/'.length).split('/');
     const notebook = decodeURIComponent(encoded ?? '');
     const person = personFrom(request);
     if (!person) return Response.json({ error: 'Quillipi didn’t say who this is. Sign in again.' }, { status: 403 });
+    const level = levelFrom(request);
     const host = await this.hostFor(notebook);
     if (rest.join('/') === 'ws') {
       if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return Response.json({ error: 'Open this as a WebSocket.' }, { status: 426 });
       const { 0: client, 1: server } = new WebSocketPair();
       // Tagged with the notebook, so a message that wakes the room knows which one it is for, and
-      // with its person, whose it stays through naps in its attachment.
+      // with its person, whose it stays through naps in its attachment, with their level.
       this.ctx.acceptWebSocket(server, [notebook, personTag(person)]);
-      server.serializeAttachment({ person } satisfies Attachment);
+      server.serializeAttachment({ person, level } satisfies Attachment);
       return new Response(null, { status: 101, webSocket: client });
     }
     // A person's AI instructions for every notebook are theirs alone (since 0.9.1), so the editor shows each person their own.
-    return answerEditor(host, request, person, () => this.library().instructions(person.id));
+    return answerEditor(host, request, person, level, () => this.library().instructions(person.id));
+  }
+
+  /**
+   * One person's level here changed (since 0.10.0): their live connections keep the new one and hear
+   * the notebook's info with it at once, so their pages turn read-only or gain editing; with none,
+   * they close, saying why, and their editor keeps any unsaved words on the device.
+   */
+  async accessFor(person: string, level: Level | undefined, reason: string): Promise<void> {
+    const sockets = this.ctx.getWebSockets(`person:${person}`);
+    if (!sockets.length) return;
+    if (!level) return this.closeFor(person, CLOSE_NO_ACCESS, reason);
+    const [notebook] = this.ctx.getTags(sockets[0]!);
+    const host = notebook ? await this.hostFor(notebook) : undefined;
+    for (const socket of sockets) {
+      const who = personOf(socket);
+      if (!who || !host) continue;
+      try {
+        socket.serializeAttachment({ person: who, level } satisfies Attachment);
+        socket.send(JSON.stringify({ type: 'repo', info: await host.info(who, level) } satisfies ServerMessage));
+      } catch {
+        // closed while it changed
+      }
+    }
   }
 
   /**
@@ -107,11 +133,16 @@ export class NotebookObject extends DurableObject<Env> {
     const person = personOf(socket);
     if (!person) return socket.close(1008, 'Open the notebook again.');
     const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-    await (await this.hostFor(notebook)).editorMessage(text, socket, person, (reply) => socket.send(JSON.stringify(reply)));
+    await (await this.hostFor(notebook)).editorMessage(text, socket, person, levelOf(socket), (reply) => socket.send(JSON.stringify(reply)));
   }
 
+  /**
+   * Closes our side as the other closed theirs. 1005 (closed with no code) can't be sent back, so
+   * it is answered 1000; 1006 says the connection dropped without a word, such as a phone losing its
+   * network, and there is nothing left to answer, so nothing is sent (before 0.10.0 sending it threw).
+   */
   override async webSocketClose(socket: WebSocket, code: number): Promise<void> {
-    socket.close(code === 1005 ? 1000 : code, 'Closed');
+    if (code !== 1006) socket.close(code === 1005 ? 1000 : code, 'Closed');
   }
 
   /** Proves the object and its database answer, for /status. */
@@ -167,8 +198,9 @@ export class NotebookObject extends DurableObject<Env> {
   }
 
   /**
-   * Tells every open editor but `except`, each as its person sees it, worked out once per person. A
-   * connection that has gone, or that has no person, is skipped; Cloudflare closes it.
+   * Tells every open editor but `except`, each as its person sees it at their level, worked out once
+   * per person and level. A connection that has gone, or that has no person, is skipped; Cloudflare
+   * closes it.
    */
   private broadcast(update: Update, except?: unknown): void {
     const texts = new Map<string, string>();
@@ -176,8 +208,9 @@ export class NotebookObject extends DurableObject<Env> {
       if (socket === except) continue;
       const person = personOf(socket);
       if (!person) continue;
-      const tag = personTag(person);
-      const text = texts.get(tag) ?? JSON.stringify(update(person) satisfies ServerMessage);
+      const level = levelOf(socket);
+      const tag = `${personTag(person)} ${level}`;
+      const text = texts.get(tag) ?? JSON.stringify(update(person, level) satisfies ServerMessage);
       texts.set(tag, text);
       try {
         socket.send(text);
@@ -218,15 +251,25 @@ function ownerOf(env: Env): Person {
   return { name, email, ...(id ? { id } : {}), ...(login ? { login } : {}) };
 }
 
-/** What a live connection keeps through a room's nap: whose it is (since 0.8.0). */
+/** What a live connection keeps through a room's nap: whose it is (since 0.8.0), and their level here (since 0.10.0). */
 interface Attachment {
   person: Person;
+  level: Level;
 }
 
 /** A live connection's person, from its attachment; undefined for one opened before 0.8.0. */
 function personOf(socket: WebSocket): Person | undefined {
   const attachment = socket.deserializeAttachment() as Partial<Attachment> | null;
   return asPerson(attachment?.person);
+}
+
+/**
+ * A live connection's level, from its attachment. One opened before 0.10.0, when everyone who could
+ * open a notebook could write in it, keeps that until it reconnects and the Worker says its level.
+ */
+function levelOf(socket: WebSocket): Level {
+  const level = (socket.deserializeAttachment() as Partial<Attachment> | null)?.level;
+  return isLevel(level) ? level : 'edit';
 }
 
 /** The tag that finds one person's live connections: their GitHub number, or their email where they have none. */

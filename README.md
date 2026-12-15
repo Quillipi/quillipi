@@ -88,6 +88,14 @@ own that nobody else sees, and connect their own AIs, which work as them. You ch
 person's role, and removing someone stops them and their AIs at once. Teams is free during early
 access, for up to 10 people in each organization.
 
+**Share**, at the top of every notebook, says who can see it and what each may do: **Can view**,
+**Can edit** (their own work), **Can review** (anyone's work) or **Full access** (also its
+settings and who can see it). Everyone in the organization gets what the notebook gives them,
+and you can give someone more, or keep a notebook to its Owners and Admins and the people you add.
+Their AIs never do more than they may, and a change reaches their open pages and AIs at once. In
+the organization's **Settings → Notebooks** you choose what new notebooks give everyone, and
+whether Members make notebooks; in **People**, whether they invite people too.
+
 ## Access keys, for scripts and agents
 
 Some AIs can't open a browser to sign in: an agent built on OpenAI's or Anthropic's API, n8n, a

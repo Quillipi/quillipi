@@ -10,7 +10,7 @@ import { Bot, FilePlus2, FolderPlus, House, type LucideIcon, NotebookPen, Notebo
 import { cn } from '../lib/cn';
 import { href, navigate, notebookOf, orgOf, useRoute } from '../router';
 import { homeOf } from '../spaces';
-import { lastNotebook, useApp, useShelf } from '../store';
+import { lastNotebook, useApp, useCan, useShelf } from '../store';
 import { type MenuItem, MenuButton } from '../ui/Menu';
 import { Drop } from '../ui/NotebookTile';
 import { Tooltip } from '../ui/Tooltip';
@@ -58,12 +58,13 @@ function Place({ icon: Shape, label, to, current }: { icon: LucideIcon; label: s
   );
 }
 
-/** + New: a notebook (in the cloud), or a section or folder in the notebook that is open. */
+/** + New: a notebook (in the cloud), or a section or folder in the notebook that is open, where you can edit it. */
 function NewMenu({ folder, inNotebook }: { folder: string; inNotebook: boolean }) {
   const cloud = useShelf((state) => state.host) === 'cloud';
+  const writes = useCan('write');
   const items: MenuItem[] = [];
   if (cloud) items.push({ label: 'New notebook', hint: 'With its own GitHub repo', icon: <NotebookPen />, onSelect: () => useShelf.getState().setCreating(true) });
-  if (inNotebook) {
+  if (inNotebook && writes) {
     items.push({ label: 'New section', hint: folder ? 'In this folder' : 'In this notebook', icon: <FilePlus2 />, onSelect: () => useApp.getState().setNaming({ kind: 'section', folder }) });
     items.push({ label: 'New folder', hint: folder ? 'In this folder' : 'In this notebook', icon: <FolderPlus />, onSelect: () => useApp.getState().setNaming({ kind: 'folder', folder }) });
   }

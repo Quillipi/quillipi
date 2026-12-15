@@ -237,9 +237,20 @@ describe("the library's Durable Object", () => {
     const env = { NOTEBOOK: { idFromName: (name: string) => name, get: () => room }, GITHUB_USER_ID: '583231', OWNER_NAME: 'The Octocat', OWNER_EMAIL: '583231+OctoCat@users.noreply.github.com' };
     const library = new LibraryObject(ctx as never, env as never);
     const card = await library.create({ title: 'Plan', by: 'The Octocat' });
-    expect(sent[0]).toEqual([JSON.stringify({ type: 'card', card: { ...card, address: 'plan' } })]);
+    expect(sent[0]).toEqual([JSON.stringify({ type: 'card', card: { ...card, address: 'plan', access: { level: 'full', people: 0 } } })]);
     expect(sent[1]).toEqual(sent[0]);
     expect(library.ping()).toBe('ok');
+    // A Home connection that dropped gets nothing sent back, which can't be (0.10.0); a closed one is closed in turn.
+    const closed: number[] = [];
+    const socket = {
+      close: (code: number) => {
+        if (code === 1006) throw new TypeError('Invalid WebSocket close code: 1006.');
+        closed.push(code);
+      },
+    };
+    await library.webSocketClose(socket as never, 1006);
+    await library.webSocketClose(socket as never, 1005);
+    expect(closed).toEqual([1000]);
   });
 });
 
@@ -250,15 +261,17 @@ describe("the library's storage version", () => {
     expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe(String(LIBRARY_STORAGE));
     expect(first.settings()).toEqual({});
     await first.create({ title: 'Plan', by: 'The Octocat' });
-    sql.exec("UPDATE settings SET value = '4' WHERE key = 'storage'");
+    sql.exec("UPDATE settings SET value = ? WHERE key = 'storage'", String(LIBRARY_STORAGE + 1));
     sql.exec('DROP TABLE visits'); // as a newer shape might have
-    expect(() => new Library(sql, { rooms: rooms().stub })).toThrow("Quillipi’s library was saved by a newer Quillipi (storage version 4; this one reads up to 3). Update this Quillipi to its newest release; nothing was changed.");
+    expect(() => new Library(sql, { rooms: rooms().stub })).toThrow(
+      `Quillipi’s library was saved by a newer Quillipi (storage version ${LIBRARY_STORAGE + 1}; this one reads up to ${LIBRARY_STORAGE}). Update this Quillipi to its newest release; nothing was changed.`,
+    );
     expect(sql.exec("SELECT name FROM sqlite_master WHERE name = 'visits'").toArray()).toEqual([]);
     expect(sql.exec('SELECT id FROM cards').toArray()).toEqual([{ id: 'plan' }]);
   });
 
   it('moves a library from 0.5.0 forward to this release’s, adding the table of connections and keeping its cards and settings', async () => {
-    expect(LIBRARY_STORAGE).toBe(3);
+    expect(LIBRARY_STORAGE).toBe(4);
     const sql = nodeSql();
     const older = new Library(sql, { rooms: rooms().stub });
     await older.create({ title: 'Plan', by: 'The Octocat' });
@@ -267,7 +280,7 @@ describe("the library's storage version", () => {
     sql.exec('DROP TABLE connections');
     sql.exec("UPDATE settings SET value = '1' WHERE key = 'storage'");
     const library = new Library(sql, { rooms: rooms().stub });
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('3');
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('4');
     expect(library.cards().map((card) => card.id)).toEqual(['plan']);
     expect(library.settings().OWNER_NAME).toBe('The Octocat');
     expect(library.actorFor({ person: '583231', client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' })).toMatchObject({ kind: 'agent', agent: 'ChatGPT' });
@@ -289,8 +302,9 @@ describe('the people (0.8.0)', () => {
     again.keepSettings({ OWNER_NAME: 'Octo Cat' });
     expect(again.person('583231')).toMatchObject({ name: 'Octo Cat', login: 'OctoCat' });
     expect(again.person('1234')).toBeUndefined();
-    // The people were a new table, which left the storage version at 2 so 0.7.4 still opened the library; people joining raises it to 3 (0.9.1).
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('3');
+    // The people were a new table, which left the storage version at 2 so 0.7.4 still opened the library;
+    // people joining raised it to 3 (0.9.1), and who may do what in each notebook to 4 (0.10.0).
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('4');
   });
 
   it('keeps the owner once the setup is done', () => {

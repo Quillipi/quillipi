@@ -6,10 +6,14 @@
  * at this level, each with the last commit that changed it; and the notebook's About section, shown
  * like a README. A folder opens the same page for that folder. What AI did since your last visit
  * is in the bell.
+ *
+ * What it offers follows your level (since 0.10.0): New for anyone who can edit; the title, line,
+ * colour, Settings, Move to… and Archive for people with Full access; View on GitHub for the owner
+ * of this Quillipi, whose organization holds the repos. Someone who can view only reads it all.
  */
-import { type CommitSummary, NOTEBOOK_COLOURS, type NotebookOverview, type RepoInfo, type SectionData, type TreeItem, folderItems } from '@inklog/core';
+import { type CommitSummary, NOTEBOOK_COLOURS, type NotebookOverview, type RepoInfo, type SectionData, type TreeItem, can, folderItems } from '@inklog/core';
 import { EditorContent, useEditor } from '@tiptap/react';
-import { Archive, ArrowRight, Check, ChevronDown, ChevronRight, Copy, Ellipsis, ExternalLink, FilePlus2, FileText, Folder, FolderPlus, Palette, PencilLine, Plus, Sparkles, FolderInput } from 'lucide-react';
+import { Archive, ArrowRight, Check, ChevronDown, ChevronRight, Copy, Ellipsis, ExternalLink, FilePlus2, FileText, Folder, FolderPlus, Palette, PencilLine, Plus, Settings, Sparkles, FolderInput } from 'lucide-react';
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Notice } from '../App';
 import { api } from '../api';
@@ -17,13 +21,14 @@ import { Instructions } from '../dialogs/Instructions';
 import { blocksToDoc } from '../editor/convert';
 import { editorExtensions } from '../editor/schema';
 import { follow } from '../frame/Rail';
+import { mayManage } from '../levels';
 import { cn } from '../lib/cn';
 import { useLive } from '../live-context';
 import { listed } from '../makers';
 import { madeByAgent, plural } from '../news';
-import { href } from '../router';
-import { cardAt, mayManage, spaceOfCard, spacesToMakeIn } from '../spaces';
-import { useApp, useShelf } from '../store';
+import { href, navigate } from '../router';
+import { cardAt, placesToMove } from '../spaces';
+import { useApp, useLevel, useShelf } from '../store';
 import { Button, ButtonLink, buttonStyles } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
 import { AgentMark, Ago, BackupLine, Face, Pill, WetDot, Who } from '../ui/Marks';
@@ -45,6 +50,9 @@ export function Overview({ folder }: { folder: string }) {
   const [renaming, setRenaming] = useState(false);
   const [colouring, setColouring] = useState(false);
   const [instructing, setInstructing] = useState(false);
+  const level = useLevel();
+  const writes = can(level, 'write');
+  const full = level === 'full';
   const head = info.commits[0]?.oid;
 
   // The last commit for each section, again after every commit.
@@ -77,13 +85,20 @@ export function Overview({ folder }: { folder: string }) {
     { label: 'New section', icon: <FilePlus2 />, onSelect: () => useApp.getState().setNaming({ kind: 'section', folder }) },
     { label: 'New folder', icon: <FolderPlus />, onSelect: () => useApp.getState().setNaming({ kind: 'folder', folder }) },
   ];
+  const manage = cloud && card !== undefined && mayManage(card);
   const moreItems = [
-    { label: 'Rename…', icon: <PencilLine />, onSelect: () => setRenaming(true) },
-    { label: 'Colour…', icon: <Palette />, onSelect: () => setColouring(true) },
-    // Its repo is named by its room, which never changes, even when it moves.
-    ...(cloud && me ? [{ label: 'View on GitHub', icon: <ExternalLink />, onSelect: () => window.open(`https://github.com/${me.github}/${card?.id ?? notebook}`, '_blank', 'noopener') }] : []),
-    ...(cloud && card && spacesToMakeIn(orgs).length > 1 && mayManage(spaceOfCard(card, orgs)) ? [{ label: 'Move to…', icon: <FolderInput />, onSelect: () => useShelf.getState().setMoving(card) }] : []),
-    ...(cloud && card
+    ...(full
+      ? [
+          { label: 'Rename…', icon: <PencilLine />, onSelect: () => setRenaming(true) },
+          { label: 'Colour…', icon: <Palette />, onSelect: () => setColouring(true) },
+        ]
+      : []),
+    ...(manage ? [{ label: 'Settings', icon: <Settings />, onSelect: () => navigate({ page: 'notebook-settings', id: notebook }) }] : []),
+    // Its repo is named by its room, which never changes, even when it moves. The repos are in the
+    // owner's organization for notebooks, so only they open it on GitHub.
+    ...(cloud && me?.owner ? [{ label: 'View on GitHub', icon: <ExternalLink />, onSelect: () => window.open(`https://github.com/${me.github}/${card?.id ?? notebook}`, '_blank', 'noopener') }] : []),
+    ...(manage && placesToMove(card, orgs).length > 0 ? [{ label: 'Move to…', icon: <FolderInput />, onSelect: () => useShelf.getState().setMoving(card) }] : []),
+    ...(manage
       ? [
           {
             label: card.archived ? 'Unarchive' : 'Archive',
@@ -105,12 +120,16 @@ export function Overview({ folder }: { folder: string }) {
             <Sparkles className="size-4" aria-hidden="true" />
             <span className="@max-xl:sr-only">AI instructions</span>
           </Button>
-          <MenuButton label="New section or folder" className={buttonStyles({ variant: 'outline' })} items={newItems} align="end">
-            <Plus className="size-4" aria-hidden="true" /> New <ChevronDown className="size-3.5 opacity-60" aria-hidden="true" />
-          </MenuButton>
-          <MenuButton label="More for this notebook" className={buttonStyles({ variant: 'outline', size: 'icon' })} items={moreItems} align="end">
-            <Ellipsis className="size-4" aria-hidden="true" />
-          </MenuButton>
+          {writes && (
+            <MenuButton label="New section or folder" className={buttonStyles({ variant: 'outline' })} items={newItems} align="end">
+              <Plus className="size-4" aria-hidden="true" /> New <ChevronDown className="size-3.5 opacity-60" aria-hidden="true" />
+            </MenuButton>
+          )}
+          {moreItems.length > 0 && (
+            <MenuButton label="More for this notebook" className={buttonStyles({ variant: 'outline', size: 'icon' })} items={moreItems} align="end">
+              <Ellipsis className="size-4" aria-hidden="true" />
+            </MenuButton>
+          )}
           {continueTo && (
             <ButtonLink variant="primary" className="max-w-[260px]" href={href({ page: 'section', id: notebook, section: continueTo })} onClick={follow}>
               <span className="truncate">
@@ -128,17 +147,26 @@ export function Overview({ folder }: { folder: string }) {
             <NotebookTile colour={colour} size={64} className="max-md:hidden" />
             <NotebookTile colour={colour} size={44} className="md:hidden" />
             <div className="min-w-0 flex-1">
-              <EditableLine
-                key={`name:${info.name}`}
-                value={info.name}
-                label="Title"
-                editing={renaming}
-                onEditing={setRenaming}
-                className="text-[26px] leading-tight font-semibold tracking-[-0.025em] max-md:text-[21px]"
-                save={(name) => api.setDetails({ name })}
-                as="h1"
-              />
-              <EditableLine key={`about:${info.about ?? ''}`} value={info.about ?? ''} label="What it is for" placeholder="Add a description" className="mt-0.5 text-[15px] text-muted-foreground" save={(about) => api.setDetails({ about })} as="p" />
+              {full ? (
+                <>
+                  <EditableLine
+                    key={`name:${info.name}`}
+                    value={info.name}
+                    label="Title"
+                    editing={renaming}
+                    onEditing={setRenaming}
+                    className="text-[26px] leading-tight font-semibold tracking-[-0.025em] max-md:text-[21px]"
+                    save={(name) => api.setDetails({ name })}
+                    as="h1"
+                  />
+                  <EditableLine key={`about:${info.about ?? ''}`} value={info.about ?? ''} label="What it is for" placeholder="Add a description" className="mt-0.5 text-[15px] text-muted-foreground" save={(about) => api.setDetails({ about })} as="p" />
+                </>
+              ) : (
+                <>
+                  <h1 className="text-[26px] leading-tight font-semibold tracking-[-0.025em] max-md:text-[21px]">{info.name}</h1>
+                  {info.about && <p className="mt-0.5 text-[15px] text-muted-foreground">{info.about}</p>}
+                </>
+              )}
               <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground [&>span+span]:before:mr-2 [&>span+span]:before:text-faint [&>span+span]:before:content-['·']">
                 <span>{plural(info.sections.length, 'section')}</span>
                 <span>{plural(folders, 'folder')}</span>
@@ -156,11 +184,11 @@ export function Overview({ folder }: { folder: string }) {
 
           <section aria-label={folder ? 'In this folder' : 'In this notebook'} className="overflow-hidden rounded-2xl border border-border">
             <StatusBar info={info} />
-            <Contents items={items} folder={folder} info={info} overview={overview} notebook={notebook} colour={colour} />
+            <Contents items={items} folder={folder} info={info} overview={overview} notebook={notebook} colour={colour} writes={writes} />
           </section>
 
-          {!folder && info.sections.length <= 1 && info.commits.length <= 1 && <HowToStart notebook={notebook} />}
-          {!folder && <Readme info={info} notebook={notebook} />}
+          {!folder && writes && info.sections.length <= 1 && info.commits.length <= 1 && <HowToStart notebook={notebook} />}
+          {!folder && <Readme info={info} notebook={notebook} writes={writes} />}
         </div>
       </div>
 
@@ -293,7 +321,7 @@ function StatusBar({ info }: { info: RepoInfo }) {
       <span className="flex min-w-0 flex-[1_1_20rem] items-center gap-2">
         {latest ? (
           <>
-            <Face name={latest.agent ?? info.person.name} agent={Boolean(latest.agent)} size={22} className="ring-0" />
+            <Face name={latest.agent ?? latest.author} agent={Boolean(latest.agent)} size={22} className="ring-0" />
             <span className={cn('max-w-[40%] shrink-0 truncate font-medium', latest.agent && 'text-agent')}>{latest.agent ?? (latest.author === info.person.name ? 'You' : latest.author)}</span>
             <span className="min-w-0 truncate text-muted-foreground">{latest.message}</span>
             <span className="shrink-0 font-mono text-[12px] text-faint">#{latest.number}</span>
@@ -367,14 +395,14 @@ function Crumbs({ tree, folder, notebook, name }: { tree: TreeItem[]; folder: st
  * each with the last commit that changed it (for a folder, the newest among the sections inside),
  * who made it and when.
  */
-function Contents({ items, folder, info, overview, notebook, colour }: { items: TreeItem[]; folder: string; info: RepoInfo; overview?: NotebookOverview; notebook: string; colour: string }) {
+function Contents({ items, folder, info, overview, notebook, colour, writes }: { items: TreeItem[]; folder: string; info: RepoInfo; overview?: NotebookOverview; notebook: string; colour: string; writes: boolean }) {
   const titles = new Map(info.sections.map((section) => [section.id, section.title]));
   const counts = new Map<string, number>();
   for (const change of info.pending) counts.set(change.section, (counts.get(change.section) ?? 0) + 1);
   const folders = items.filter((item) => typeof item !== 'string');
   const sections = items.filter((item) => typeof item === 'string');
 
-  if (!items.length) return <p className="px-4 py-10 text-center text-[14px] text-muted-foreground">{folder ? 'This folder is empty. Use New to add a section here.' : 'This notebook has no sections yet.'}</p>;
+  if (!items.length) return <p className="px-4 py-10 text-center text-[14px] text-muted-foreground">{folder ? `This folder is empty.${writes ? ' Use New to add a section here.' : ''}` : 'This notebook has no sections yet.'}</p>;
 
   const inside = (path: string) => info.sections.filter((section) => section.folder === path || section.folder.startsWith(`${path}/`));
   const lastIn = (path: string): CommitSummary | undefined =>
@@ -486,7 +514,7 @@ function Row({ to, icon, title, sub, last, none, info }: { to: string; icon: Rea
       <td className="w-[200px] py-2.5 pr-3 @max-4xl:hidden">
         {last && (
           <span className={cn('flex items-center gap-2', last.agent && 'text-agent')} title={last.coAgents?.length ? `Made by ${who}, with ${listed(last.coAgents)}` : undefined}>
-            <Face name={who} agent={Boolean(last.agent)} size={22} className="ring-0" />
+            <Face name={last.agent ?? last.author} agent={Boolean(last.agent)} size={22} className="ring-0" />
             <span className="truncate">{who}</span>
           </span>
         )}
@@ -547,8 +575,8 @@ export function CopyButton({ text, className }: { text: string; className?: stri
   );
 }
 
-/** The notebook's About section, shown like a README, kept current as anyone edits it. */
-function Readme({ info, notebook }: { info: RepoInfo; notebook: string }) {
+/** The notebook's About section, shown like a README, kept current as anyone edits it; Edit opens it, or Open for someone who can only view. */
+function Readme({ info, notebook, writes }: { info: RepoInfo; notebook: string; writes: boolean }) {
   const id = README_IDS.find((candidate) => info.sections.some((section) => section.id === candidate));
   const live = useLive();
   const [data, setData] = useState<SectionData>();
@@ -574,7 +602,7 @@ function Readme({ info, notebook }: { info: RepoInfo; notebook: string }) {
         <FileText className="size-4 text-muted-foreground" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">{title}</span>
         <ButtonLink size="sm" variant="ghost" href={href({ page: 'section', id: notebook, section: id })} onClick={follow}>
-          <PencilLine className="size-3.5" aria-hidden="true" /> Edit
+          {writes ? <PencilLine className="size-3.5" aria-hidden="true" /> : <ArrowRight className="size-3.5" aria-hidden="true" />} {writes ? 'Edit' : 'Open'}
         </ButtonLink>
       </header>
       <ReadOnly blocks={data.blocks} />

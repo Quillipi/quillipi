@@ -4,6 +4,60 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.10.0 (2026-12-14)
+
+**Who may do what in each notebook** (Teams, step T3a): everyone who can see a notebook has a
+level there, Can view, Can edit, Can review or Full access, and the notebook itself checks it on
+every call, for people and for their AIs. Nothing to set up: every notebook in an organization
+starts as before, with everyone in it able to edit. The library moves to storage version 4, so
+going back to 0.9.2 leaves Quillipi closed, saying why, until you deploy 0.10.0 again; nothing is
+lost.
+
+- **The four levels.** Can view reads a notebook and its history. Can edit also writes, and
+  commits their own work and work they wrote with others. Can review also commits, approves or
+  undoes anyone's work. Full access also changes its title, line, colour and AI instructions, who
+  can see it, and moves or archives it. Owners and Admins have Full access to every notebook in
+  their organization, and your own notebooks are yours alone, as before.
+- **Share**, a button at the top of every notebook (a sheet from the bottom on a phone), says who
+  can see it and at what level. Someone with Full access chooses what everyone in the
+  organization gets there (Can edit, Can view or No access), adds people from it with a level of
+  their own, changes that level or removes it. No access keeps a notebook to the organization's
+  Owners and Admins and the people added; nobody else sees even its name. Copy link copies its
+  address. A notebook of your own says only you can see it, and offers Move to….
+- **Only what you may use.** Someone who can only view a notebook reads it live, as it is written,
+  with a calm line above the page saying who can give them edit access; New, dragging, the commit
+  box and everything else that would change it are gone. With Can edit, History's Now ticks only
+  your work and work you had a hand in; anyone else's waits for someone who can review. Other
+  people go by their names in History and the margin, after you and before the AIs.
+- **At once.** A level changed, a role changed, a notebook moved, or someone leaving reaches their
+  open pages within seconds: they turn read-only or editable, or close saying why. A save refused
+  because a level dropped keeps the words on the device, with Copy, and they go in if edit access
+  comes back.
+- **AIs never do more than their person.** An AI whose person can only view a notebook only reads
+  it; its replies say so, and who can change that. Its person's level is checked on every call.
+- **Settings for each notebook**, in its ··· menu, for people with Full access: General (title,
+  line and colour, saved as one commit; Move to…; Archive), Access (as Share), AI instructions
+  and Backup. Anyone else can read the AI instructions. View on GitHub is for the owner of this
+  Quillipi, whose GitHub organization holds the repos.
+- **An organization's rules**, in its Settings → Notebooks: what new notebooks give everyone,
+  whether Members make notebooks (on, as before), and every notebook in it with who can see it,
+  each with its Share. In People, whether Members invite people too (off, as before): they invite
+  by username, as Members, and see and cancel their own invites. A Member who makes a notebook,
+  or moves one in, gets Full access to it.
+- **The audit log** says who changed what everyone gets in a notebook or someone's own level,
+  who changed the rules, and who archived a notebook or brought it back.
+- **Fixed:** moving a notebook out of an organization closes, at once, the pages of the people
+  who can't see it any more (since 0.9.1 they stayed open until reloaded), and a notebook that
+  closes on someone leaves nothing of it in the side panel. History's links to GitHub use the
+  notebook's repo, which an organization's notebook names by its room, not its address. Your face
+  in History is your own GitHub picture, and on a notebook's overview each commit shows its own
+  author's face. A live connection that drops without a word, such as a phone losing its network,
+  no longer logs an error in the notebook's room or the library.
+- **Upgrade: the library moves to storage version 4**, the notebooks stay at 3. Every notebook
+  keeps what it gave before: everyone in its organization can edit it. Going back to 0.9.2
+  afterwards, the app and AIs answer that the library was saved by a newer Quillipi (storage
+  version 4; 0.9.2 reads up to 3) and change nothing, until you update again.
+
 ## 0.9.2 (2026-12-13)
 
 Fixes from 0.9.1's live check, with a second GitHub account. Nothing to set up, and no storage

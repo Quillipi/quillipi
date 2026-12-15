@@ -4,26 +4,33 @@
  * The first tab is the notebook's overview and can't be closed. A tab shows its section's marks at
  * its end (✦ an AI's uncommitted change, a dot for uncommitted work) and × in their place when it
  * is pointed at, the way an editor shows unsaved files. At the bar's end: who is working here,
- * whether the page is saved, History, the bell and you.
+ * whether the page is saved (or View only, for someone who can only view it; since 0.10.0), Share
+ * (since 0.10.0, in the cloud), History, the bell and you.
  *
  * Tabs can be dragged into another order, closed with a middle-click, and the arrow keys move
  * between them. Shortcuts stay off the browser's own (Ctrl+W, Ctrl+T, Ctrl+Tab): Alt+W closes the
  * tab, Alt+Shift+T opens the last closed one again, and Alt+[ and Alt+] go to the tab before or
  * after. On a phone the tabs fold into one button that names the section and lists the others.
  */
-import { Check, ChevronDown, CloudOff, FileText, History, House, LoaderCircle, Plus, X } from 'lucide-react';
+import { Check, ChevronDown, CloudOff, Eye, FileText, History, House, LoaderCircle, Plus, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ShareButton } from '../dialogs/Share';
 import { Account, Bell, PanelButton, ROUND_BUTTON, UpdateButton } from '../frame/TopBar';
 import { cn } from '../lib/cn';
 import { href, navigate, useRoute } from '../router';
-import { useApp } from '../store';
+import { useApp, useCan } from '../store';
 import { aisIn } from '../makers';
 import { AgentMark, Face, WetDot, changedBy } from '../ui/Marks';
 import { MenuButton, type MenuItem } from '../ui/Menu';
 import { Tooltip } from '../ui/Tooltip';
 
 const TAB_TYPE = 'application/x-inklog-tab';
-const SAVE_TEXT = { saved: 'Saved', saving: 'Saving…', offline: 'Not connected: kept on this device, saved when Quillipi is back' } as const;
+const SAVE_TEXT = {
+  saved: 'Saved',
+  saving: 'Saving…',
+  offline: 'Not connected: kept on this device, saved when Quillipi is back',
+  denied: 'Not saved: you can only view this notebook now',
+} as const;
 
 const TAB =
   'group/tab relative flex h-9 min-w-0 shrink-0 items-center rounded-t-[11px] border border-b-0 border-transparent text-[13px] text-muted-foreground transition-colors select-none hover:bg-black/[0.035] hover:text-foreground';
@@ -35,6 +42,7 @@ export function TabBar() {
   const notebook = useApp((state) => state.notebook)!;
   const tabs = useApp((state) => state.tabs);
   const reopenable = useApp((state) => state.closed.length > 0);
+  const writes = useCan('write');
   const strip = useRef<HTMLDivElement>(null);
   const [overflow, setOverflow] = useState(false);
   const [dropAt, setDropAt] = useState<number>();
@@ -219,11 +227,13 @@ export function TabBar() {
       </div>
 
       <div className="mb-1.5 flex shrink-0 items-center gap-0.5 max-md:hidden">
-        <Tooltip label="New section">
-          <button type="button" aria-label="New section" className={BAR_BUTTON} onClick={() => useApp.getState().setNaming({ kind: 'section', folder: '' })}>
-            <Plus className="size-4" aria-hidden="true" />
-          </button>
-        </Tooltip>
+        {writes && (
+          <Tooltip label="New section">
+            <button type="button" aria-label="New section" className={BAR_BUTTON} onClick={() => useApp.getState().setNaming({ kind: 'section', folder: '' })}>
+              <Plus className="size-4" aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
         {(overflow || reopenable) && (
           <MenuButton label="All open sections" className={BAR_BUTTON} align="end" items={[...list, ...(reopenable ? [...(list.length ? ['divider' as const] : []), reopenItem] : [])]}>
             <ChevronDown className="size-4" aria-hidden="true" />
@@ -234,6 +244,7 @@ export function TabBar() {
       <span className="flex-1 max-md:hidden" />
       <div className="mb-1.5 flex shrink-0 items-center gap-2 max-md:mb-0">
         <Status />
+        <ShareButton />
         <HistoryButton />
         <UpdateButton />
         <Bell />
@@ -250,12 +261,13 @@ function appOf(agent: string): string {
   return agent.replace(/^.+? via /, '');
 }
 
-/** Who is working here, and whether the page is saved. */
+/** Who is working here, and whether the page is saved; View only, for someone who can only view the notebook. */
 function Status() {
   const route = useRoute();
   const agents = useApp((state) => state.info?.agents ?? []);
   const online = useApp((state) => state.online);
   const saveState = useApp((state) => state.saveState);
+  const writes = useCan('write');
   return (
     <span className="flex items-center gap-2.5" role="status">
       {agents.length > 0 && (
@@ -276,10 +288,17 @@ function Status() {
           <CloudOff className="size-3.5" aria-hidden="true" />
           <span className="max-lg:sr-only">Reconnecting…</span>
         </span>
+      ) : !writes && saveState !== 'denied' ? (
+        <Tooltip label="You can view this notebook, not change it">
+          <span className="flex items-center gap-1.5 rounded-full bg-secondary px-2.5 py-1 text-[12.5px] font-medium text-muted-foreground max-lg:px-1.5" tabIndex={0}>
+            <Eye className="size-3.5" aria-hidden="true" />
+            <span className="max-lg:sr-only">View only</span>
+          </span>
+        </Tooltip>
       ) : route.page === 'section' ? (
-        <span className={cn('flex items-center gap-1 text-[12.5px] text-muted-foreground', saveState === 'offline' && 'text-removed')} title={SAVE_TEXT[saveState]}>
+        <span className={cn('flex items-center gap-1 text-[12.5px] text-muted-foreground', (saveState === 'offline' || saveState === 'denied') && 'text-removed')} title={SAVE_TEXT[saveState]}>
           {saveState === 'saved' ? <Check className="size-3.5 text-added" aria-hidden="true" /> : saveState === 'saving' ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" /> : <CloudOff className="size-3.5" aria-hidden="true" />}
-          <span className="max-lg:sr-only">{saveState === 'offline' ? 'Not connected' : SAVE_TEXT[saveState]}</span>
+          <span className="max-lg:sr-only">{saveState === 'offline' ? 'Not connected' : saveState === 'denied' ? 'Not saved' : SAVE_TEXT[saveState]}</span>
         </span>
       ) : null}
     </span>

@@ -12,7 +12,27 @@
  * It also keeps Quillipi's settings (settings.ts). It sees the same variables and secrets as the
  * Worker, so whenever it opens it keeps a copy of the non-secret ones.
  */
-import type { AccessKey, AgentActor, AgentConnection, AiMode, AuditEntry, InviteRole, KvUsage, NotebookCard, NotebookSummary, Org, OrgRole, PeopleNews, Person, RightsChange, Space } from '@inklog/core';
+import type {
+  AccessKey,
+  AgentActor,
+  AgentConnection,
+  AiMode,
+  AuditEntry,
+  InviteRole,
+  KvUsage,
+  Level,
+  MembersGet,
+  NotebookAccess,
+  NotebookCard,
+  NotebookSummary,
+  Org,
+  OrgRole,
+  OrgRules,
+  PeopleNews,
+  Person,
+  RightsChange,
+  Space,
+} from '@inklog/core';
 import { DurableObject } from 'cloudflare:workers';
 import { durableSql } from './durable-store.js';
 import { personFrom } from './editor-door.js';
@@ -170,8 +190,25 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().spaceFor(person, org);
   }
 
-  move(person: string, id: string, to: Space): NotebookCard {
+  move(person: string, id: string, to: Space): Promise<NotebookCard> {
     return this.open().move(person, id, to);
+  }
+
+  /** Who may do what in a notebook (since 0.10.0, library.ts): Share's list, what everyone gets, each person's own level, and the Members' rules. */
+  accessList(person: string, room: string): NotebookAccess {
+    return this.open().accessList(person, room);
+  }
+
+  setMembers(person: string, room: string, members: MembersGet): Promise<NotebookCard> {
+    return this.open().setMembers(person, room, members);
+  }
+
+  grant(person: string, room: string, target: string, level: Level | null): Promise<NotebookAccess | undefined> {
+    return this.open().grant(person, room, target, level);
+  }
+
+  setRules(person: string, id: string, change: Partial<OrgRules>): Org {
+    return this.open().setRules(person, id, change);
   }
 
   /** A room's report after a change. */
@@ -271,7 +308,7 @@ export class LibraryObject extends DurableObject<Env> {
     this.open().decline(person, id);
   }
 
-  setRole(person: string, id: string, target: string, role: OrgRole): Org {
+  setRole(person: string, id: string, target: string, role: OrgRole): Promise<Org> {
     return this.open().setRole(person, id, target, role);
   }
 
@@ -374,8 +411,13 @@ export class LibraryObject extends DurableObject<Env> {
   /** Home sends nothing the library needs; the connection is for the library's news. */
   override async webSocketMessage(): Promise<void> {}
 
+  /**
+   * Closes our side as the other closed theirs. 1005 (closed with no code) can't be sent back, so
+   * it is answered 1000; 1006 says the connection dropped without a word, such as a phone losing its
+   * network, and there is nothing left to answer, so nothing is sent (before 0.10.0 sending it threw).
+   */
   override async webSocketClose(socket: WebSocket, code: number): Promise<void> {
-    socket.close(code === 1005 ? 1000 : code, 'Closed');
+    if (code !== 1006) socket.close(code === 1005 ? 1000 : code, 'Closed');
   }
 
   private open(): Library {
@@ -385,6 +427,7 @@ export class LibraryObject extends DurableObject<Env> {
           create: (id, details) => this.room(id).create(id, details),
           adopt: (id) => this.room(id).adopt(id),
           close: (id, person, code, reason) => this.room(id).closeFor(person, code, reason),
+          access: (id, person, level, reason) => this.room(id).accessFor(person, level, reason),
         },
         onChange: (change) => this.broadcast(change),
       });

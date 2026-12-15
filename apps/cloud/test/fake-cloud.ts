@@ -3,9 +3,9 @@
  * each on its own SQLite database, reaching each other the way the Worker's namespaces do. With a
  * FakeGitHub, every room has its GitHub mirror, and `runAlarms` plays the rooms' alarms.
  */
-import { type AgentActor, type AgentRef, type NotebookSummary, type Person, type ServerMessage, agentActor } from '@inklog/core';
+import { type AgentActor, type AgentRef, type Level, type NotebookSummary, type Person, type ServerMessage, agentActor } from '@inklog/core';
 import { DurableStore } from '../src/durable-store.js';
-import { answerEditor, personFrom } from '../src/editor-door.js';
+import { answerEditor, levelFrom, personFrom } from '../src/editor-door.js';
 import { GitHubApp } from '../src/github.js';
 import { Library } from '../src/library.js';
 import { Mirror } from '../src/mirror.js';
@@ -48,6 +48,8 @@ export class FakeCloud {
   settingsAsked = 0;
   /** One person's live connections the library closed in a room, saying why (since 0.9.1). */
   readonly closed: { room: string; person: string; code: number; reason: string }[] = [];
+  /** One person's new level the library told a room, or none, with why (since 0.10.0). */
+  readonly levels: { room: string; person: string; level: Level | undefined; reason: string }[] = [];
   private readonly app?: GitHubApp;
 
   constructor(private readonly options: FakeCloudOptions = {}) {
@@ -59,6 +61,7 @@ export class FakeCloud {
         create: (id, details) => this.room(id).host.create(details),
         adopt: (id) => this.room(id).host.adopt(),
         close: async (room, person, code, reason) => void this.closed.push({ room, person, code, reason }),
+        access: async (room, person, level, reason) => void this.levels.push({ room, person, level, reason }),
       },
       now: this.now,
     });
@@ -149,11 +152,11 @@ export class FakeCloud {
       status: (notebook: string) => this.room(notebook).host.status(),
       retryMirror: async (notebook: string) => this.room(notebook).host.mirror?.retry() ?? 'No mirror.',
       ping: async () => 'ok',
-      /** The editor's calls, as the room's Durable Object answers them (editor-door.ts), as the person the Worker names. */
+      /** The editor's calls, as the room's Durable Object answers them (editor-door.ts), as the person the Worker names, at the level it says. */
       fetch: async (request: Request) => {
         const person = personFrom(request);
         if (!person) return Response.json({ error: 'Quillipi didn’t say who this is. Sign in again.' }, { status: 403 });
-        return answerEditor(this.room(id).host, request, person, async () => this.library.instructions(person.id));
+        return answerEditor(this.room(id).host, request, person, levelFrom(request), async () => this.library.instructions(person.id));
       },
     };
   }
@@ -193,7 +196,12 @@ function libraryStub(library: Library) {
     deleteOrg: async (...args: Parameters<Library['deleteOrg']>) => library.deleteOrg(...args),
     auditLog: async (...args: Parameters<Library['auditLog']>) => library.auditLog(...args),
     spaceFor: async (...args: Parameters<Library['spaceFor']>) => library.spaceFor(...args),
-    move: async (...args: Parameters<Library['move']>) => library.move(...args),
+    move: (...args: Parameters<Library['move']>) => library.move(...args),
+    // Who may do what in a notebook (since 0.10.0)
+    accessList: async (...args: Parameters<Library['accessList']>) => library.accessList(...args),
+    setMembers: (...args: Parameters<Library['setMembers']>) => library.setMembers(...args),
+    grant: (...args: Parameters<Library['grant']>) => library.grant(...args),
+    setRules: async (...args: Parameters<Library['setRules']>) => library.setRules(...args),
     visit: async (person: string) => library.visit(person),
     archive: async (id: string, archived: boolean, person?: string) => library.archive(id, archived, person),
     setDefault: async (id: string, person?: string) => library.setDefault(id, person),
@@ -215,7 +223,7 @@ function libraryStub(library: Library) {
     waiting: async (person: string) => library.waiting(person),
     join: async (...args: Parameters<Library['join']>) => library.join(...args),
     decline: async (...args: Parameters<Library['decline']>) => library.decline(...args),
-    setRole: async (...args: Parameters<Library['setRole']>) => library.setRole(...args),
+    setRole: (...args: Parameters<Library['setRole']>) => library.setRole(...args),
     removePerson: (...args: Parameters<Library['removePerson']>) => library.removePerson(...args),
     leave: (...args: Parameters<Library['leave']>) => library.leave(...args),
     peopleNews: async (...args: Parameters<Library['peopleNews']>) => library.peopleNews(...args),

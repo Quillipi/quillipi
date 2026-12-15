@@ -807,9 +807,17 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   // ---------------------------------------------------------------------------
   // Reading
 
-  /** The notebook as one person sees it (since 0.8.0): their own ticks and kept versions; by default the own person. */
-  info(viewer: Person = this.own): RepoInfo {
+  /**
+   * The notebook as one person sees it (since 0.8.0): their own ticks and kept versions; by default the
+   * own person. `review` says whether they may take others' changes into their commits (since 0.10.0,
+   * T3a); without it only changes they made, alone or with others, can be ticked.
+   */
+  info(viewer: Person = this.own, review = true): RepoInfo {
+    const me = this.personKey(viewer);
     const cutoff = Date.now() - 15 * 60_000;
+    const pending = this.pending(viewer, review);
+    // Without Can review, the AIs whose changes they may undo: their own, under names no one else's AI shares.
+    const ais = [...new Set(pending.flatMap((change) => change.makers.filter((maker) => maker.kind === 'agent').map((maker) => maker.name)))];
     return {
       name: this.name,
       ...(this.notebook.about ? { about: this.notebook.about } : {}),
@@ -820,12 +828,13 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       ),
       tree: cloneTree(this.tree),
       commits: this.commits,
-      pending: this.pending(viewer),
-      held: this.state.held.map(({ by: _by, ...held }) => held),
+      pending,
+      held: this.state.held.map(({ by, ...held }) => (this.personOf(by ?? this.ownKey) === me ? held : { ...held, others: true as const })),
       activity: this.activity.slice(-50),
       agents: [...this.agentsSeen.values()].filter(({ at }) => at > cutoff).map(({ name }) => name),
       conflicts: this.conflicts(viewer),
       ...(this.holdsNow().length ? { holds: this.holds() } : {}),
+      ...(review ? {} : { yourAis: ais.filter((name) => this.aiIsTheirs(name, viewer)) }),
     };
   }
 
@@ -899,9 +908,12 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    * Changes since HEAD, with who made them and whether `viewer`'s next commit includes them (by
    * default the own person's): not held for review, not left out by them, and either theirs, made
    * only by them and their own AIs and not an AI's work of the last 2 minutes, or ticked by them
-   * (TD10, since 0.8.0). With one person every change is theirs, as before.
+   * (TD10, since 0.8.0). With one person every change is theirs, as before. Someone who can't review
+   * the notebook (`review` false, since 0.10.0) takes in only the changes they ticked that they had a
+   * hand in, alone or with others, whatever they ticked while they could review; a change made only by
+   * others says so (`others`).
    */
-  pending(viewer: Person = this.own): PendingChange[] {
+  pending(viewer: Person = this.own, review = true): PendingChange[] {
     const me = this.personKey(viewer);
     const held = new Set(this.state.held.flatMap((item) => item.keys.map((key) => `${item.section} ${key}`)));
     const leftOut = new Set(this.state.leftOut?.[me]);
@@ -914,8 +926,9 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       const working = this.workingFor(section, key, makers, now);
       const idle = working === undefined ? this.idleFor(section, key, makers, now) : undefined;
       const theirs = this.theirsAlone(makers, me) && working === undefined;
-      const included = !held.has(full) && !leftOut.has(full) && (theirs || ticked.has(full));
-      changes.push({ section, key, change, ...this.made(makers), held: held.has(full), included, ...(working === undefined ? {} : { working }), ...(idle === undefined ? {} : { idle }) });
+      const yours = makers.some((maker) => this.personOf(maker) === me);
+      const included = !held.has(full) && !leftOut.has(full) && (theirs || (ticked.has(full) && (review || yours)));
+      changes.push({ section, key, change, ...this.made(makers), held: held.has(full), included, ...(working === undefined ? {} : { working }), ...(idle === undefined ? {} : { idle }), ...(yours ? {} : { others: true as const }) });
     };
     for (const id of this.allSectionIds()) {
       const diff = diffBlocks(this.headSections.get(id) ?? [], this.sections.get(id)?.blocks ?? []);
@@ -1435,14 +1448,17 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   /**
    * Includes or leaves out one change from a person's next commit (by default the own person's).
    * Ticking a change that isn't theirs to take by default, someone else's or an AI's still at work, is
-   * remembered until someone else changes it again (since 0.8.0 for others' changes).
+   * remembered until someone else changes it again (since 0.8.0 for others' changes). Someone who
+   * can't review the notebook (`review` false, since 0.10.0) can tick only a change they made, alone
+   * or with others: committing other people's work is for those who can review.
    */
-  setIncluded(section: string, key: string, included: boolean, by?: Person): void {
+  setIncluded(section: string, key: string, included: boolean, by?: Person, review = true): void {
+    const change = this.pending(by, review).find((candidate) => candidate.section === section && candidate.key === key);
+    if (included && !review && change?.others) throw new UserError('Only people who can review this notebook commit other people’s changes. Ask one of them, or whoever made it.');
     const me = this.noteActor(personActor(by));
     const full = `${section} ${key}`;
     const leftOut = new Set(this.state.leftOut?.[me]);
     const ticked = new Set(this.state.tickedBy?.[me]);
-    const change = this.pending(by).find((candidate) => candidate.section === section && candidate.key === key);
     if (included) {
       leftOut.delete(full);
       // A change that isn't theirs to take by default is taken only while they keep it ticked.
@@ -2929,20 +2945,41 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   /**
    * Commits what a person included (by default the own person), as it is when they ask, except
    * changes held for review: by default the changes made only by them and their own AIs, and any
-   * they ticked (since 0.8.0). The app passes `shown`, the changes it showed ticked, and only those go
-   * in: a change an AI made after the person looked starts unticked, so it never slips in. They are
-   * its Git author; the AIs whose changes it holds, and the other people whose work it holds, are
-   * credited.
+   * they ticked (since 0.8.0); without `review` (since 0.10.0), only ticked changes they had a hand
+   * in. The app passes `shown`, the changes it showed ticked, and only those go in: a change an AI
+   * made after the person looked starts unticked, so it never slips in. They are its Git author; the
+   * AIs whose changes it holds, and the other people whose work it holds, are credited.
    */
-  async commit(message: string, shown?: readonly string[], by?: Person): Promise<CommitSummary | undefined> {
+  async commit(message: string, shown?: readonly string[], by?: Person, review = true): Promise<CommitSummary | undefined> {
     const me = this.noteActor(personActor(by));
     const ticked = shown && new Set(shown);
     const keys = new Set(
-      this.pending(by)
+      this.pending(by, review)
         .filter((change) => change.included && (!ticked || ticked.has(`${change.section} ${change.key}`)))
         .map((change) => `${change.section} ${change.key}`),
     );
     return this.commitKeys(keys, message.trim() || this.draftMessage(keys), { key: me, author: me });
+  }
+
+  /**
+   * Whether a held review's AI works for this person (since 0.10.0): they approve or reject their
+   * own AI's with Can edit, as they could have committed its changes themselves; anyone else's needs
+   * Can review. A review that is no longer pending is no one's.
+   */
+  heldIsTheirs(index: number, viewer: Person = this.own): boolean {
+    const held = this.state.held[index];
+    return held !== undefined && this.personOf(held.by ?? this.ownKey) === this.personKey(viewer);
+  }
+
+  /**
+   * Whether every AI that goes by this name works for this person (since 0.10.0): they undo their
+   * own AIs' changes with Can edit. Two people's AIs can go by one name until AIs are named with
+   * their person (T4), and then undoing it would reach someone else's work too.
+   */
+  aiIsTheirs(name: string, viewer: Person = this.own): boolean {
+    const me = this.personKey(viewer);
+    const keys = this.keysNamed(name);
+    return keys.size > 0 && [...keys].every((key) => this.personOf(key) === me);
   }
 
   /**

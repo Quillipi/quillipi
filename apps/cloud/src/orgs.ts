@@ -9,6 +9,10 @@
  * after 7 days; joining, leaving and removal, with who left kept for 90 days so their AIs are told
  * why; and roles changed, the last Owner always kept.
  *
+ * Since 0.10.0 (step T3a) each organization keeps its Members' rules (core's access.ts): whether
+ * Members make notebooks and invite people, and what everyone gets in a new notebook. Members who
+ * may invite do so by username, as Members, and see and cancel only their own invites.
+ *
  * The library (library.ts) is the one place that reaches these, and it asks here who may do what
  * before it changes a card.
  */
@@ -20,23 +24,28 @@ import {
   type InviteRole,
   MAX_ORG_NAME,
   MAX_ORG_SLUG,
+  MEMBERS_WORDS,
   OLD_SLUG_DAYS,
   type Org,
   type OrgPlan,
   type OrgRole,
+  type OrgRules,
   ROLE_WORDS,
   TEAMS_GUESTS,
   TEAMS_MEMBERS,
   TEAMS_PRICE,
+  canInOrg,
   colourFor,
   isInviteRole,
+  isMembersGet,
   isNotebookColour,
   newId,
   orgName,
+  rulesOf,
   slugProblem,
 } from '@inklog/core';
 import { UserError } from '@inklog/engine';
-import type { SqlDatabase } from './durable-store.js';
+import { type SqlDatabase, addColumns } from './durable-store.js';
 
 const DAY_MS = 24 * 60 * 60_000;
 /** The audit entries one organization keeps at most, besides the 90 days, so a runaway client can't fill the library. */
@@ -51,6 +60,8 @@ export interface OrgRecord {
   made: number;
   by: string;
   plan: OrgPlan;
+  /** What its Members may do (since 0.10.0); the defaults for one from before, kept as nothing. */
+  rules: OrgRules;
 }
 
 /** What a new organization is made with, from Make an organization. */
@@ -159,6 +170,8 @@ export class Orgs {
     sql.exec('CREATE INDEX IF NOT EXISTS invites_org ON invites (org)');
     sql.exec('CREATE INDEX IF NOT EXISTS invites_person ON invites (person)');
     sql.exec('CREATE TABLE IF NOT EXISTS departures (org TEXT NOT NULL, person TEXT NOT NULL, at INTEGER NOT NULL, how TEXT NOT NULL, PRIMARY KEY (org, person))');
+    // The Members' rules (0.10.0), as JSON; nothing for an organization that keeps the defaults.
+    addColumns(sql, 'orgs', { rules: 'TEXT' });
   }
 
   // Reading ------------------------------------------------------------------------------
@@ -183,6 +196,16 @@ export class Orgs {
   role(person: string, org: string): OrgRole | undefined {
     const row = this.sql.exec('SELECT role FROM members WHERE org = ? AND person = ?', org, person).toArray()[0];
     return row && isRole(row.role) ? row.role : undefined;
+  }
+
+  /** The person's role in each organization they are in, by its ID (since 0.10.0), read in one query for answers that hold many notebooks. */
+  rolesOf(person: string): Map<string, OrgRole> {
+    return new Map(
+      this.sql
+        .exec('SELECT org, role FROM members WHERE person = ?', person)
+        .toArray()
+        .flatMap((row) => (isRole(row.role) ? [[String(row.org), row.role] as const] : [])),
+    );
   }
 
   /** The organizations the person is in, by name. */
@@ -262,6 +285,7 @@ export class Orgs {
       made: now,
       by: person,
       plan: { name: 'teams', state: 'early-access', price: TEAMS_PRICE, currency: 'USD', members: TEAMS_MEMBERS, guests: TEAMS_GUESTS, since: now },
+      rules: rulesOf(undefined),
     };
     this.sql.transaction(() => {
       this.sql.exec('INSERT INTO orgs (id, slug, name, colour, made, by, plan) VALUES (?, ?, ?, ?, ?, ?, ?)', org.id, org.slug, org.name, org.colour, org.made, org.by, JSON.stringify(org.plan));
@@ -316,6 +340,37 @@ export class Orgs {
   }
 
   /**
+   * Changes what its Members may do (since 0.10.0): its Owners and Admins only. Each rule that
+   * changed goes into the audit log, with its value before and after.
+   */
+  setRules(person: string, who: AuditWho, id: string, change: Partial<OrgRules>): { org: OrgRecord; changed: boolean } {
+    const org = this.manage(person, id);
+    const next: OrgRules = { ...org.rules };
+    const entries: Omit<AuditEntry, 'id' | 'at' | 'who'>[] = [];
+    for (const rule of ['makeNotebooks', 'invite'] as const) {
+      const value = change[rule];
+      if (value === undefined) continue;
+      if (typeof value !== 'boolean') throw new UserError('Send each rule as true or false.');
+      if (value === org.rules[rule]) continue;
+      next[rule] = value;
+      entries.push({ what: 'org rules', rule, was: org.rules[rule] ? 'on' : 'off', now: value ? 'on' : 'off' });
+    }
+    if (change.newNotebooks !== undefined) {
+      if (!isMembersGet(change.newNotebooks)) throw new UserError(`Choose ${Object.values(MEMBERS_WORDS).join(', ')} for new notebooks.`);
+      if (change.newNotebooks !== org.rules.newNotebooks) {
+        next.newNotebooks = change.newNotebooks;
+        entries.push({ what: 'org rules', rule: 'newNotebooks', was: org.rules.newNotebooks, now: change.newNotebooks });
+      }
+    }
+    if (!entries.length) return { org, changed: false };
+    this.sql.transaction(() => {
+      this.sql.exec('UPDATE orgs SET rules = ? WHERE id = ?', JSON.stringify(next), id);
+      for (const entry of entries) this.log(id, who, { ...entry, name: org.name });
+    });
+    return { org: { ...org, rules: next }, changed: true };
+  }
+
+  /**
    * Deletes an organization, its Owners only, with its name typed. `notebooks` is how many it holds,
    * archived ones included: only one with no notebooks and nobody else in it can go, with its
    * members, its invites, its old addresses and its audit log. Deleting one that holds notebooks or
@@ -359,14 +414,18 @@ export class Orgs {
     return row ? inviteOf(row) : undefined;
   }
 
-  /** The invites waiting in an organization, for its Owners and Admins: each person's, the newest first; the link is linkOf's. */
+  /**
+   * The invites waiting in an organization, each person's, the newest first (the link is linkOf's):
+   * all of them for its Owners and Admins, and for a Member who may invite (since 0.10.0) their own.
+   */
   invites(person: string, id: string): InviteRecord[] {
-    this.manage(person, id);
+    const { manager } = this.mayInvite(person, id);
     this.tidyInvites();
     return this.sql
       .exec("SELECT * FROM invites WHERE org = ? AND kind = 'person' ORDER BY made DESC, id", id)
       .toArray()
-      .map(inviteOf);
+      .map(inviteOf)
+      .filter((invite) => manager || invite.by === person);
   }
 
   /** The invites waiting for a GitHub account, to organizations it isn't in yet, the newest first. */
@@ -390,8 +449,9 @@ export class Orgs {
    * organization can't be invited past them. Each invite goes into the audit log.
    */
   invitePeople(person: string, who: AuditWho, id: string, invitees: readonly Invitee[], role: InviteRole): InviteRecord[] {
-    const org = this.manage(person, id);
+    const { org, manager } = this.mayInvite(person, id);
     if (!isInviteRole(role)) throw new UserError('Invite people as Members or Admins.');
+    if (!manager && role !== 'member') throw new UserError(`Members of ${org.name} invite people as Members. An Owner or Admin can make them an Admin after they join.`);
     const inside = new Set(this.members(id));
     const already = invitees.find((invitee) => inside.has(invitee.id));
     if (already) throw new UserError(`@${already.login} is already in ${org.name}.`);
@@ -443,12 +503,13 @@ export class Orgs {
     return this.newLink(person, who, org, this.linkOf(id), 'invite link reset');
   }
 
-  /** Cancels an invite, a person's or the link: its Owners and Admins only. */
+  /** Cancels an invite, a person's or the link: its Owners and Admins, or a Member who may invite their own (since 0.10.0). */
   cancel(person: string, who: AuditWho, id: string, inviteId: string): void {
-    const org = this.manage(person, id);
+    const { org, manager } = this.mayInvite(person, id);
     const row = this.sql.exec('SELECT * FROM invites WHERE id = ? AND org = ?', inviteId, id).toArray()[0];
     if (!row) throw new UserError('That invite has already ended.');
     const invite = inviteOf(row);
+    if (!manager && (invite.kind === 'link' || invite.by !== person)) throw new UserError(`Only Owners and Admins of ${org.name} cancel invites someone else sent.`);
     this.sql.transaction(() => {
       this.sql.exec('DELETE FROM invites WHERE id = ?', inviteId);
       this.log(id, who, { what: 'invite cancelled', name: org.name, ...(invite.kind === 'person' ? { about: { id: invite.person!, name: invite.name ?? invite.login ?? invite.person!, ...(invite.login ? { login: invite.login } : {}) } } : {}) });
@@ -636,9 +697,20 @@ export class Orgs {
     return org;
   }
 
+  /**
+   * The organization if the person may invite people to it: its Owners and Admins, and its Members
+   * when its rules let them (since 0.10.0); `manager` says which.
+   */
+  mayInvite(person: string, id: string): { org: OrgRecord; manager: boolean } {
+    const org = this.need(person, id);
+    const role = this.role(person, id);
+    if (!canInOrg(role, 'invite', org.rules)) throw new UserError(`Only Owners and Admins of ${org.name} invite people.`);
+    return { org, manager: role === 'owner' || role === 'admin' };
+  }
+
   view(org: OrgRecord, role: OrgRole): Org {
     const members = Number(this.sql.exec('SELECT COUNT(*) AS n FROM members WHERE org = ?', org.id).toArray()[0]?.n ?? 0);
-    return { id: org.id, slug: org.slug, name: org.name, colour: org.colour, role, members, plan: org.plan, made: org.made };
+    return { id: org.id, slug: org.slug, name: org.name, colour: org.colour, role, members, plan: org.plan, made: org.made, rules: org.rules };
   }
 
   private name(text: string): string {
@@ -699,5 +771,15 @@ function recordOf(row: Record<string, unknown>): OrgRecord {
     made: Number(row.made),
     by: String(row.by),
     plan: JSON.parse(String(row.plan)) as OrgPlan,
+    rules: rulesOf(typeof row.rules === 'string' ? safeJson(row.rules) : undefined),
   };
+}
+
+/** Kept JSON, or nothing when it doesn't parse, so a damaged rule reads as the default. */
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }

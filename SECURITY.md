@@ -35,6 +35,10 @@ updates it at once.
 - Access ends at once. Every request asks whether its person may still come in: someone removed,
   or who left their last organization, is refused from their next request, and their open pages
   and their AIs' calls stop with it. Sign out everywhere ends every session of a person's at once.
+- Each notebook checks what its person may do on every call, not only the app: someone who may
+  only view it can't save, commit or change it however they ask, their AIs only read, and a level
+  taken away reaches their open pages at once. A notebook someone can't see answers as if it
+  didn't exist.
 - Every app that connects (such as Claude) passes a consent page first, and the sign-in is tied
   to the browser that started it, so a link or a form from another site can't let an app in.
 - Tokens are stored only as hashes. The GitHub App's keys stay in the owner's own Cloudflare

@@ -8,38 +8,62 @@
  *   it, with their role, when they were last active and how many AIs they have; for its Owners and
  *   Admins, Invite, the invite link, the invites waiting, roles and Remove. Every member sees People,
  *   and can Leave.
+ * - Notebooks (since 0.10.0, at #notebooks; step T3a of Design: Teams, TD18): what everyone gets in
+ *   new notebooks, whether Members make notebooks, and every notebook in it with who can see it,
+ *   each with its Share.
  * - Plan: the Teams plan, since when, and how much of it is in use.
- * - Audit log: every change to it, to where its notebooks are and to who is in it, newest first,
- *   which nobody can edit (Design: Teams, TD15).
+ * - Audit log: every change to it, to where its notebooks are, to who can see them and to who is in
+ *   it, newest first, which nobody can edit (Design: Teams, TD15).
  *
- * General, Plan and Audit log are for its Owners and Admins. Notebooks, AIs and Instructions (T3
- * and T4) join these tabs in later steps.
+ * General, Notebooks, Plan and Audit log are for its Owners and Admins, who also choose in People
+ * whether Members invite people (since 0.10.0). AIs and Instructions (T4) join these tabs later.
  */
-import { type AuditEntry, MAX_ORG_NAME, MAX_ORG_SLUG, NOTEBOOK_COLOURS, type Org, type OrgInvite, type OrgPeople, type OrgPerson, type OrgRole, ROLE_TEXT, ROLE_WORDS, orgName, slugProblem } from '@inklog/core';
+import {
+  type AuditEntry,
+  MAX_ORG_NAME,
+  MAX_ORG_SLUG,
+  NOTEBOOK_COLOURS,
+  type NotebookCard,
+  type Org,
+  type OrgInvite,
+  type OrgPeople,
+  type OrgPerson,
+  type OrgRole,
+  type OrgRules,
+  ROLE_TEXT,
+  ROLE_WORDS,
+  canInOrg,
+  orgName,
+  slugProblem,
+} from '@inklog/core';
 import { Check, ChevronDown, Ellipsis, LogOut, Plus, Trash2, UserMinus } from 'lucide-react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Notice, Problem } from '../App';
 import { api } from '../api';
 import { auditText } from '../audit';
 import { CopyButton, InviteLink, PrivateApp } from '../dialogs/Invite';
+import { ShareDialog } from '../dialogs/Share';
 import { AddressNote, useAddressCheck } from '../dialogs/address';
 import { SpaceChip } from '../frame/SpaceSwitcher';
 import { Band, TopBar } from '../frame/TopBar';
-import { cn } from '../lib/cn';
+import { MEMBERS_CHOICES, shareText } from '../levels';
 import { navigate } from '../router';
 import { inSpace, rememberSpace } from '../spaces';
 import { loadHome, useShelf } from '../store';
 import { Button } from '../ui/Button';
 import { Dialog, DialogActions, Field, inputStyles } from '../ui/Dialog';
-import { Ago, Face } from '../ui/Marks';
+import { Ago, Face, Pill } from '../ui/Marks';
 import { type MenuItem, MenuButton } from '../ui/Menu';
+import { NotebookTile } from '../ui/NotebookTile';
 import { PlanCard } from '../ui/PlanCard';
+import { SettingsCard as Card, SettingsTabs, SwitchRow, useSettingsTab } from '../ui/Settings';
 import { OrgTile } from '../ui/SpaceTile';
 
-type Tab = 'general' | 'people' | 'plan' | 'audit';
+type Tab = 'general' | 'people' | 'notebooks' | 'plan' | 'audit';
 const TABS: { tab: Tab; label: string }[] = [
   { tab: 'general', label: 'General' },
   { tab: 'people', label: 'People' },
+  { tab: 'notebooks', label: 'Notebooks' },
   { tab: 'plan', label: 'Plan' },
   { tab: 'audit', label: 'Audit log' },
 ];
@@ -50,8 +74,8 @@ export function OrgSettings({ slug }: { slug: string }) {
   const orgs = useShelf((state) => state.orgs);
   const loaded = useShelf((state) => state.homeLoaded);
   const [error, setError] = useState<Error>();
-  // People opens from the faces on an organization's Home, as #people.
-  const [tab, setTab] = useState<Tab>(() => (location.hash === '#people' ? 'people' : 'general'));
+  // A tab opens by its hash, such as #people from the faces on an organization's Home.
+  const [tab, choose] = useSettingsTab(TABS);
 
   useEffect(() => {
     loadHome().catch(setError);
@@ -88,46 +112,13 @@ export function OrgSettings({ slug }: { slug: string }) {
       </Band>
       <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[760px] flex-col gap-6 px-6 py-7 max-md:px-4 max-md:py-5">
-          <div className="no-scrollbar flex max-w-full gap-0.5 self-start overflow-x-auto rounded-xl bg-secondary p-1" role="tablist" aria-label="Settings">
-            {tabs.map(({ tab: value, label }) => (
-              <button
-                key={value}
-                type="button"
-                role="tab"
-                id={`settings-${value}`}
-                aria-selected={shown === value}
-                aria-controls="settings-panel"
-                onClick={() => {
-                  setTab(value);
-                  history.replaceState(null, '', value === 'people' ? '#people' : location.pathname);
-                }}
-                className="flex h-8 shrink-0 items-center rounded-[9px] px-3.5 text-[13px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-tile touch:h-10"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <SettingsTabs tabs={tabs} shown={shown} onChoose={choose} />
           <div role="tabpanel" id="settings-panel" aria-labelledby={`settings-${shown}`}>
-            {shown === 'people' ? <People org={org} /> : shown === 'general' ? <General org={org} /> : shown === 'plan' ? <Plan org={org} /> : <Audit org={org} />}
+            {shown === 'people' ? <People org={org} /> : shown === 'general' ? <General org={org} /> : shown === 'notebooks' ? <Notebooks org={org} /> : shown === 'plan' ? <Plan org={org} /> : <Audit org={org} />}
           </div>
         </div>
       </div>
     </main>
-  );
-}
-
-function Card({ title, text, children, danger = false, action }: { title: string; text?: string; children: React.ReactNode; danger?: boolean; action?: ReactNode }) {
-  return (
-    <section aria-label={title} className={cn('rounded-[20px] border p-5 max-md:p-4', danger ? 'border-removed/25' : 'border-border')}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-[15px] font-semibold tracking-[-0.01em]">{title}</h2>
-          {text && <p className="mt-1 text-[13.5px] leading-relaxed text-muted-foreground">{text}</p>}
-        </div>
-        {action}
-      </div>
-      <div className="mt-4">{children}</div>
-    </section>
   );
 }
 
@@ -317,7 +308,8 @@ function DeleteOrg({ org, onClose }: { org: Org; onClose(): void }) {
 
 /**
  * People (since 0.9.1): everyone in the organization, the earliest to join first, with their role;
- * for its Owners and Admins, Invite, roles, Remove, the invite link and the invites waiting. You can
+ * for its Owners and Admins, Invite, roles, Remove, the invite link, the invites waiting, and whether
+ * Members invite too (since 0.10.0), who then see Invite and their own invites waiting. You can
  * Leave, unless you are its only Owner.
  */
 function People({ org }: { org: Org }) {
@@ -329,9 +321,10 @@ function People({ org }: { org: Org }) {
   const [leaving, setLeaving] = useState(false);
   const [failure, setFailure] = useState<string>();
   const manager = org.role === 'owner' || org.role === 'admin';
+  const invites = canInOrg(org.role, 'invite', org.rules);
   const load = () => void api.people(org.id).then(setData, (failed: Error) => setError(failed.message));
-  // Again once the Invite dialog closes, and when who is in it changes.
-  useEffect(load, [org.id, org.members, org.role, inviting]);
+  // Again once the Invite dialog closes, and when who is in it or who may invite changes.
+  useEffect(load, [org.id, org.members, org.role, org.rules.invite, inviting]);
 
   const people = data?.people ?? [];
   const owners = people.filter((person) => person.role === 'owner').length;
@@ -356,9 +349,15 @@ function People({ org }: { org: Org }) {
       <PrivateApp app={data?.githubApp} />
       <Card
         title={data ? `People · ${count} of ${org.plan.members}` : 'People'}
-        text={manager ? `Everyone in ${org.name}. Each signs in with GitHub here, and their AIs use the same connector.` : `Everyone in ${org.name}. Its Owners and Admins invite people and choose their roles.`}
+        text={
+          manager
+            ? `Everyone in ${org.name}. Each signs in with GitHub here, and their AIs use the same connector.`
+            : invites
+              ? `Everyone in ${org.name}. You invite people as Members; its Owners and Admins choose their roles.`
+              : `Everyone in ${org.name}. Its Owners and Admins invite people and choose their roles.`
+        }
         action={
-          manager && (
+          invites && (
             <Button variant="primary" onClick={() => useShelf.getState().setInviting(org)}>
               <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" /> Invite
             </Button>
@@ -404,8 +403,9 @@ function People({ org }: { org: Org }) {
           <InviteLink org={org} link={link} onChanged={load} titled={false} />
         </Card>
       )}
-      {manager && waiting.length > 0 && (
-        <Card title={`Waiting · ${waiting.length}`} text="Invited by username, not joined yet. Each link works only for its GitHub account, for 7 days.">
+      {manager && <MembersInvite org={org} />}
+      {invites && waiting.length > 0 && (
+        <Card title={`Waiting · ${waiting.length}`} text={manager ? 'Invited by username, not joined yet. Each link works only for its GitHub account, for 7 days.' : 'The people you invited who haven’t joined yet. Each link works only for its GitHub account, for 7 days.'}>
           <ul aria-label="Invites waiting" className="flex flex-col">
             {waiting.map((invite) => (
               <Waiting key={invite.id} org={org} invite={invite} onChanged={load} />
@@ -415,6 +415,112 @@ function People({ org }: { org: Org }) {
       )}
       {removing && <RemovePerson org={org} person={removing} onClose={() => setRemoving(undefined)} onDone={load} />}
       {leaving && <LeaveOrg org={org} onClose={() => setLeaving(false)} />}
+    </div>
+  );
+}
+
+/** Whether Members invite people too (since 0.10.0): by username, as Members; the role and the invite link stay with Owners and Admins. */
+function MembersInvite({ org }: { org: Org }) {
+  const [error, setError] = useState<string>();
+  return (
+    <Card title="Who invites">
+      <SwitchRow
+        label="Members invite people too"
+        hint="By GitHub username, as Members. Only Owners and Admins make someone an Admin, and share the invite link."
+        on={org.rules.invite}
+        onChange={(invite) => void changeRules(org, { invite }, setError)}
+      />
+      {error && (
+        <p className="mt-3 text-[13px] text-removed" role="alert">
+          {error}
+        </p>
+      )}
+    </Card>
+  );
+}
+
+/** Changes the Members' rules: shown at once, turned back with Quillipi's reason if refused. */
+async function changeRules(org: Org, change: Partial<OrgRules>, onError: (error: string | undefined) => void): Promise<void> {
+  const shelf = useShelf.getState();
+  shelf.putOrg({ ...org, rules: { ...org.rules, ...change } });
+  onError(undefined);
+  try {
+    shelf.putOrg(await api.setRules(org.id, change));
+  } catch (failure) {
+    shelf.putOrg(org);
+    onError((failure as Error).message);
+  }
+}
+
+/**
+ * Notebooks (since 0.10.0; TD18): what everyone gets in a notebook made or moved in from now on,
+ * whether Members make notebooks, and every notebook in the organization with who can see it, each
+ * with its Share. Changing the first leaves the notebooks already here as they are.
+ */
+function Notebooks({ org }: { org: Org }) {
+  const cards = useShelf((state) => state.cards);
+  const [sharing, setSharing] = useState<NotebookCard>();
+  const [error, setError] = useState<string>();
+  const here = cards.filter((card) => inSpace(card, { kind: 'org', org })).sort((a, b) => Number(a.archived) - Number(b.archived) || a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }));
+  return (
+    <div className="flex flex-col gap-6">
+      <Card title="New notebooks" text={`What everyone in ${org.name} gets in a notebook made or moved in from now on. Each notebook’s Share changes it for that one; its Owners and Admins always have Full access.`}>
+        <fieldset className="flex flex-col gap-1.5">
+          <legend className="sr-only">What everyone gets in new notebooks</legend>
+          {MEMBERS_CHOICES.map((choice) => (
+            <label key={choice.members} className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-input px-3 py-2.5 transition-colors has-checked:border-brand has-checked:bg-brand-soft has-focus-visible:ring-2 has-focus-visible:ring-ring">
+              <input
+                type="radio"
+                name="new-notebooks"
+                value={choice.members}
+                checked={org.rules.newNotebooks === choice.members}
+                onChange={() => void changeRules(org, { newNotebooks: choice.members }, setError)}
+                className="mt-0.5 size-4 accent-[var(--accent)]"
+              />
+              <span className="text-[13.5px] leading-snug">
+                <span className="font-semibold">{choice.name}</span> <span className="text-muted-foreground">{choice.text}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        <div className="mt-4 border-t border-border pt-4">
+          <SwitchRow
+            label="Members make notebooks"
+            hint={`Off: only Owners and Admins make notebooks in ${org.name}, or move them in. Anyone with Full access to a notebook can still share it.`}
+            on={org.rules.makeNotebooks}
+            onChange={(makeNotebooks) => void changeRules(org, { makeNotebooks }, setError)}
+          />
+        </div>
+        {error && (
+          <p className="mt-3 text-[13px] text-removed" role="alert">
+            {error}
+          </p>
+        )}
+      </Card>
+      <Card title={`Notebooks · ${here.length}`} text={`Who can see each one. A notebook’s Share is where anyone with Full access to it changes that.`}>
+        {!here.length ? (
+          <p className="text-[13.5px] text-muted-foreground">No notebooks in {org.name} yet.</p>
+        ) : (
+          <ul aria-label={`Notebooks in ${org.name}`} className="flex flex-col">
+            {here.map((card) => (
+              <li key={card.id} className="flex items-center gap-3 border-t border-border py-2.5 first:border-t-0 first:pt-0 last:pb-0 max-sm:flex-wrap">
+                <NotebookTile colour={card.colour} size={34} />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-2">
+                    <span className="truncate text-[13.5px] font-medium">{card.title}</span>
+                    {card.archived && <Pill>Archived</Pill>}
+                  </span>
+                  <span className="block truncate text-[12px] text-muted-foreground">{shareText(card, org.name)}</span>
+                </span>
+                <Button size="sm" onClick={() => setSharing(card)}>
+                  Share…
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+      {sharing && <ShareDialog card={sharing} onClose={() => setSharing(undefined)} />}
     </div>
   );
 }

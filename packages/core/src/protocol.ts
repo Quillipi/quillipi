@@ -2,6 +2,7 @@
  * What the Quillipi program and the editor send each other. Both sides import these types,
  * so a change here is checked in both places.
  */
+import type { Level, MembersGet } from './access.js';
 import type { Block } from './blocks.js';
 import type { Change } from './diff.js';
 import type { TreeItem } from './layout.js';
@@ -108,6 +109,12 @@ export interface PendingChange {
    * milliseconds, so the app can say "chat idle" in place of "still working here" (since 0.7.3).
    */
   idle?: number;
+  /**
+   * Made only by other people and their AIs, none of it by the person it is for (since 0.10.0):
+   * someone who can't review the notebook can't tick it, since committing other people's work needs
+   * Can review (Design: Teams, T3a).
+   */
+  others?: true;
 }
 
 /**
@@ -186,6 +193,8 @@ export interface HeldChange {
   at: number;
   /** Who made the held changes, the one who changed them first first (since 0.6.2). */
   makers?: Maker[];
+  /** Its AI works for someone other than the person it is for (since 0.10.0): approving or rejecting it needs Can review; their own AI's needs Can edit. */
+  others?: true;
 }
 
 export interface Activity {
@@ -232,6 +241,17 @@ export interface RepoInfo {
   remote?: RemoteStatus;
   /** How the notebook's backup to GitHub stands, where it has one (the cloud). */
   backup?: BackupState;
+  /**
+   * What this person may do here (since 0.10.0), as the cloud's room was told for them: the app shows
+   * only what they may use. Missing on a laptop, where its one person may do everything.
+   */
+  level?: Level;
+  /**
+   * For someone who can't review (since 0.10.0): the AIs with uncommitted changes here that work
+   * only for them, by name, whose changes they may undo. Missing for anyone who can review, who may
+   * undo any AI's.
+   */
+  yourAis?: string[];
 }
 
 /** A section a commit touched: how many blocks it added, edited, moved and removed there. */
@@ -355,7 +375,8 @@ export interface SaveReply {
 
 export type ServerMessage =
   | ({ type: 'saved'; request: number; section: string } & SaveReply)
-  | { type: 'error'; request: number; error: string }
+  /** A save that failed; `denied` when the person may no longer write here (since 0.10.0), so the editor stops trying and keeps the words on the device. */
+  | { type: 'error'; request: number; error: string; denied?: true }
   | { type: 'section'; section: string; version: string; blocks: Block[]; actor: Actor }
   | { type: 'repo'; info: RepoInfo };
 
@@ -461,6 +482,22 @@ export interface NotebookCard {
   name?: string;
   /** How the app and AIs reach it, `inklog` or `acme/roadmap`: added by the library each time it sends a card, never kept. */
   address?: string;
+  /**
+   * For an organization's notebook (since 0.10.0): what everyone in the organization gets there,
+   * unless given more; Can edit for a card from before, as it was then.
+   */
+  members?: MembersGet;
+  /** Who made it, or moved it into its organization, by GitHub number (since 0.10.0): Share says so. */
+  maker?: string;
+  /** What the person it is sent to may do with it, added each time, never kept (since 0.10.0). */
+  access?: CardAccess;
+}
+
+/** What one person may do with a notebook, on its card as the library sends it to them (since 0.10.0). */
+export interface CardAccess {
+  level: Level;
+  /** How many people have a level of their own there, for Share's button. */
+  people: number;
 }
 
 // ---------------------------------------------------------------------------

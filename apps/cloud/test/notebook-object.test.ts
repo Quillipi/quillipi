@@ -59,6 +59,8 @@ class LiveConnection {
     this.sent.push(JSON.parse(text));
   }
   close(code: number, reason: string): void {
+    // As Cloudflare does: these codes only describe a close, and can't be sent.
+    if ([1005, 1006, 1015].includes(code)) throw new TypeError(`Invalid WebSocket close code: ${code}.`);
     this.closed = { code, reason };
   }
 }
@@ -122,7 +124,7 @@ describe("a notebook's room", () => {
     await object.runTool('gym', AGENT, 'map', {});
     // As the Worker passes the call on, saying whose it is (since 0.8.0).
     const owner = { name: OWNER.OWNER_NAME, email: OWNER.OWNER_EMAIL };
-    const version = async () => ((await (await object.fetch(withPerson(new Request('https://quillipi.example.workers.dev/api/n/gym/section?id=overview'), owner))).json()) as { version: string }).version;
+    const version = async () => ((await (await object.fetch(withPerson(new Request('https://quillipi.example.workers.dev/api/n/gym/section?id=overview'), owner, 'full'))).json()) as { version: string }).version;
     const [first, second] = [await version(), await version()];
     // A version is <run>.<n>, with a new run each time an engine opens (engine.ts).
     expect(first).toMatch(/\./);
@@ -151,9 +153,9 @@ describe("a notebook's room and its people (0.8.0)", () => {
     expect(nobody.status).toBe(403);
     expect(await nobody.json()).toEqual({ error: 'Quillipi didn’t say who this is. Sign in again.' });
 
-    const made = await object.fetch(withPerson(call('sections', { method: 'POST', body: JSON.stringify({ title: 'Plan' }), headers: { 'content-type': 'application/json' } }), KARAN));
+    const made = await object.fetch(withPerson(call('sections', { method: 'POST', body: JSON.stringify({ title: 'Plan' }), headers: { 'content-type': 'application/json' } }), KARAN, 'full'));
     expect(await made.json()).toEqual({ id: 'plan' });
-    const repo = (await (await object.fetch(withPerson(call('repo'), KARAN))).json()) as { person: unknown };
+    const repo = (await (await object.fetch(withPerson(call('repo'), KARAN, 'full'))).json()) as { person: unknown };
     expect(repo.person).toEqual(KARAN);
     // Its engine knows the owner by their GitHub number, which the room's settings give.
     const state = JSON.parse((await new DurableStore(sql, { name: 'nobody', email: 'nobody@example.com' }).read('.inklog/state.json'))!);
@@ -168,7 +170,7 @@ describe("a notebook's room and its people (0.8.0)", () => {
     const before = new LiveConnection(['gym'], null);
     const { object } = room(SET_UP, {}, [karan, priya, before]);
     type Section = { version: string; blocks: { id: string; type: string; text: string }[] };
-    const overview = async () => (await (await object.fetch(withPerson(call('section?id=overview'), KARAN))).json()) as Section;
+    const overview = async () => (await (await object.fetch(withPerson(call('section?id=overview'), KARAN, 'full'))).json()) as Section;
     await object.runTool('gym', AGENT, 'patch', { path: 'overview', ops: [{ op: 'insert', after: (await overview()).blocks[0]!.id, text: 'From the AI.' }] });
     // Each editor hears of the change, and gets the notebook as its own person sees it.
     for (const [socket, person] of [[karan, KARAN], [priya, PRIYA]] as const) {
@@ -184,7 +186,7 @@ describe("a notebook's room and its people (0.8.0)", () => {
     const blocks = section.blocks.map((block) => (block.text === 'From the AI.' ? { ...block, text: 'From the AI, and Priya.' } : block));
     await object.webSocketMessage(priya as never, JSON.stringify({ type: 'save', request: 1, section: 'overview', base: section.version, blocks }));
     expect(priya.sent.find((message) => message.type === 'saved')).toMatchObject({ request: 1, section: 'overview' });
-    const repo = (await (await object.fetch(withPerson(call('repo'), KARAN))).json()) as { pending: { section: string; makers: unknown[]; included: boolean }[] };
+    const repo = (await (await object.fetch(withPerson(call('repo'), KARAN, 'full'))).json()) as { pending: { section: string; makers: unknown[]; included: boolean }[] };
     const edited = repo.pending.find((change) => change.section === 'overview' && change.makers.length === 2)!;
     expect(edited.makers).toEqual([
       { kind: 'agent', name: AGENT },
@@ -196,5 +198,15 @@ describe("a notebook's room and its people (0.8.0)", () => {
     // A connection opened by a release before 0.8.0 has no person: it is closed, and the editor opens another.
     await object.webSocketMessage(before as never, JSON.stringify({ type: 'typing', section: 'overview', blocks: [] }));
     expect(before.closed).toEqual({ code: 1008, reason: 'Open the notebook again.' });
+  });
+
+  it('closes its side as the other side closed, and sends nothing to a connection that dropped (0.10.0)', async () => {
+    const [clean, unsaid, dropped] = [1001, 1005, 1006].map(() => new LiveConnection(['gym', 'person:583231'], { person: KARAN }));
+    const { object } = room(SET_UP, {}, [clean!, unsaid!, dropped!]);
+    await object.webSocketClose(clean as never, 1001);
+    await object.webSocketClose(unsaid as never, 1005);
+    // Before 0.10.0 this threw, and the error was logged for every phone that lost its network.
+    await expect(object.webSocketClose(dropped as never, 1006)).resolves.toBeUndefined();
+    expect([clean!.closed, unsaid!.closed, dropped!.closed]).toEqual([{ code: 1001, reason: 'Closed' }, { code: 1000, reason: 'Closed' }, undefined]);
   });
 });

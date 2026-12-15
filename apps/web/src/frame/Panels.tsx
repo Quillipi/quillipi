@@ -1,11 +1,12 @@
 /**
  * The panel in the frame, as in Cloud Dock. On Home: « to hide it with the space's name, search, the
  * Home pill with its two views under it, the space's notebooks with New notebook (since 0.9.0, the
- * space you are in: yours or an organization's), and a card at the foot with a 3D picture: when an
+ * space you are in: yours or an organization's; since 0.10.0 only where you may make notebooks),
+ * and a card at the foot with a 3D picture: when an
  * AI last worked here, or how to connect one. Inside a notebook: the switcher, the notebook's tree
  * (NotebookTree), and the card says how its backup stands.
  */
-import { type BackupState, type NotebookCard, formatAgo } from '@inklog/core';
+import { type BackupState, type NotebookCard, canInOrg, formatAgo } from '@inklog/core';
 import { Archive, ArrowRight, ChevronRight, ChevronsLeft, FileText, House, Plus, Search as SearchIcon } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { cn } from '../lib/cn';
@@ -42,6 +43,8 @@ export function HomePanel({ onHide }: { onHide(): void }) {
   // Searching also finds sections edited lately in any notebook.
   const sections = words ? live.flatMap((card) => (card.summary?.recent ?? []).filter((edit) => matches(edit.title)).map((edit) => ({ card, edit }))) : [];
   const activity = live.reduce((sum, card) => sum + (card.summary?.agentCommits.filter((commit) => lastVisit === undefined || commit.at > lastVisit).length ?? 0), 0);
+  // New notebook where you may make one here: in your own space, or where the organization lets you (since 0.10.0).
+  const makes = here.kind === 'person' || canInOrg(here.org.role, 'make notebooks', here.org.rules);
 
   return (
     <PanelShell>
@@ -78,11 +81,13 @@ export function HomePanel({ onHide }: { onHide(): void }) {
         <nav aria-label="Notebooks" className="flex flex-col gap-0.5">
           <PanelHeading
             actions={
-              <Tooltip label="New notebook">
-                <button type="button" aria-label="New notebook" className={HEADING_BUTTON} onClick={() => useShelf.getState().setCreating(true)}>
-                  <Plus className="size-4" />
-                </button>
-              </Tooltip>
+              makes && (
+                <Tooltip label="New notebook">
+                  <button type="button" aria-label="New notebook" className={HEADING_BUTTON} onClick={() => useShelf.getState().setCreating(true)}>
+                    <Plus className="size-4" />
+                  </button>
+                </Tooltip>
+              )
             }
           >
             Notebooks
@@ -110,7 +115,7 @@ export function HomePanel({ onHide }: { onHide(): void }) {
               {showArchived && archived.map((card) => <NotebookRow key={card.id} card={card} />)}
             </>
           )}
-          {!words && <DashedAdd onClick={() => useShelf.getState().setCreating(true)}>New notebook</DashedAdd>}
+          {!words && makes && <DashedAdd onClick={() => useShelf.getState().setCreating(true)}>New notebook</DashedAdd>}
         </nav>
       </div>
       <HomeStatus cards={live} />

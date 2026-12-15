@@ -81,7 +81,7 @@ describe('invites in the library', () => {
     const { library, clock } = shelf();
     const org = library.makeOrg(OWNER, acme);
     joinWithLink(library, org.id, priya);
-    expect(() => library.invitePeople(priya.id, org.id, [ravi], 'member')).toThrow('Only Owners and Admins of Acme can change that.');
+    expect(() => library.invitePeople(priya.id, org.id, [ravi], 'member')).toThrow('Only Owners and Admins of Acme invite people.');
     expect(() => library.invitePeople(OWNER, org.id, [priya], 'member')).toThrow('@priya is already in Acme.');
     const [first] = library.invitePeople(OWNER, org.id, [ravi], 'member');
     clock.now += DAY;
@@ -143,21 +143,21 @@ describe('invites in the library', () => {
 });
 
 describe('roles, removal and leaving', () => {
-  it('lets Owners and Admins change roles, only Owners change who the Owners are, and keeps the last Owner', () => {
+  it('lets Owners and Admins change roles, only Owners change who the Owners are, and keeps the last Owner', async () => {
     const { library, changes } = shelf();
     const org = library.makeOrg(OWNER, acme);
     joinWithLink(library, org.id, priya);
     joinWithLink(library, org.id, ravi, 'admin');
-    expect(() => library.setRole(priya.id, org.id, ravi.id, 'member')).toThrow('Only Owners and Admins of Acme can change that.');
+    await expect(library.setRole(priya.id, org.id, ravi.id, 'member')).rejects.toThrow('Only Owners and Admins of Acme can change that.');
     changes.length = 0;
-    expect(library.setRole(ravi.id, org.id, priya.id, 'admin')).toMatchObject({ role: 'admin' });
+    expect(await library.setRole(ravi.id, org.id, priya.id, 'admin')).toMatchObject({ role: 'admin' });
     expect(changes).toEqual([{ type: 'member', org: org.id, person: priya.id, how: 'role' }]);
-    expect(() => library.setRole(ravi.id, org.id, priya.id, 'owner')).toThrow('Only an Owner of Acme can change who its Owners are.');
-    expect(() => library.setRole(ravi.id, org.id, OWNER, 'admin')).toThrow('Only an Owner of Acme can change who its Owners are.');
-    expect(() => library.setRole(OWNER, org.id, OWNER, 'admin')).toThrow('You are Acme’s only Owner. Make someone else an Owner first.');
-    expect(() => library.setRole(OWNER, org.id, priya.id, 'guest')).toThrow('Choose Owner, Admin or Member.');
-    library.setRole(OWNER, org.id, priya.id, 'owner');
-    expect(library.setRole(OWNER, org.id, OWNER, 'admin')).toMatchObject({ role: 'admin' });
+    await expect(library.setRole(ravi.id, org.id, priya.id, 'owner')).rejects.toThrow('Only an Owner of Acme can change who its Owners are.');
+    await expect(library.setRole(ravi.id, org.id, OWNER, 'admin')).rejects.toThrow('Only an Owner of Acme can change who its Owners are.');
+    await expect(library.setRole(OWNER, org.id, OWNER, 'admin')).rejects.toThrow('You are Acme’s only Owner. Make someone else an Owner first.');
+    await expect(library.setRole(OWNER, org.id, priya.id, 'guest')).rejects.toThrow('Choose Owner, Admin or Member.');
+    await library.setRole(OWNER, org.id, priya.id, 'owner');
+    expect(await library.setRole(OWNER, org.id, OWNER, 'admin')).toMatchObject({ role: 'admin' });
     expect(library.auditLog(priya.id, org.id)[0]).toMatchObject({ what: 'role changed', about: { id: OWNER, name: 'The Octocat' }, was: 'owner', now: 'admin' });
   });
 
@@ -232,7 +232,7 @@ describe('who may come in, and their sessions', () => {
     clock.now += 2 * HOUR;
     library.session(priya.id, issued, 'acme/roadmap');
     expect(active()).toBe(clock.now);
-    expect(library.session(priya.id, issued, 'acme/roadmap').opened).toEqual({ room: 'acme-roadmap', person: expect.objectContaining({ id: priya.id }), address: 'acme/roadmap' });
+    expect(library.session(priya.id, issued, 'acme/roadmap').opened).toEqual({ room: 'acme-roadmap', person: expect.objectContaining({ id: priya.id }), address: 'acme/roadmap', level: 'edit' });
     await library.signOutEverywhere(priya.id);
     expect(library.session(priya.id, issued)).toMatchObject({ ended: true });
     expect(library.session(priya.id, clock.now + 1)).toMatchObject({ ended: false });
@@ -327,7 +327,8 @@ describe('a notebook’s old address (T2a’s live check)', () => {
 
 describe('the library’s storage 3 (0.9.1)', () => {
   it('moves a library from 0.9.0 forward: the owner’s default, last visit, instructions and AIs’ log become theirs by number', () => {
-    expect(LIBRARY_STORAGE).toBe(3);
+    // 0.10.0 raised it again, to 4 (access.test.ts in this folder); this move still runs on the way.
+    expect(LIBRARY_STORAGE).toBe(4);
     const sql = nodeSql();
     // As 0.9.0 left it, in what this cares about.
     sql.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
@@ -340,7 +341,7 @@ describe('the library’s storage 3 (0.9.1)', () => {
     sql.exec('INSERT INTO rights (at, entry) VALUES (5, ?)', JSON.stringify({ at: 5, connection: 'c1', ai: 'Claude', what: 'connected' }));
     const library = new Library(sql, { rooms: { create: async () => 'made', adopt: async () => '' } });
     library.keepSettings(SETTINGS);
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('3');
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('4');
     expect(library.instructions(OWNER)).toBe('Write completely.');
     expect(library.rights(20, OWNER).map((change) => change.ai)).toEqual(['Claude']);
     expect(sql.exec("SELECT value FROM settings WHERE key = 'default'").toArray()).toEqual([]);
@@ -383,7 +384,7 @@ describe('through the Worker', () => {
     let html = await page.text();
     expect(page.status).toBe(200);
     expect(html).toContain('<h1>Join Acme</h1>');
-    expect(html).toContain('<strong>The Octocat</strong> invited you as a <strong>Member</strong>: you can read, write and commit in Acme’s notebooks, and so can your AIs.');
+    expect(html).toContain('<strong>The Octocat</strong> invited you as a <strong>Member</strong>: you can work in the notebooks open to everyone in Acme, and in those shared with you, and so can your AIs.');
     expect(html).toContain('This invite is for the GitHub account <strong>@priya</strong>.');
     expect(html).toContain('<input type="hidden" name="login" value="priya">');
     expect(html).toContain('Your own notebooks here stay yours: nobody in Acme sees them. Everything here is kept in The Octocat’s Cloudflare and GitHub.');

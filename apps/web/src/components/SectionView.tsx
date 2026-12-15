@@ -1,5 +1,5 @@
 /** One open section: the live editor with its margin, or the File, AI or past-commit view of it. */
-import { type Block, type SectionData, removalKey, sameBlocks, stagedBlocks, takeBack } from '@inklog/core';
+import { type Block, type SectionData, can, removalKey, sameBlocks, stagedBlocks, takeBack } from '@inklog/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { type Live, api, snapshot, untilAnswered } from '../api';
@@ -9,8 +9,8 @@ import { type SectionDraft, drafts } from '../editor/drafts';
 import { Margin } from '../editor/Margin';
 import { editorExtensions } from '../editor/schema';
 import { SectionSync } from '../editor/sync';
-import { Notice } from '../App';
-import { useApp } from '../store';
+import { Notice, Unsaved } from '../App';
+import { useApp, useCan } from '../store';
 import type { Heading } from '../tree/model';
 import { AgentView } from './AgentView';
 import { Breadcrumb } from './Breadcrumb';
@@ -82,11 +82,16 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
   const [tookBack, setTookBack] = useState(() => !sameBlocks(opened.shown, initial.blocks));
   const sync = useRef<SectionSync>(undefined);
   const scrollerRef = useRef<HTMLElement>(null);
+  // What you may do here (since 0.10.0): someone who can only view reads it, live, with nothing to edit.
+  const writes = useCan('write');
+  const denied = useApp((state) => state.saveState) === 'denied';
+  const notebook = useApp((state) => state.notebook) ?? '';
 
   const extensions = useMemo(editorExtensions, []);
   const editor = useEditor({
     extensions,
     content: blocksToDoc(opened.shown),
+    editable: writes,
     shouldRerenderOnTransaction: false,
     onUpdate: ({ editor: current, transaction }) => {
       if (!transaction.getMeta(FROM_ELSEWHERE)) {
@@ -117,9 +122,18 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
     };
   }, [editor, id]);
 
+  // Access can change while the page is open: it turns read-only, or editable, at once. Given edit
+  // access again after a refused save, the words kept on the device go in now.
   useEffect(() => {
     if (!editor) return;
-    const current = new SectionSync(id, editor, initial, live, useApp.getState().setSaveState, { draft: opened.draft, pins: opened.pins });
+    if (editor.isEditable !== writes) editor.setEditable(writes);
+    if (writes && useApp.getState().saveState === 'denied') void sync.current?.catchUp();
+  }, [editor, writes]);
+
+  useEffect(() => {
+    if (!editor) return;
+    const writesNow = () => can(useApp.getState().info?.level ?? 'full', 'write');
+    const current = new SectionSync(id, editor, initial, live, useApp.getState().setSaveState, { draft: opened.draft, pins: opened.pins, writes: writesNow });
     sync.current = current;
     // This window keeps the words taken back now, so the drafts they came from can go; then they are saved.
     void drafts.then((kept) => kept?.forget(opened.taken.filter((key) => key !== opened.draft?.key)));
@@ -205,7 +219,7 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
   const showingDocument = view === 'doc' && !viewing;
   return (
     <>
-      <Toolbar editor={editor} onError={setToolError} />
+      <Toolbar editor={editor} onError={setToolError} readOnly={!writes} />
       <main className="editor-main scroll-quiet relative min-h-0 flex-1 overflow-y-auto" ref={scrollerRef}>
         {toolError && (
           <div className="banner" role="alert">
@@ -213,6 +227,12 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
             <button type="button" onClick={() => setToolError(undefined)}>
               Dismiss
             </button>
+          </div>
+        )}
+        {denied && (
+          <div className="banner flex-col items-start" role="alert">
+            <span>You can only view this notebook now, so your latest words weren’t saved.</span>
+            <Unsaved notebook={notebook} />
           </div>
         )}
         {tookBack && showingDocument && (
@@ -236,9 +256,9 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
         <div className="workspace" hidden={!showingDocument}>
           <div className="page">
             <Breadcrumb section={id} />
-            <Margin editor={editor} base={base} section={id} pending={pending ?? []} conflicts={conflicts ?? []} holds={holds ?? []} onRevert={revert} />
+            <Margin editor={editor} base={base} section={id} pending={pending ?? []} conflicts={conflicts ?? []} holds={holds ?? []} readOnly={!writes} onRevert={revert} />
             <EditorContent editor={editor} className="document" />
-            <SelectionMenu editor={editor} />
+            {writes && <SelectionMenu editor={editor} />}
           </div>
         </div>
         {viewing && <CommitView commit={viewing} section={id} onRestore={(blocks) => showBlocks(editor, blocks, { fromElsewhere: false })} />}

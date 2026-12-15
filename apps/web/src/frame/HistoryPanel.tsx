@@ -13,6 +13,11 @@
  *
  * It is beside the page on a wide screen, a drawer from the right on a narrower one and a sheet
  * from the bottom on a phone. Ctrl+Enter anywhere opens it with the caret in the message.
+ *
+ * What it offers follows your level (since 0.10.0): someone who can only view reads it all; with
+ * Can edit you commit your own work and work you wrote with others, undo your own AIs' changes and
+ * answer their waiting commits, and undo a commit; with Can review, anyone's. Other people in the
+ * notebook go by their names, after you and before the AIs.
  */
 import {
   type Block,
@@ -25,6 +30,7 @@ import {
   type RepoInfo,
   type UndoPlan,
   WORKING_MS,
+  can,
   formatAgo,
   inlineToPlain,
 } from '@inklog/core';
@@ -32,11 +38,12 @@ import { ArrowLeftRight, ArrowUpDown, Check, ChevronRight, ChevronsRight, Copy, 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { api, untilAnswered } from '../api';
 import { cn } from '../lib/cn';
-import { aisIn, creditOf, listed, madeBy, othersThan, ownerOf } from '../makers';
+import { aisIn, creditOf, isYou, listed, madeBy, othersThan, ownerOf } from '../makers';
 import { plural } from '../news';
 import { folderName } from './NotebookTree';
 import { navigate, useRoute } from '../router';
-import { useApp, useShelf } from '../store';
+import { cardAt } from '../spaces';
+import { useApp, useLevel, useShelf } from '../store';
 import { Button } from '../ui/Button';
 import { AgentMark, BackupLine, Face, Pill, Who } from '../ui/Marks';
 import { MenuButton } from '../ui/Menu';
@@ -97,12 +104,24 @@ export function HistoryPanel() {
   );
 }
 
+/** What you may do in the History panel, by your level: commit and answer your own (`writes`), and anyone's (`review`). */
+interface Rights {
+  writes: boolean;
+  review: boolean;
+}
+
 function Panel({ info, onClose }: { info: RepoInfo; onClose(): void }) {
   const route = useRoute();
   const notebook = useApp((state) => state.notebook)!;
   const viewing = useApp((state) => state.viewing);
   const compareWith = useApp((state) => state.compareWith);
-  const github = useShelf((state) => state.me?.github);
+  const level = useLevel();
+  const rights: Rights = { writes: can(level, 'write'), review: can(level, 'review') };
+  // The repos are in the owner's organization for notebooks, named by each notebook's room, which
+  // never changes: only the owner of this Quillipi opens them on GitHub (since 0.10.0).
+  const me = useShelf((state) => state.me);
+  const room = useShelf((state) => cardAt(state.cards, notebook)?.id) ?? notebook;
+  const repo = me?.owner && me.github ? `https://github.com/${me.github}/${room}` : undefined;
   const [filter, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
@@ -152,8 +171,8 @@ function Panel({ info, onClose }: { info: RepoInfo; onClose(): void }) {
       )}
 
       <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto px-3 pb-4" data-history-scroll>
-        {info.held.length > 0 && <Waiting info={info} />}
-        <Now info={info} notebook={notebook} message={message} setMessage={setMessage} />
+        {info.held.length > 0 && <Waiting info={info} rights={rights} />}
+        <Now info={info} notebook={notebook} message={message} setMessage={setMessage} rights={rights} />
 
         <div className="mt-5 mb-1 flex items-center gap-1">
           {searching ? (
@@ -201,14 +220,16 @@ function Panel({ info, onClose }: { info: RepoInfo; onClose(): void }) {
           filter={filter}
           query={query}
           section={section}
+          repo={repo}
+          rights={rights}
           onUndone={(commit) => !message.trim() && setMessage(`Undo #${commit.number}: ${commit.message}`)}
         />
       </div>
 
       <footer className="flex shrink-0 items-center gap-2 border-t border-border px-4 py-2.5">
         {info.backup ? <BackupLine backup={info.backup} className="min-w-0 flex-1" /> : <p className="min-w-0 flex-1 text-[12.5px] text-muted-foreground">History is real Git, in this notebook’s folder.</p>}
-        {info.backup && github && (
-          <a className="flex shrink-0 items-center gap-1 text-[12.5px] font-medium text-brand outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" href={`https://github.com/${github}/${notebook}`} target="_blank" rel="noopener noreferrer">
+        {info.backup && repo && (
+          <a className="flex shrink-0 items-center gap-1 text-[12.5px] font-medium text-brand outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" href={repo} target="_blank" rel="noopener noreferrer">
             <ExternalLink className="size-3.5" aria-hidden="true" />
             GitHub
           </a>
@@ -239,11 +260,16 @@ function useTitles(info: RepoInfo) {
   }, [info.sections, info.tree]);
 }
 
-/** Changes an AI wants to commit that wait for the person: what they are, Approve and commit, or Undo. */
-function Waiting({ info }: { info: RepoInfo }) {
+/**
+ * Changes an AI wants to commit that wait for a person: what they are, Approve and commit, or Undo.
+ * Your own AI's wait for you; anyone else's for someone who can review (since 0.10.0).
+ */
+function Waiting({ info, rights }: { info: RepoInfo; rights: Rights }) {
   const { title } = useTitles(info);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const yours = (held: RepoInfo['held'][number]) => rights.writes && (rights.review || !held.others);
+  const any = info.held.some(yours);
   const run = (index: number, approve: boolean) => {
     setBusy(true);
     api
@@ -254,7 +280,7 @@ function Waiting({ info }: { info: RepoInfo }) {
   return (
     <section aria-label="Waiting for you" className="mb-3" id="history-waiting">
       <h3 className="mb-1.5 flex items-center gap-1.5 px-1 text-[11px] font-semibold tracking-wider text-agent uppercase">
-        Waiting for you
+        {any ? 'Waiting for you' : 'Waiting for review'}
         <span className="rounded-full bg-agent-soft px-1.5 text-[11px]">{info.held.length}</span>
       </h3>
       <div className="flex flex-col gap-2">
@@ -264,18 +290,22 @@ function Waiting({ info }: { info: RepoInfo }) {
               <Face name={held.agent} agent size={22} className="mt-px ring-0" />
               <span>
                 <strong className="font-semibold text-agent">{held.agent}</strong> wants to commit “{held.message}” {held.section ? `in ${title(held.section)}` : 'to the folders and order'}
-                {heldWith(held.agent, held.makers)}.
+                {heldWith(held.agent, held.makers, info.person.id)}.
               </span>
             </p>
             <p className="mt-1.5 pl-[30px] text-[12.5px] leading-snug text-muted-foreground">It {held.reasons.join('; ')}.</p>
-            <div className="mt-2.5 flex flex-wrap gap-1.5 pl-[30px]">
-              <Button size="sm" variant="primary" disabled={busy} onClick={() => run(index, true)}>
-                Approve and commit
-              </Button>
-              <Button size="sm" disabled={busy} onClick={() => run(index, false)}>
-                Undo
-              </Button>
-            </div>
+            {yours(held) ? (
+              <div className="mt-2.5 flex flex-wrap gap-1.5 pl-[30px]">
+                <Button size="sm" variant="primary" disabled={busy} onClick={() => run(index, true)}>
+                  Approve and commit
+                </Button>
+                <Button size="sm" disabled={busy} onClick={() => run(index, false)}>
+                  Undo
+                </Button>
+              </div>
+            ) : (
+              <p className="mt-1.5 pl-[30px] text-[12.5px] leading-snug text-muted-foreground">Someone who can review this notebook approves or undoes it.</p>
+            )}
           </article>
         ))}
       </div>
@@ -285,21 +315,25 @@ function Waiting({ info }: { info: RepoInfo }) {
 }
 
 /** Who else made a held change, after its AI's name: ", with changes by ChatGPT and you", or nothing. */
-function heldWith(agent: string, makers: readonly Maker[] = []): string {
-  const others = othersThan({ kind: 'agent', name: agent }, makers);
+function heldWith(agent: string, makers: readonly Maker[] = [], me?: string): string {
+  const others = othersThan({ kind: 'agent', name: agent }, makers, me);
   return others.length ? `, with changes by ${listed(others)}` : '';
 }
 
 /**
  * The uncommitted changes, by who made them (each change goes with whoever changed it last, who
  * would commit it) and then by section, with ticks, the message and Commit. When you alone have
- * changes, they show by section. An AI's work of the last 2 minutes starts unticked.
+ * changes, they show by section. An AI's work of the last 2 minutes starts unticked. Someone else's
+ * work, which none of yours touched, is ticked only by someone who can review (since 0.10.0).
  */
-function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook: string; message: string; setMessage(message: string): void }) {
+function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; notebook: string; message: string; setMessage(message: string): void; rights: Rights }) {
   const { title, folder } = useTitles(info);
   const focus = useApp((state) => state.commitFocus);
   const infoAt = useApp((state) => state.infoAt);
-  const github = useShelf((state) => state.me?.github);
+  const login = useShelf((state) => state.me?.login);
+  const me = info.person.id;
+  const locked = (change: PendingChange) => !rights.writes || (change.others === true && !rights.review);
+  const mayUndo = (name: string) => rights.writes && (rights.review || (info.yourAis ?? []).includes(name));
   const box = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -312,21 +346,22 @@ function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook
   const order = useMemo(() => new Map(info.sections.map((section, index) => [section.id, index])), [info.sections]);
   const inOrder = (a: string, b: string) => (order.get(a) ?? 1e6) - (order.get(b) ?? 1e6);
 
-  // You first, then each AI by name; inside, sections in the notebook's order, with the changes that have no section of their own last.
+  // You first, then other people and then each AI, by name; inside, sections in the notebook's order, with the changes that have no section of their own last.
   const owners = useMemo(() => {
     const found = new Map<string, { owner: Maker; sections: Map<string, PendingChange[]> }>();
     for (const change of info.pending.filter((pending) => !pending.held)) {
       const owner = ownerOf(change);
-      const key = `${owner.kind}:${owner.name}`;
+      const key = `${owner.kind}:${owner.id ?? ''}:${owner.name}`;
       const entry = found.get(key) ?? { owner, sections: new Map<string, PendingChange[]>() };
       entry.sections.set(groupOf(change), [...(entry.sections.get(groupOf(change)) ?? []), change]);
       found.set(key, entry);
     }
+    const rank = (owner: Maker) => (owner.kind === 'agent' ? 2 : isYou(owner, me) ? 0 : 1);
     return [...found]
-      .sort(([, a], [, b]) => (a.owner.kind === b.owner.kind ? a.owner.name.localeCompare(b.owner.name) : a.owner.kind === 'person' ? -1 : 1))
+      .sort(([, a], [, b]) => rank(a.owner) - rank(b.owner) || a.owner.name.localeCompare(b.owner.name))
       .map(([key, { owner, sections }]) => ({ key, owner, sections: [...sections].sort(([a], [b]) => inOrder(a, b)) }));
-  }, [info.pending, order]);
-  const alone = owners.length === 1 && owners[0]!.owner.kind === 'person';
+  }, [info.pending, order, me]);
+  const alone = owners.length === 1 && isYou(owners[0]!.owner, me);
   useEvery(changes.some((change) => change.working !== undefined), 10_000);
   const now = Date.now();
 
@@ -373,6 +408,7 @@ function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook
         title={title(group)}
         folder={folder(group)}
         busy={busy}
+        locked={locked}
         open={expanded.includes(`${ownerKey}|${group}`)}
         onToggle={() => toggle(`${ownerKey}|${group}`)}
         onInclude={include}
@@ -399,24 +435,27 @@ function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook
               ? sectionRows(owners[0]!.owner, owners[0]!.key, owners[0]!.sections)
               : owners.map(({ key, owner, sections }) => {
                   const list = sections.flatMap(([, items]) => items);
-                  const on = list.filter((change) => change.included).length;
-                  const name = owner.kind === 'person' ? 'You' : owner.name;
+                  const tickable = list.filter((change) => !locked(change));
+                  const on = tickable.filter((change) => change.included).length;
+                  const you = isYou(owner, me);
+                  const name = owner.kind === 'person' && you ? 'You' : owner.name;
+                  const undo = owner.kind === 'agent' && mayUndo(owner.name);
                   const working = owner.kind === 'agent' ? workingAgo(list, infoAt, now) : undefined;
                   const idle = owner.kind === 'agent' && !working ? idleFor(list, infoAt, now) : undefined;
                   return (
                     <li key={key}>
                       <div className="flex min-h-9 items-center gap-1 rounded-lg pr-1 pl-1 hover:bg-muted">
                         <Tick
-                          checked={on === list.length}
-                          mixed={on > 0 && on < list.length}
-                          disabled={busy}
-                          label={`Include ${owner.kind === 'person' ? 'your' : `${owner.name}’s`} changes in the commit`}
-                          onChange={(value) => include(list, value)}
+                          checked={tickable.length > 0 && on === tickable.length}
+                          mixed={on > 0 && on < tickable.length}
+                          disabled={busy || !tickable.length}
+                          label={`Include ${owner.kind === 'person' && you ? 'your' : `${owner.name}’s`} changes in the commit`}
+                          onChange={(value) => include(tickable, value)}
                         />
-                        <Face name={owner.kind === 'person' ? info.person.name : owner.name} agent={owner.kind === 'agent'} login={owner.kind === 'person' ? github : undefined} size={20} className="mr-0.5 ring-0" />
+                        <Face name={owner.kind === 'person' && you ? info.person.name : owner.name} agent={owner.kind === 'agent'} login={owner.kind === 'person' && you ? login : undefined} size={20} className="mr-0.5 ring-0" />
                         <span className={cn('min-w-0 flex-1 truncate text-[13px] font-semibold', owner.kind === 'agent' && 'text-agent')}>{name}</span>
-                        <span className={cn('shrink-0 text-[12px] text-muted-foreground tabular-nums', owner.kind === 'person' && 'pr-1')}>{plural(list.length, 'change')}</span>
-                        {owner.kind === 'agent' && (
+                        <span className={cn('shrink-0 text-[12px] text-muted-foreground tabular-nums', !undo && 'pr-1')}>{plural(list.length, 'change')}</span>
+                        {undo && (
                           <MenuButton
                             label={`More for ${owner.name}’s changes`}
                             align="end"
@@ -439,6 +478,7 @@ function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook
                           chat idle · {idle}
                         </p>
                       )}
+                      {rights.writes && !tickable.length && <p className="pb-1 pl-[42px] text-[12px] leading-snug text-muted-foreground">Someone who can review this notebook commits these, or undoes them.</p>}
                       {undoing === owner.name && (
                         <UndoCard
                           name={owner.name}
@@ -455,6 +495,9 @@ function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook
                   );
                 })}
           </ul>
+          {!rights.writes ? (
+            <p className="border-t border-border px-3.5 py-2.5 text-[12.5px] leading-snug text-muted-foreground">You can view this notebook, so you don’t commit here.</p>
+          ) : (
           <div className="border-t border-border p-2.5">
             <textarea
               ref={box}
@@ -477,6 +520,7 @@ function Now({ info, notebook, message, setMessage }: { info: RepoInfo; notebook
               {included.length > 0 && <kbd className="ml-1 font-sans text-[11.5px] font-normal text-white/70 touch:hidden">Ctrl ↵</kbd>}
             </Button>
           </div>
+          )}
         </>
       )}
       {note && (
@@ -498,6 +542,7 @@ function SectionRow({
   title,
   folder,
   busy,
+  locked,
   open,
   onToggle,
   onInclude,
@@ -509,18 +554,21 @@ function SectionRow({
   title: string;
   folder: string;
   busy: boolean;
+  /** Whether a change can't be ticked by the person looking. */
+  locked(change: PendingChange): boolean;
   open: boolean;
   onToggle(): void;
   onInclude(list: PendingChange[], included: boolean): void;
 }) {
-  const on = list.filter((change) => change.included).length;
+  const tickable = list.filter((change) => !locked(change));
+  const on = tickable.filter((change) => change.included).length;
   const real = !group.startsWith(' ');
   // Other AIs who changed some of these, besides the one whose work they are.
   const ais = aisIn(list).filter((name) => owner.kind === 'person' || name !== owner.name);
   return (
     <li>
       <div className="flex min-h-9 items-center gap-1 rounded-lg pr-2 pl-1 hover:bg-muted">
-        <Tick checked={on === list.length} mixed={on > 0 && on < list.length} disabled={busy} label={`Include ${title} in the commit`} onChange={(value) => onInclude(list, value)} />
+        <Tick checked={tickable.length > 0 && on === tickable.length} mixed={on > 0 && on < tickable.length} disabled={busy || !tickable.length} label={`Include ${title} in the commit`} onChange={(value) => onInclude(tickable, value)} />
         <button
           type="button"
           aria-expanded={real ? open : undefined}
@@ -535,13 +583,29 @@ function SectionRow({
         {real && <Counts counts={countKinds(list)} />}
         {real && <ChevronRight className={cn('size-3.5 shrink-0 text-faint transition-transform', open && 'rotate-90')} aria-hidden="true" />}
       </div>
-      {real && open && <SectionChanges notebook={notebook} section={group} owner={owner} changes={list} busy={busy} onInclude={(change, value) => onInclude([change], value)} />}
+      {real && open && <SectionChanges notebook={notebook} section={group} owner={owner} changes={list} busy={busy} locked={locked} onInclude={(change, value) => onInclude([change], value)} />}
     </li>
   );
 }
 
 /** One section's changes, each with its kind, its first words and who else made it. Pressing one shows it in the text. */
-function SectionChanges({ notebook, section, owner, changes, busy, onInclude }: { notebook: string; section: string; owner: Maker; changes: PendingChange[]; busy: boolean; onInclude(change: PendingChange, included: boolean): void }) {
+function SectionChanges({
+  notebook,
+  section,
+  owner,
+  changes,
+  busy,
+  locked,
+  onInclude,
+}: {
+  notebook: string;
+  section: string;
+  owner: Maker;
+  changes: PendingChange[];
+  busy: boolean;
+  locked(change: PendingChange): boolean;
+  onInclude(change: PendingChange, included: boolean): void;
+}) {
   const [blocks, setBlocks] = useState<Map<string, Block>>();
   const keys = changes.map((change) => change.key).join(' ');
 
@@ -569,7 +633,7 @@ function SectionChanges({ notebook, section, owner, changes, busy, onInclude }: 
         const block = blocks?.get(change.key.replace(/^removed:/, ''));
         return (
           <li key={change.key} className="flex min-h-8 items-center gap-1 rounded-lg pr-2 hover:bg-muted">
-            <Tick checked={change.included} disabled={busy} label={`Include this ${kind.label} block`} onChange={(value) => onInclude(change, value)} small />
+            <Tick checked={change.included} disabled={busy || locked(change)} label={`Include this ${kind.label} block`} onChange={(value) => onInclude(change, value)} small />
             <button type="button" onClick={() => show(change)} title="Show it in the text" className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 text-left text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <kind.icon className={cn('size-3.5 shrink-0', kind.colour)} strokeWidth={2.4} aria-hidden="true" />
               <span className="sr-only">{kind.label}:</span>
@@ -588,11 +652,12 @@ function SectionChanges({ notebook, section, owner, changes, busy, onInclude }: 
  * person as "you"; everyone in order on pointing. Nothing when its owner alone made it.
  */
 function WithOthers({ owner, makers }: { owner: Maker; makers: Maker[] }) {
-  const others = othersThan(owner, makers);
+  const me = useApp((state) => state.info?.person.id);
+  const others = othersThan(owner, makers, me);
   if (!others.length) return null;
   const ai = makers.some((maker) => maker.kind === 'agent' && (maker.name !== owner.name || owner.kind === 'person'));
   return (
-    <span className={cn('flex max-w-[46%] shrink-0 items-center gap-1 text-[11.5px] font-medium', ai ? 'text-agent' : 'text-muted-foreground')} title={`Made by ${madeBy(makers)}`}>
+    <span className={cn('flex max-w-[46%] shrink-0 items-center gap-1 text-[11.5px] font-medium', ai ? 'text-agent' : 'text-muted-foreground')} title={`Made by ${madeBy(makers, me)}`}>
       with
       {ai && <AgentMark label="" className="text-[10px]" />}
       <span className="truncate">{others.join(', ')}</span>
@@ -752,7 +817,26 @@ function ErrorLine({ children, className }: { children: ReactNode; className?: s
 }
 
 /** The commits, newest first, under day labels, with Now and anything waiting above them. */
-function Timeline({ info, notebook, filter, query, section, onUndone }: { info: RepoInfo; notebook: string; filter: Filter; query: string; section?: string; onUndone(commit: CommitSummary): void }) {
+function Timeline({
+  info,
+  notebook,
+  filter,
+  query,
+  section,
+  repo,
+  rights,
+  onUndone,
+}: {
+  info: RepoInfo;
+  notebook: string;
+  filter: Filter;
+  query: string;
+  section?: string;
+  /** The notebook's repo on GitHub, for the owner of this Quillipi alone. */
+  repo?: string;
+  rights: Rights;
+  onUndone(commit: CommitSummary): void;
+}) {
   const viewing = useApp((state) => state.viewing);
   const compareWith = useApp((state) => state.compareWith);
   const [open, setOpen] = useState<string>();
@@ -809,7 +893,7 @@ function Timeline({ info, notebook, filter, query, section, onUndone }: { info: 
                 className="rounded-md pl-2 text-left text-[12.5px] leading-snug text-agent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => document.getElementById('history-waiting')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
               >
-                {held.agent} wants to commit “{held.message}” · waits for you
+                {held.agent} wants to commit “{held.message}” · waits for {rights.writes && (rights.review || !held.others) ? 'you' : 'review'}
               </button>
             </li>
           ))}
@@ -836,6 +920,8 @@ function Timeline({ info, notebook, filter, query, section, onUndone }: { info: 
               lineBelow={next ? (next.onGitHub ? 'solid' : 'dashed') : 'solid'}
               open={open === commit.oid}
               current={viewing === commit.oid || compareWith === commit.oid}
+              repo={repo}
+              writes={rights.writes}
               onToggle={() => setOpen(open === commit.oid ? undefined : commit.oid)}
               onUndone={() => onUndone(commit)}
             />
@@ -897,6 +983,8 @@ function CommitRow({
   lineBelow,
   open,
   current,
+  repo,
+  writes,
   onToggle,
   onUndone,
 }: {
@@ -911,6 +999,8 @@ function CommitRow({
   lineBelow: 'solid' | 'dashed';
   open: boolean;
   current: boolean;
+  repo?: string;
+  writes: boolean;
   onToggle(): void;
   onUndone(): void;
 }) {
@@ -961,15 +1051,32 @@ function CommitRow({
         </span>
         <span className="pt-[3px] pl-2 font-mono text-[11px] text-faint">#{commit.number}</span>
       </button>
-      {open && <CommitOpen commit={commit} info={info} notebook={notebook} first={first} onGitHub={tracks && onGitHub} onUndone={onUndone} />}
+      {open && <CommitOpen commit={commit} info={info} notebook={notebook} first={first} onGitHub={tracks && onGitHub} repo={repo} writes={writes} onUndone={onUndone} />}
     </div>
   );
 }
 
-/** A commit, opened in place: what it touched, and what can be done with it. */
-function CommitOpen({ commit, info, notebook, first, onGitHub, onUndone }: { commit: CommitSummary; info: RepoInfo; notebook: string; first: boolean; onGitHub: boolean; onUndone(): void }) {
+/** A commit, opened in place: what it touched, and what can be done with it: Undo this commit with Can edit, View on GitHub for the owner. */
+function CommitOpen({
+  commit,
+  info,
+  notebook,
+  first,
+  onGitHub,
+  repo,
+  writes,
+  onUndone,
+}: {
+  commit: CommitSummary;
+  info: RepoInfo;
+  notebook: string;
+  first: boolean;
+  onGitHub: boolean;
+  repo?: string;
+  writes: boolean;
+  onUndone(): void;
+}) {
   const route = useRoute();
-  const github = useShelf((state) => state.me?.github);
   const [details, setDetails] = useState<CommitDetails>();
   const [error, setError] = useState<string>();
   const [undone, setUndone] = useState<string[]>();
@@ -1012,7 +1119,7 @@ function CommitOpen({ commit, info, notebook, first, onGitHub, onUndone }: { com
       {credit.others.length > 0 && (
         <p className="mb-1.5 px-1 leading-snug">
           <span className="text-muted-foreground">Made by </span>
-          <Who name={credit.agent ? credit.who : 'you'} agent={credit.agent} />
+          <Who name={credit.agent || credit.who !== 'You' ? credit.who : 'you'} agent={credit.agent} />
           <span className="text-muted-foreground">, with </span>
           {credit.others.map((name, index) => (
             <span key={name}>
@@ -1089,7 +1196,7 @@ function CommitOpen({ commit, info, notebook, first, onGitHub, onUndone }: { com
               Compare with now
             </Action>
           )}
-          {!first && (
+          {!first && writes && (
             <Action icon={Undo2} onClick={() => setConfirming(true)}>
               Undo this commit
             </Action>
@@ -1105,8 +1212,8 @@ function CommitOpen({ commit, info, notebook, first, onGitHub, onUndone }: { com
           >
             {copied ? 'Copied' : `Copy ID ${commit.oid.slice(0, 7)}`}
           </Action>
-          {github && onGitHub && (
-            <a className={ACTION} href={`https://github.com/${github}/${notebook}/commit/${commit.oid}`} target="_blank" rel="noopener noreferrer">
+          {repo && onGitHub && (
+            <a className={ACTION} href={`${repo}/commit/${commit.oid}`} target="_blank" rel="noopener noreferrer">
               <ExternalLink className="size-3.5" aria-hidden="true" />
               View on GitHub
             </a>

@@ -6,6 +6,7 @@
  *   /n/<name>                    one of your own notebooks' overview
  *   /n/<name>/f/<a>/<b>          the overview of the folder a/b in it
  *   /n/<name>/s/<section>        a section, in the editor
+ *   /n/<name>/settings           the notebook's settings (since 0.10.0), a tab by its hash, as #access
  *   /o/<org>                     an organization's Home (since 0.9.0)
  *   /o/<org>/settings            its settings
  *   /o/<org>/n/<name>…           one of its notebooks, its folders and sections, as above
@@ -21,6 +22,8 @@ export type Route =
   | { page: 'settings'; org: string }
   | { page: 'notebook'; id: string; folder: string }
   | { page: 'section'; id: string; section: string }
+  /** A notebook's settings; `tab` only goes into the address, as its hash. */
+  | { page: 'notebook-settings'; id: string; tab?: string }
   | { page: 'unknown' };
 
 export function parseRoute(pathname: string): Route {
@@ -36,7 +39,7 @@ export function parseRoute(pathname: string): Route {
   if (what === 'settings' && !rest.length) return { page: 'settings', org };
   if (what !== 'n') return { page: 'unknown' };
   const route = notebookRoute(rest);
-  return route.page === 'notebook' || route.page === 'section' ? { ...route, id: `${org}/${route.id}` } : route;
+  return route.page === 'notebook' || route.page === 'section' || route.page === 'notebook-settings' ? { ...route, id: `${org}/${route.id}` } : route;
 }
 
 /** A notebook's part of an address: its name, then a folder or a section. */
@@ -45,6 +48,7 @@ function notebookRoute([id, kind, ...rest]: string[]): Route {
   if (!kind) return { page: 'notebook', id, folder: '' };
   if (kind === 'f' && rest.length) return { page: 'notebook', id, folder: rest.join('/') };
   if (kind === 's' && rest.length === 1) return { page: 'section', id, section: rest[0]! };
+  if (kind === 'settings' && !rest.length) return { page: 'notebook-settings', id };
   return { page: 'unknown' };
 }
 
@@ -62,6 +66,8 @@ export function href(route: Route): string {
       return `${notebookPath(route.id)}${route.folder ? `/f/${route.folder.split('/').map(encodeURIComponent).join('/')}` : ''}`;
     case 'section':
       return `${notebookPath(route.id)}/s/${encodeURIComponent(route.section)}`;
+    case 'notebook-settings':
+      return `${notebookPath(route.id)}/settings${route.tab ? `#${route.tab}` : ''}`;
   }
 }
 
@@ -74,7 +80,7 @@ function notebookPath(address: string): string {
 
 /** The notebook a route is in, by its address, if any. */
 export function notebookOf(route: Route): string | undefined {
-  return route.page === 'notebook' || route.page === 'section' ? route.id : undefined;
+  return route.page === 'notebook' || route.page === 'section' || route.page === 'notebook-settings' ? route.id : undefined;
 }
 
 /** The organization a route is in, by its address: its Home, its settings or one of its notebooks; undefined for your own. */
@@ -110,7 +116,7 @@ export function takeOverMoves(handler: (target: string) => boolean): void {
 /** Goes somewhere in the app, without reloading the page unless a newer Quillipi is waiting. */
 export function navigate(to: Route | string, { replace = false } = {}): void {
   const target = typeof to === 'string' ? to : href(to);
-  if (target === location.pathname) return;
+  if (target === location.pathname || target === location.pathname + location.hash) return;
   if (takeOver?.(target)) return;
   go(target, replace);
 }

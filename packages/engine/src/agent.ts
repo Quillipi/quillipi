@@ -256,7 +256,7 @@ export const TOOLS = {
       const heard = engine.heardBy(agent);
       const caller = [
         // Held commits wait for the person the AI works for (since 0.9.1, when there are several).
-        youLine(agent, context.offer, modeWords(context.mode, agent.person?.name ?? engine.personName)),
+        youLine(agent, context.offer, modeWords(context.mode, agent.person?.name ?? engine.personName, context.limit)),
         heard.line,
         engine.hereNow(agent),
         engine.sinceRead(agent, heard.blocks),
@@ -415,6 +415,12 @@ export interface ToolContext {
    * where every app may read and write.
    */
   mode?: AiMode;
+  /**
+   * Why the caller may do less here than its own mode says, when that is because of its person's
+   * level in this notebook (since 0.10.0): a sentence such as "Priya Shah can only view this
+   * notebook". Refusals and map's you: line say it, in place of pointing to the Agents page.
+   */
+  limit?: string;
   /** Set by runTool, not hosts: the visit map hands a chat that called without one. */
   offer?: string;
   /** Set by runTool, not hosts: what a patch merged and refused, for the call log. */
@@ -428,7 +434,13 @@ export interface ToolContext {
 export async function runTool(engine: Engine, agent: AgentRef, name: string, args: unknown, context: ToolContext = {}): Promise<string> {
   const definition = TOOLS[name as ToolName];
   if (!definition) throw new UserError(`No tool "${name}".`);
-  if (context.mode === 'read' && !definition.readOnly) throw new UserError(`You may only read here, so you can’t use ${name}. Only people change what an AI may do, on the Agents page.`);
+  if (context.mode === 'read' && !definition.readOnly) {
+    throw new UserError(
+      context.limit
+        ? `${context.limit}, so you may only read it, and can’t use ${name}. Someone with Full access to it can change that, in its Share.`
+        : `You may only read here, so you can’t use ${name}. Only people change what an AI may do, on the Agents page.`,
+    );
+  }
   const { visit, ...own } = isRecord(args) ? args : { visit: undefined };
   // Which chat calls: the visit it passed, or its app's shared visit, v0.
   const { actor, problem } = engine.visitCall(agent, visit);
@@ -534,9 +546,13 @@ function youLine(agent: AgentActor, offer: string | undefined, mode: string): st
   return agent.visit ? `you: ${agent.agent} · visit ${agent.visit}${may}` : '';
 }
 
-/** What an AI may do, as its you: line says it (since 0.7.4): "read and write", "commits wait for Karan's review" or "read only"; nothing on the laptop. */
-function modeWords(mode: AiMode | undefined, person: string): string {
-  if (mode === 'read') return 'read only';
+/**
+ * What an AI may do, as its you: line says it (since 0.7.4): "read and write", "commits wait for
+ * Karan's review" or "read only", with why when its person's level is the reason (since 0.10.0);
+ * nothing on the laptop.
+ */
+function modeWords(mode: AiMode | undefined, person: string, limit?: string): string {
+  if (mode === 'read') return limit ? `read only, since ${limit}` : 'read only';
   if (mode === 'review') return `read and write, commits wait for ${person}'s review`;
   return mode === 'edit' ? 'read and write' : '';
 }

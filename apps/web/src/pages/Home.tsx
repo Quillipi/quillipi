@@ -23,7 +23,7 @@
  * 2026-12-12); invites waiting for you show on every Home; and your own Home, empty, says your
  * notebooks there are yours alone.
  */
-import type { NotebookCard, Org, OrgPerson, RecentEdit, SectionMark, WaitingInvite } from '@inklog/core';
+import { type NotebookCard, type Org, type OrgPerson, type RecentEdit, type SectionMark, type WaitingInvite, canInOrg } from '@inklog/core';
 import { ArrowUpDown, Check, ChevronDown, ChevronRight, Ellipsis, FileText, Mail, Plus, Search, Sparkles, UserPlus, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Notice, Problem } from '../App';
@@ -35,10 +35,11 @@ import { listed } from '../makers';
 import { type NotebookOrder, backups, getStarted, madeByAgent, plural, sortNotebooks } from '../news';
 import { useHere, SpaceChip } from '../frame/SpaceSwitcher';
 import { href, useRoute } from '../router';
-import { type Here, addressOf, inSpace, mayManage, orgLine, spaceName, spacesToMakeIn } from '../spaces';
+import { type Here, addressOf, inSpace, orgLine, placesToMove, spaceName } from '../spaces';
 import { loadHome, useShelf } from '../store';
 import { Button, ButtonLink, buttonStyles } from '../ui/Button';
 import { AgentMark, Ago, Face, Kbd, Pill, WetDot } from '../ui/Marks';
+import { mayManage } from '../levels';
 import { MenuButton } from '../ui/Menu';
 import { NotebookFolder } from '../ui/NotebookFolder';
 import { NotebookTile } from '../ui/NotebookTile';
@@ -149,7 +150,7 @@ function SpaceBand({ here }: { here: Here }) {
       <span className="truncate text-[12.5px] text-muted-foreground max-sm:hidden">{orgLine(org)}</span>
       <span className="flex-1" />
       <BandFaces org={org} />
-      {(org.role === 'owner' || org.role === 'admin') && (
+      {canInOrg(org.role, 'invite', org.rules) && (
         <Button variant="outline" onClick={() => useShelf.getState().setInviting(org)}>
           <UserPlus className="size-4" aria-hidden="true" /> Invite
         </Button>
@@ -157,7 +158,7 @@ function SpaceBand({ here }: { here: Here }) {
       <ButtonLink href={href({ page: 'settings', org: org.slug })} onClick={follow} variant="outline">
         <SettingsIcon className="size-4" aria-hidden="true" /> Settings
       </ButtonLink>
-      {org.role !== 'guest' && (
+      {canInOrg(org.role, 'make notebooks', org.rules) && (
         <Button variant="primary" onClick={create}>
           <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" /> New notebook
         </Button>
@@ -307,17 +308,25 @@ function EmptyYours() {
   );
 }
 
-/** An organization with no notebooks yet: make one there, or move one of yours in. */
+/**
+ * An organization with no notebooks yet, or none open to you: make one there, or move one of yours
+ * in, where its rules let you (since 0.10.0); else who makes them.
+ */
 function EmptyOrg({ here }: { here: Extract<Here, { kind: 'org' }> }) {
   const cards = useShelf((state) => state.cards);
   const yours = cards.filter((card) => !card.archived && card.space?.kind !== 'org');
+  const { org } = here;
+  // Its Owners and Admins see every notebook in it; anyone else, those open to them.
+  const all = org.role === 'owner' || org.role === 'admin';
+  const make = canInOrg(org.role, 'make notebooks', org.rules);
   return (
-    <section aria-label={`${here.org.name} has no notebooks yet`} className="grid place-items-center rounded-[24px] border border-dashed border-border px-6 py-14 text-center">
-      <OrgTile org={here.org} size={56} />
-      <h2 className="mt-4 text-[18px] font-semibold tracking-[-0.015em]">No notebooks in {here.org.name} yet</h2>
+    <section aria-label={`${org.name} has no notebooks ${all ? '' : 'for you '}yet`} className="grid place-items-center rounded-[24px] border border-dashed border-border px-6 py-14 text-center">
+      <OrgTile org={org} size={56} />
+      <h2 className="mt-4 text-[18px] font-semibold tracking-[-0.015em]">{all ? `No notebooks in ${org.name} yet` : `No notebooks for you in ${org.name} yet`}</h2>
       <p className="mt-1.5 max-w-md text-[14px] leading-relaxed text-muted-foreground">
-        Make one here, or move one of yours in with Move to… on its menu. Its history and GitHub repo come with it.
+        {make ? 'Make one here, or move one of yours in with Move to… on its menu. Its history and GitHub repo come with it.' : `Its Owners and Admins make its notebooks. Those open to everyone in ${org.name}, or shared with you, show here.`}
       </p>
+      {make && (
       <div className="mt-5 flex flex-wrap justify-center gap-2">
         <Button variant="primary" onClick={create}>
           <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" /> New notebook
@@ -333,6 +342,7 @@ function EmptyOrg({ here }: { here: Extract<Here, { kind: 'org' }> }) {
           </MenuButton>
         )}
       </div>
+      )}
     </section>
   );
 }
@@ -484,6 +494,7 @@ function Notebooks({ cards, here }: { cards: NotebookCard[]; here: Here }) {
             <NotebookCardFolder card={card} deep={index === 0} here={here} />
           </li>
         ))}
+        {(here.kind === 'person' || canInOrg(here.org.role, 'make notebooks', here.org.rules)) && (
         <li className="min-w-0">
           <NotebookFolder
             tone="add"
@@ -501,6 +512,7 @@ function Notebooks({ cards, here }: { cards: NotebookCard[]; here: Here }) {
             meta="With its own GitHub repo"
           />
         </li>
+        )}
       </ul>
     </section>
   );
@@ -510,9 +522,9 @@ function NotebookCardFolder({ card, deep, here }: { card: NotebookCard; deep: bo
   const lastVisit = useShelf((state) => state.lastVisit);
   const me = useShelf((state) => state.me);
   const orgs = useShelf((state) => state.orgs);
-  const manage = mayManage(here);
-  // Move to… once there is somewhere else to go.
-  const elsewhere = spacesToMakeIn(orgs).length > 1;
+  // Move to… and Archive, for people with Full access to it (since 0.10.0); Move to… once there is somewhere else to go.
+  const manage = mayManage(card);
+  const elsewhere = placesToMove(card, orgs).length > 0;
   const summary = card.summary;
   const byAgent = summary?.agentCommits.some((commit) => lastVisit === undefined || commit.at > lastVisit) ?? false;
   const newFromChat = card.from === 'new' && madeByAgent(card, me?.name) && Date.now() - card.createdAt < 24 * 60 * 60 * 1000;

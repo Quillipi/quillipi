@@ -14,6 +14,7 @@ import { signOut } from './sign-out';
 import { LiveContext } from './live-context';
 import { Agents } from './pages/Agents';
 import { Home } from './pages/Home';
+import { NotebookSettings } from './pages/NotebookSettings';
 import { OrgSettings } from './pages/OrgSettings';
 import { Overview } from './pages/Overview';
 import { SectionPage } from './pages/SectionPage';
@@ -83,7 +84,13 @@ function Page() {
   if (!id) return <NotFound />;
   return (
     <OpenNotebook id={id}>
-      {route.page === 'section' ? <SectionPage key={`${id}/${route.section}`} section={route.section} /> : <Overview key={`${id}/${route.page === 'notebook' ? route.folder : ''}`} folder={route.page === 'notebook' ? route.folder : ''} />}
+      {route.page === 'section' ? (
+        <SectionPage key={`${id}/${route.section}`} section={route.section} />
+      ) : route.page === 'notebook-settings' ? (
+        <NotebookSettings key={id} />
+      ) : (
+        <Overview key={`${id}/${route.page === 'notebook' ? route.folder : ''}`} folder={route.page === 'notebook' ? route.folder : ''} />
+      )}
     </OpenNotebook>
   );
 }
@@ -109,7 +116,7 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
     whenMoved((address) => {
       if (useApp.getState().notebook !== id || address === id) return;
       const route = parseCurrent();
-      if (route.page !== 'notebook' && route.page !== 'section') return;
+      if (route.page !== 'notebook' && route.page !== 'section' && route.page !== 'notebook-settings') return;
       // Words this device kept under the old address follow it, so they come back at the new one.
       try {
         moveDrafts(localStorage, id, address);
@@ -148,10 +155,13 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
         setInfo(event.info);
       }
       if (event.type === 'connected' || event.type === 'back') catchUp();
-      // Quillipi closed it on purpose: you left, were removed, or signed out everywhere (since 0.9.1).
+      // Quillipi closed it on purpose: you left, were removed, or signed out everywhere (since 0.9.1),
+      // or can't see it any more (since 0.10.0). Its info goes too, so the side panel neither lists
+      // its sections nor offers to change it.
       if (event.type === 'closed') {
         catchingUp?.abort();
         setClosed(event);
+        useApp.setState({ info: undefined });
       }
     });
     return () => {
@@ -271,7 +281,7 @@ function ClosedNotice({ closed, notebook, full, out = false }: { closed: Closed;
 }
 
 /** Words this device keeps that the notebook never got, each section's with Copy (since 0.9.1). */
-function Unsaved({ notebook }: { notebook: string }) {
+export function Unsaved({ notebook }: { notebook: string }) {
   const [copied, setCopied] = useState<string>();
   let found: { section: string; text: string }[] = [];
   try {

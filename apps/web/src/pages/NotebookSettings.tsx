@@ -1,0 +1,264 @@
+/**
+ * A notebook's Settings (since 0.10.0, at /n/<name>/settings or /o/<org>/n/<name>/settings; step T3a
+ * of Design: Teams, chosen from previews on 2026-12-14), for people with Full access to it:
+ *
+ * - General: its title, line and colour, which the notebook itself keeps, so saving them is a commit
+ *   of its own; then Move to… and Archive.
+ * - Access: who can see it and at what level, as its Share shows them (dialogs/Share.tsx).
+ * - AI instructions: its own, which every AI gets before it reads or writes here.
+ * - Backup: how its backup to GitHub stands, and for the owner of this Quillipi, its repo there.
+ *
+ * Each tab opens by its hash, such as #access from Share's Notebook settings. Anyone else who comes
+ * here is told who changes these. It sits inside the notebook, under its tab bar.
+ */
+import { MAX_ABOUT, MAX_NOTEBOOK_TITLE, NOTEBOOK_COLOURS, type NotebookCard, type RepoInfo, aboutLine, notebookTitle } from '@inklog/core';
+import { Archive, Check, ExternalLink, FolderInput } from 'lucide-react';
+import { useState } from 'react';
+import { Notice } from '../App';
+import { api } from '../api';
+import { InstructionsEditor } from '../dialogs/Instructions';
+import { AccessPanel } from '../dialogs/Share';
+import { follow } from '../frame/Rail';
+import { href } from '../router';
+import { cardAt, placesToMove } from '../spaces';
+import { useApp, useLevel, useShelf } from '../store';
+import { Button, ButtonLink } from '../ui/Button';
+import { Field, inputStyles } from '../ui/Dialog';
+import { BackupLine } from '../ui/Marks';
+import { NotebookTile } from '../ui/NotebookTile';
+import { SettingsCard, SettingsTabs, useSettingsTab } from '../ui/Settings';
+
+type Tab = 'general' | 'access' | 'instructions' | 'backup';
+const TABS: { tab: Tab; label: string }[] = [
+  { tab: 'general', label: 'General' },
+  { tab: 'access', label: 'Access' },
+  { tab: 'instructions', label: 'AI instructions' },
+  { tab: 'backup', label: 'Backup' },
+];
+
+export function NotebookSettings() {
+  const info = useApp((state) => state.info)!;
+  const notebook = useApp((state) => state.notebook)!;
+  const card = useShelf((state) => cardAt(state.cards, notebook));
+  const level = useLevel();
+  const [tab, choose] = useSettingsTab(TABS);
+  const back = href({ page: 'notebook', id: notebook, folder: '' });
+
+  // A laptop's notebook has no settings page: its title and colour are on its overview.
+  if (!card) {
+    return (
+      <Notice title="Nothing is here">
+        <p>
+          <a href={back} onClick={follow}>
+            Back to {info.name}
+          </a>
+        </p>
+      </Notice>
+    );
+  }
+  if (level !== 'full') {
+    return (
+      <Notice title="Only people with Full access change these">
+        <p>{info.name}’s settings are for the people with Full access to it. Its Share says who they are.</p>
+        <p>
+          <a href={back} onClick={follow}>
+            Back to {info.name}
+          </a>
+        </p>
+      </Notice>
+    );
+  }
+
+  return (
+    <main className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border px-5 py-2 text-[14px] max-md:px-3">
+        <nav aria-label="Where you are" className="flex min-w-0 items-center gap-1.5 font-medium">
+          <a href={back} onClick={follow} className="truncate rounded-md px-1 py-0.5 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+            {info.name}
+          </a>
+          <span className="text-muted-foreground" aria-hidden="true">
+            /
+          </span>
+          <span aria-current="page">Settings</span>
+        </nav>
+      </div>
+      <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex max-w-[760px] flex-col gap-6 px-6 py-7 max-md:px-4 max-md:py-5">
+          <SettingsTabs tabs={TABS} shown={tab} onChoose={choose} />
+          <div role="tabpanel" id="settings-panel" aria-labelledby={`settings-${tab}`}>
+            {tab === 'general' ? (
+              <General info={info} card={card} />
+            ) : tab === 'access' ? (
+              <SettingsCard title="Access" text="Who can see this notebook, and what each of them may do there.">
+                <AccessPanel card={card} />
+              </SettingsCard>
+            ) : tab === 'instructions' ? (
+              <SettingsCard title="AI instructions" text="What this notebook is and how to work in it. Every AI gets them before it reads or writes here.">
+                <InstructionsEditor scope="notebook" />
+              </SettingsCard>
+            ) : (
+              <Backup info={info} card={card} />
+            )}
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+}
+
+/** Its title, line and colour, saved together as one commit; then where it is and whether it is archived. */
+function General({ info, card }: { info: RepoInfo; card: NotebookCard }) {
+  const orgs = useShelf((state) => state.orgs);
+  const kept = { name: info.name, about: info.about ?? '', colour: info.colour ?? card.colour };
+  const [name, setName] = useState(kept.name);
+  const [about, setAbout] = useState(kept.about);
+  const [colour, setColour] = useState(kept.colour);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string>();
+  const [archiving, setArchiving] = useState(false);
+  const changes = {
+    ...(notebookTitle(name) !== kept.name ? { name: notebookTitle(name) } : {}),
+    ...(aboutLine(about) !== kept.about ? { about: aboutLine(about) } : {}),
+    ...(colour !== kept.colour ? { colour } : {}),
+  };
+  const changed = Object.keys(changes).length > 0;
+  const elsewhere = placesToMove(card, orgs).length > 0;
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(undefined);
+    try {
+      await api.setDetails(changes);
+      setSaved(true);
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const archive = async () => {
+    setArchiving(true);
+    setError(undefined);
+    try {
+      useShelf.getState().putCard(await api.archive(card.id, !card.archived));
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setArchiving(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-6">
+      <SettingsCard title="General" text="The notebook keeps these itself, so everyone sees the same, and saving them is a commit of its own.">
+        <form onSubmit={(event) => void save(event)} className="flex flex-col gap-4">
+          <Field label="Title">
+            <input
+              required
+              value={name}
+              maxLength={MAX_NOTEBOOK_TITLE}
+              onChange={(event) => {
+                setName(event.target.value);
+                setSaved(false);
+              }}
+              className={inputStyles}
+            />
+          </Field>
+          <Field label="What it is for" hint="Optional">
+            <input
+              value={about}
+              maxLength={MAX_ABOUT}
+              placeholder="One line"
+              onChange={(event) => {
+                setAbout(event.target.value);
+                setSaved(false);
+              }}
+              className={inputStyles}
+            />
+          </Field>
+          <fieldset>
+            <legend className="mb-2 text-[13px] font-medium">Colour</legend>
+            <div className="flex flex-wrap items-center gap-2">
+              {NOTEBOOK_COLOURS.map((option) => (
+                <label key={option} title={option} className="relative grid size-8 cursor-pointer place-items-center rounded-full ring-offset-2 transition-transform hover:scale-110 has-checked:ring-2 has-checked:ring-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring touch:size-10" style={{ background: option }}>
+                  <input
+                    type="radio"
+                    name="notebook-colour"
+                    value={option}
+                    checked={colour === option}
+                    onChange={() => {
+                      setColour(option);
+                      setSaved(false);
+                    }}
+                    aria-label={`Colour ${option}`}
+                    className="peer sr-only"
+                  />
+                  <Check className="size-4 text-white opacity-0 peer-checked:opacity-100" strokeWidth={3} aria-hidden="true" />
+                </label>
+              ))}
+              <NotebookTile colour={colour} size={32} className="ml-2" />
+            </div>
+          </fieldset>
+          {error && (
+            <p className="text-[13px] text-removed" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="flex items-center justify-end gap-3">
+            {saved && !changed && (
+              <span className="flex items-center gap-1 text-[13px] font-medium text-added" role="status">
+                <Check className="size-3.5" strokeWidth={2.6} aria-hidden="true" /> Saved and committed
+              </span>
+            )}
+            <Button type="submit" variant="primary" disabled={!changed || !notebookTitle(name) || busy}>
+              {busy ? 'Saving…' : 'Save'}
+            </Button>
+          </div>
+        </form>
+      </SettingsCard>
+      {elsewhere && (
+        <SettingsCard
+          title="Move it"
+          text="To another of your spaces. Its history, its AI instructions and its GitHub repo come with it; who can see it starts again from the new space’s rules."
+          action={
+            <Button onClick={() => useShelf.getState().setMoving(card)}>
+              <FolderInput className="size-4" aria-hidden="true" /> Move to…
+            </Button>
+          }
+        />
+      )}
+      <SettingsCard
+        title={card.archived ? 'Archived' : 'Archive it'}
+        text={card.archived ? 'It is hidden from Home and from AIs’ list of notebooks. Bring it back to show it again.' : 'Hide it from Home and from AIs’ list of notebooks. Nothing in it changes, and you can bring it back.'}
+        action={
+          <Button onClick={() => void archive()} disabled={archiving}>
+            <Archive className="size-4" aria-hidden="true" /> {card.archived ? 'Unarchive' : 'Archive'}
+          </Button>
+        }
+      />
+    </div>
+  );
+}
+
+/** How its backup to GitHub stands; its repo there for the owner of this Quillipi, whose organization holds the repos. */
+function Backup({ info, card }: { info: RepoInfo; card: NotebookCard }) {
+  const me = useShelf((state) => state.me);
+  const repo = me?.owner && me.github ? `https://github.com/${me.github}/${card.id}` : undefined;
+  return (
+    <SettingsCard
+      title="Backup"
+      text={`Every commit is copied to its own private GitHub repo, with its whole history, so nothing depends on Quillipi alone. The repos are in ${me?.owner ? 'your' : `${me?.ownerName ?? 'the owner'}’s`} organization for notebooks on GitHub.`}
+      action={
+        repo && (
+          <ButtonLink href={repo} target="_blank" rel="noopener noreferrer">
+            <ExternalLink className="size-4" aria-hidden="true" /> View on GitHub
+          </ButtonLink>
+        )
+      }
+    >
+      {info.backup ? <BackupLine backup={info.backup} className="text-[13.5px]" /> : <p className="text-[13.5px] text-muted-foreground">This notebook isn’t backed up to GitHub.</p>}
+    </SettingsCard>
+  );
+}

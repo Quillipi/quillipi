@@ -443,6 +443,17 @@ export function claimStorage(sql: SqlDatabase, table: 'meta' | 'settings', versi
   else if (found < version) sql.exec(`UPDATE ${table} SET value = ? WHERE key = 'storage'`, String(version));
 }
 
+/**
+ * Adds the columns a table lacks. Each release opens the library the same way, so this is how a
+ * table gains columns that an older release leaves alone (LIBRARY_STORAGE in library.ts).
+ */
+export function addColumns(sql: SqlDatabase, table: string, columns: Record<string, string>): void {
+  const present = new Set(sql.exec(`PRAGMA table_info(${table})`).toArray().map((row) => String(row.name)));
+  for (const [name, type] of Object.entries(columns)) {
+    if (!present.has(name)) sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+  }
+}
+
 /** A Durable Object's own SQLite database, as the stores here use it. */
 export function durableSql(storage: DurableObjectStorage): SqlDatabase {
   return {

@@ -23,6 +23,9 @@
  *   audit log; and a notebook moved between the person's spaces.
  * - People (since 0.9.1): an organization's People, inviting GitHub accounts, its invite link,
  *   cancelling an invite, roles, removing someone, and leaving.
+ * - Who may do what (since 0.10.0): a notebook's Share list, what everyone in its organization gets
+ *   there and each person's own level, and an organization's Members' rules. A notebook's calls carry
+ *   the person's level there to its room, which does nothing above it.
  *
  * Since 0.9.1 many people sign in, so every request first asks the library, in one call, whether
  * its session still stands and what its person may reach (library.ts, session): someone who signed
@@ -46,10 +49,13 @@ import {
   type Space,
   type Updates,
   type WaitingInvite,
+  canInOrg,
   estimateTokens,
   isAiMode,
   isGitHubLogin,
   isInviteRole,
+  isLevel,
+  isMembersGet,
 } from '@inklog/core';
 import { library } from './door.js';
 import { withPerson } from './editor-door.js';
@@ -170,8 +176,12 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     case 'POST /api/notebooks': {
       const { title, about, colour, github, org } = await body<{ title?: unknown; about?: unknown; colour?: unknown; github?: unknown; org?: unknown }>(request);
       const shelf = library(env);
-      // A notebook whose repo is already in the organization, imported in the background on first use.
-      if (typeof github === 'string') return json((await shelf.add({ repo: github, by: me.name, person: user })).card);
+      // A notebook whose repo is already in the organization, imported in the background on first
+      // use; answered as the person's cards say it, with their level (since 0.10.0).
+      if (typeof github === 'string') {
+        const { card } = await shelf.add({ repo: github, by: me.name, person: user });
+        return json((await shelf.cardsFor(user)).find((each) => each.id === card.id) ?? card);
+      }
       const space: Space = typeof org === 'string' && org ? { kind: 'org', id: org } : { kind: 'person', id: user };
       const card = await shelf.create({
         title: String(title ?? ''),
@@ -253,6 +263,23 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
       if (!owner) return json({ error: 'Only the owner of this Quillipi sees its settings.' }, 403);
       return json({ settings: await library(env).settingsView() });
   }
+  // Who may do what in a notebook (since 0.10.0): its Share list, for anyone who can see it; what
+  // everyone in its organization gets, or one person's own level (null takes it back), for Full access.
+  const access = /^\/api\/notebooks\/([^/]+)\/access$/.exec(path);
+  if (access && method === 'GET') return json(await library(env).accessList(user, decodeURIComponent(access[1]!)));
+  if (access && method === 'POST') {
+    const room = decodeURIComponent(access[1]!);
+    const { members, person: target, level } = await body<{ members?: unknown; person?: unknown; level?: unknown }>(request);
+    if (members !== undefined) {
+      if (!isMembersGet(members)) throw new Error('Send what everyone gets as edit, view or none.');
+      await library(env).setMembers(user, room, members);
+      return json(await library(env).accessList(user, room));
+    }
+    if (typeof target !== 'string' || !target) throw new Error('Say whose access to change.');
+    if (level !== null && !isLevel(level)) throw new Error('Send the level as view, edit, review or full, or null to take it back.');
+    const list = await library(env).grant(user, room, target, level);
+    return json(list ?? { gone: true });
+  }
   const archive = /^\/api\/notebooks\/([^/]+)\/archive$/.exec(path);
   if (archive && method === 'POST') {
     const { archived } = await body<{ archived?: unknown }>(request);
@@ -282,7 +309,7 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     await library(env).cancelInvite(user, decodeURIComponent(cancel[1]!), decodeURIComponent(cancel[2]!));
     return json({ ok: true });
   }
-  const org = /^\/api\/orgs\/([^/]+)(\/delete|\/audit|\/people|\/invites|\/link|\/leave)?$/.exec(path);
+  const org = /^\/api\/orgs\/([^/]+)(\/delete|\/audit|\/people|\/invites|\/link|\/leave|\/rules)?$/.exec(path);
   if (org) {
     const id = decodeURIComponent(org[1]!);
     if (method === 'GET' && org[2] === '/audit') return json({ entries: await library(env).auditLog(user, id) });
@@ -302,11 +329,13 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
       if (logins.length > MAX_INVITES_AT_ONCE) throw new Error(`Invite at most ${MAX_INVITES_AT_ONCE} people at once.`);
       const bad = logins.find((each) => !isGitHubLogin(each));
       if (bad !== undefined) throw new Error(`“${bad}” isn’t a GitHub username: those have only letters, digits and single hyphens.`);
-      // Only Owners and Admins invite, which is checked again where the invites are kept; asked here
-      // first, so nobody else can make Quillipi look people up on GitHub.
+      // Only Owners and Admins invite, and Members when its rules let them (since 0.10.0), which is
+      // checked again where the invites are kept; asked here first, so nobody else can make Quillipi
+      // look people up on GitHub.
       const mine = (await library(env).orgsOf(user)).find((each) => each.id === id);
       if (!mine) throw new Error('No such organization.');
-      if (mine.role !== 'owner' && mine.role !== 'admin') throw new Error(`Only Owners and Admins of ${mine.name} invite people.`);
+      if (!canInOrg(mine.role, 'invite', mine.rules)) throw new Error(`Only Owners and Admins of ${mine.name} invite people.`);
+      if (mine.role === 'member' && role !== 'member') throw new Error(`Members of ${mine.name} invite people as Members.`);
       const invitees = await Promise.all(logins.map((each) => lookUp(env, each)));
       const made = await library(env).invitePeople(user, id, invitees, role);
       return json({ invites: await Promise.all(made.map((invite) => orgInvite(env, invite, me.name))) });
@@ -314,6 +343,19 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     if (method === 'POST' && org[2] === '/link') {
       const { reset } = await body<{ reset?: unknown }>(request);
       return json(await orgInvite(env, await library(env).inviteLink(user, id, reset === true), me.name));
+    }
+    // What its Members may do (since 0.10.0): make notebooks, invite people, and what everyone gets in a new notebook.
+    if (method === 'POST' && org[2] === '/rules') {
+      const { makeNotebooks, invite, newNotebooks } = await body<{ makeNotebooks?: unknown; invite?: unknown; newNotebooks?: unknown }>(request);
+      if ((makeNotebooks !== undefined && typeof makeNotebooks !== 'boolean') || (invite !== undefined && typeof invite !== 'boolean')) throw new Error('Send each rule as true or false.');
+      if (newNotebooks !== undefined && !isMembersGet(newNotebooks)) throw new Error('Send what new notebooks give as edit, view or none.');
+      return json(
+        await library(env).setRules(user, id, {
+          ...(makeNotebooks !== undefined ? { makeNotebooks } : {}),
+          ...(invite !== undefined ? { invite } : {}),
+          ...(newNotebooks !== undefined ? { newNotebooks } : {}),
+        }),
+      );
     }
     if (method === 'POST' && org[2] === '/leave') {
       await library(env).leave(user, id);
@@ -354,7 +396,8 @@ async function notebookCall(request: Request, path: string, env: Env, { opened, 
   if (!opened) return json({ error: `No notebook "${parsed.address}".` }, 404);
   const url = new URL(request.url);
   url.pathname = `/api/n/${encodeURIComponent(opened.room)}${parsed.rest}`;
-  const answer = await env.NOTEBOOK.get(env.NOTEBOOK.idFromName(opened.room)).fetch(withPerson(new Request(url, request), opened.person));
+  // The room hears who it is and their level there from the Worker alone (since 0.10.0 the level too).
+  const answer = await env.NOTEBOOK.get(env.NOTEBOOK.idFromName(opened.room)).fetch(withPerson(new Request(url, request), opened.person, opened.level));
   // The notebook's address now, so the app can put it in the address bar when it came by an older one (since 0.9.1).
   if (answer.status === 101 || opened.address === parsed.address) return answer;
   const moved = new Response(answer.body, answer);

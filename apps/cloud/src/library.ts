@@ -37,20 +37,37 @@
  *   own: the default notebook, the last visit, the AI instructions for every notebook and the log of
  *   changes to what their AIs may do. A notebook's address from before it moved still reaches it for
  *   90 days.
+ * - And, since 0.10.0 (step T3a), who may do what in each notebook (core's access.ts): what everyone
+ *   in an organization gets in each of its notebooks, a level given to one person there (`grants`),
+ *   and the Members' rules. A person's level in a notebook is worked out here for every request, the
+ *   app's, an AI's and a live connection's; when it changes, the notebook's room is told at once, so
+ *   pages open there turn read-only, gain editing or close, and Home's connections hear of it.
  */
 import {
   type AccessKey,
+  type AccessPerson,
   type AgentActor,
   type AuditEntry,
   type AuditWho,
   CLOSE_NO_ACCESS,
   CLOSE_SIGNED_OUT,
   type InviteRole,
+  LEVEL_WORDS,
+  type Level,
   type LibraryMessage,
+  MEMBERS_WORDS,
+  type MembersGet,
+  type NotebookAccess,
   type Org,
   type OrgPerson,
+  type OrgRules,
   type PeopleNews,
   type Space,
+  aiModeIn,
+  canInOrg,
+  isLevel,
+  isMembersGet,
+  levelIn,
   notebookAddress,
   sameSpace,
   spaceKey,
@@ -77,10 +94,10 @@ import {
   slugify,
 } from '@inklog/core';
 import { UserError } from '@inklog/engine';
-import { type SqlDatabase, claimStorage } from './durable-store.js';
+import { type SqlDatabase, addColumns, claimStorage } from './durable-store.js';
 import type { AppVisibility } from './github.js';
 import type { NewNotebookDetails } from './notebook-host.js';
-import { type InviteRecord, type Invitee, type NewOrg, type OrgChange, type OrgRecord, Orgs, type SlugCheck } from './orgs.js';
+import { type InviteRecord, type Invitee, type NewOrg, type OrgChange, type OrgRecord, Orgs, type SlugCheck, aRole } from './orgs.js';
 import { SECRETS, SETTINGS, type SettingName, type SettingView, type Settings, isSetting, newSecret, own } from './settings.js';
 import type { SetupRecord } from './setup.js';
 import { type Admission, SignInLimits } from './sign-in-limits.js';
@@ -129,9 +146,11 @@ const APP_VISIBILITY_KEY = 'github_app_visibility';
  * still opens the library (its rooms are storage 3, which it refuses). 3 (0.9.1) lets other people
  * in: a release before it would give the owner's AI instructions for every notebook to every
  * person's AIs, keep one default notebook for everyone, and let a removed person's AIs and keys go
- * on working, so it refuses the library instead.
+ * on working, so it refuses the library instead. 4 (0.10.0) keeps who may do what in each notebook:
+ * a release before it would let every Member see and change a notebook kept from them, so it refuses
+ * the library too.
  */
-export const LIBRARY_STORAGE = 3;
+export const LIBRARY_STORAGE = 4;
 
 const DAY_MS = 24 * 60 * 60_000;
 /** The longest name an AI may go by, as an app's name at sign-in is cut to (sign-in.ts). */
@@ -155,6 +174,8 @@ const ACTIVE_EVERY_MS = 60 * 60_000;
 const OLD_NAME_MS = 90 * DAY_MS;
 /** The longest name a person goes by here, from their GitHub profile. */
 const MAX_PERSON_NAME = 100;
+/** Someone with no level here: their pages there close, saying why. */
+type LevelChange = { room: string; person: string; level: Level | undefined };
 
 /**
  * Who may come in (since 0.9.1): the Quillipi's owner; anyone in one of its organizations, in any
@@ -181,6 +202,9 @@ export function closeReason(text: string): string {
 export function mayEnter(standing: Standing): boolean {
   return standing === 'owner' || standing === 'member';
 }
+
+/** A person's levels in the notebooks they may see, worked out with one query for their roles and one for their own levels. */
+type LevelOf = (card: NotebookCard) => Level | undefined;
 
 /** What a browser's session may reach now, from one library call per request (since 0.9.1). */
 export interface SessionCheck {
@@ -215,17 +239,22 @@ export interface Rooms {
   adopt(id: string): Promise<string>;
   /** Closes one person's live connections in a room, saying why (since 0.9.1): when they leave, are removed or sign out everywhere. */
   close?(id: string, person: string, code: number, reason: string): Promise<void>;
+  /**
+   * Gives one person's live connections in a room their new level (since 0.10.0), so their pages
+   * there turn read-only or gain editing at once; with none, closes them, saying why.
+   */
+  access?(id: string, person: string, level: Level | undefined, reason: string): Promise<void>;
 }
 
 /**
  * A change Home's live connections hear of, each person only what they may see (messageFor): a
- * card, with the space it left when it moved (`was`), so those who saw it there are told it went; a
- * card taken back, with its space; the first AI; an organization changed, made or deleted, with its
- * members then.
+ * card, with who could see it before and can't now (`lost`, since 0.10.0; before, the space it left),
+ * so they are told it went, and nobody else hears its name; a card taken back, with who could see
+ * it; the first AI; an organization changed, made or deleted, with its members then.
  */
 export type LibraryChange =
-  | { type: 'card'; card: NotebookCard; was?: Space }
-  | { type: 'removed'; id: string; space?: Space }
+  | { type: 'card'; card: NotebookCard; lost?: string[] }
+  | { type: 'removed'; id: string; lost: string[] }
   | { type: 'ai'; name?: string }
   | { type: 'org'; id: string }
   | { type: 'org-removed'; id: string; members: string[] }
@@ -257,8 +286,10 @@ export interface Route {
   directory?: Directory;
   /** Who is calling, when the door said: the app's connection, with the name its work is credited by. */
   actor?: AgentActor;
-  /** What the caller may do, when the door said who it is (since 0.7.4). */
+  /** What the caller may do here, when the door said who it is (since 0.7.4): its own mode, never more than its person's level (since 0.10.0). */
   mode?: AiMode;
+  /** Why it may do less here than its own mode, when its person's level is the reason (since 0.10.0): "Priya Shah can only view acme/roadmap". */
+  limit?: string;
 }
 
 /** What a caller may do, as the door asks on every request, so a change applies from its very next call (since 0.7.4). */
@@ -343,12 +374,14 @@ export interface AddedNotebook {
   person?: string;
 }
 
-/** What one person reaches at an address in the app: the notebook's room, who they are, for the room, and its address now. */
+/** What one person reaches at an address in the app: the notebook's room, who they are and their level there, for the room, and its address now. */
 export interface Opened {
   room: string;
   person: Person;
   /** Its address now, which differs from the one asked for when that was its room or its address before it moved (since 0.9.1). */
   address: string;
+  /** What they may do there (since 0.10.0), which the Worker tells the room with every call. */
+  level: Level;
 }
 
 export interface LibraryOptions {
@@ -413,6 +446,9 @@ export class Library {
     sql.exec('CREATE TABLE IF NOT EXISTS defaults (person TEXT PRIMARY KEY, room TEXT NOT NULL)');
     sql.exec('CREATE TABLE IF NOT EXISTS old_names (space TEXT NOT NULL, name TEXT NOT NULL, room TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (space, name))');
     sql.exec('CREATE TABLE IF NOT EXISTS made_by (day TEXT NOT NULL, person TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, person))');
+    // Since 0.10.0: a level given to one person in one notebook, by its room, and who gave it when.
+    sql.exec('CREATE TABLE IF NOT EXISTS grants (room TEXT NOT NULL, person TEXT NOT NULL, level TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (room, person))');
+    sql.exec('CREATE INDEX IF NOT EXISTS grants_person ON grants (person)');
     this.signIns = new SignInLimits(sql, this.now);
     this.orgs = new Orgs(sql, this.now);
   }
@@ -436,8 +472,9 @@ export class Library {
    * use that one, else the first of its own by title.
    */
   directory(only?: readonly string[], person = this.ownerId() ?? ''): Directory {
+    const levelOf = this.levelsOf(person);
     const notebooks = this.cards()
-      .filter((card) => !card.archived && this.canSee(person, card) && (!only || only.includes(card.id)))
+      .filter((card) => !card.archived && levelOf(card) !== undefined && (!only || only.includes(card.id)))
       .map((card) => ({ id: card.id, name: this.addressOf(card), title: card.title }));
     const fallback = this.defaultFor(person, only);
     const card = fallback === undefined ? undefined : this.card(fallback);
@@ -452,7 +489,8 @@ export class Library {
    * and `caller` the app's actor and mode, in the same call (access). An AI limited to some notebooks
    * (since 0.7.4) reaches only those, is told only of those, and its default is one of them. A name
    * the notebook had before it moved or its organization's address changed still reaches it, and the
-   * route says so (`renamed`), for the AI to be told the new one.
+   * route says so (`renamed`), for the AI to be told the new one. An AI never does more there than
+   * its person may (since 0.10.0): where they can only view, it only reads, and the route says why.
    */
   route(name?: string, withDirectory = false, caller?: Caller): Route {
     const access = caller ? this.access(caller) : undefined;
@@ -485,13 +523,16 @@ export class Library {
       throw new UserError(`No notebook "${name}". ${here}`);
     }
     const address = this.addressOf(card);
+    const mode = access && (aiModeIn(this.levelOf(person, card), access.mode) ?? 'read');
+    const limit = access && mode === 'read' && access.mode !== 'read' ? `${this.person(person)?.name ?? 'The person it works for'} can only view ${address}` : undefined;
     return {
       id: card.id,
       name: address,
       ...(renamed && renamed !== address ? { renamed } : {}),
       ...(shared ? { shared } : {}),
       ...(withDirectory ? { directory: this.directory(only, person) } : {}),
-      ...(access ? { actor: access.actor, mode: access.mode } : {}),
+      ...(access && mode ? { actor: access.actor, mode } : {}),
+      ...(limit ? { limit } : {}),
     };
   }
 
@@ -508,6 +549,9 @@ export class Library {
    * Its name is unique in its space (`roadmap`); its room, which is also its GitHub repo, is unique in
    * the Quillipi and never changes: the name for the owner's own notebooks, as before 0.9.0, and with
    * its organization's address first in one (`acme-roadmap`), so the repos sort by their owner.
+   *
+   * In an organization (since 0.10.0) everyone gets what its rules give new notebooks, and a Member who
+   * makes it gets Full access to it, so they can share it and set it up.
    */
   async create({ title, about, colour, by, byAgent = false, person, space }: NewNotebook): Promise<NotebookCard> {
     const name = notebookTitle(title);
@@ -558,6 +602,8 @@ export class Library {
         archived: false,
         updatedAt: now,
         ...(where ? { space: where, name: short } : {}),
+        ...(where?.kind === 'org' ? { members: this.orgs.record(where.id)?.rules.newNotebooks ?? 'edit' } : {}),
+        ...(who ? { maker: who } : {}),
       };
       this.save(card);
       let made: 'made' | 'taken';
@@ -579,7 +625,10 @@ export class Library {
       this.sql.exec('DELETE FROM made_by WHERE day < ?', day);
       // Its name is a notebook's now, not an old address of another.
       if (where) this.sql.exec('DELETE FROM old_names WHERE space = ? AND name = ?', spaceKey(where), short);
-      if (where?.kind === 'org') this.orgs.log(where.id, this.auditWho(who, byAgent ? by : undefined), { what: 'notebook made', name });
+      if (where?.kind === 'org') {
+        this.makerGetsFull(id, who, where);
+        this.orgs.log(where.id, this.auditWho(who, byAgent ? by : undefined), { what: 'notebook made', name });
+      }
       const latest = this.card(id) ?? card;
       this.options.onChange?.({ type: 'card', card: latest });
       return latest;
@@ -634,14 +683,183 @@ export class Library {
     this.options.onChange?.({ type: 'card', card: next });
   }
 
-  /** Archives a notebook or brings it back; with `person`, only one who may manage it (their own, or as an organization's Owner or Admin). */
+  /**
+   * Archives a notebook or brings it back; with `person`, only one with Full access to it (since
+   * 0.10.0; before, their own or as its organization's Owner or Admin). An organization's audit log
+   * says so.
+   */
   archive(id: string, archived: boolean, person?: string): NotebookCard {
     const card = this.need(id, person);
-    if (person !== undefined && !this.canManage(person, card)) throw new UserError(`Only Owners and Admins of its organization can archive ${card.title}.`);
+    if (person !== undefined && !this.canManage(person, card)) throw new UserError(`Only people with Full access to ${card.title} can archive it.`);
+    if (card.archived === archived) return card;
     const next = { ...card, archived, updatedAt: this.now() };
     this.save(next);
+    const space = this.spaceOf(next);
+    if (space.kind === 'org' && person !== undefined) this.orgs.log(space.id, this.auditWho(person), { what: archived ? 'notebook archived' : 'notebook unarchived', name: card.title });
     this.options.onChange?.({ type: 'card', card: next });
     return next;
+  }
+
+  // Who may do what in a notebook (since 0.10.0) --------------------------------------------------
+
+  /**
+   * Who can see a notebook and at what level, for its Share dialog: everyone who can see it may ask.
+   * Its organization's Owners and Admins, with Full access by their role, then everyone with a level of
+   * their own; everyone else in it gets what the notebook gives its Members, which the list says once.
+   */
+  accessList(person: string, room: string): NotebookAccess {
+    const card = this.need(room, person);
+    const level = this.levelOf(person, card)!;
+    const space = this.spaceOf(card);
+    const base = { room: card.id, address: this.addressOf(card), title: card.title, level };
+    if (space.kind === 'person') {
+      const who = this.person(space.id);
+      return { ...base, people: [{ id: space.id, name: who?.name ?? space.id, ...(who?.login ? { login: who.login } : {}), level: 'full' }] };
+    }
+    const org = this.orgs.record(space.id)!;
+    const grants = this.grantsIn(card.id);
+    const managers: AccessPerson[] = [];
+    const given: AccessPerson[] = [];
+    for (const member of this.orgs.memberRecords(org.id)) {
+      const grant = grants.get(member.person);
+      const manager = member.role === 'owner' || member.role === 'admin';
+      const reached = levelIn({ role: member.role, members: card.members, grant });
+      if (!reached || (!manager && grant === undefined)) continue;
+      const who = this.person(member.person);
+      const entry: AccessPerson = {
+        id: member.person,
+        name: who?.name ?? member.person,
+        ...(who?.login ? { login: who.login } : {}),
+        level: reached,
+        role: member.role,
+        ...(manager || grant === undefined ? {} : { grant }),
+        ...(card.maker === member.person ? { maker: true } : {}),
+      };
+      (manager ? managers : given).push(entry);
+    }
+    const byName = (a: AccessPerson, b: AccessPerson) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.id.localeCompare(b.id);
+    managers.sort((a, b) => Number(a.role !== 'owner') - Number(b.role !== 'owner') || byName(a, b));
+    return {
+      ...base,
+      org: { id: org.id, slug: org.slug, name: org.name, colour: org.colour },
+      members: card.members ?? 'edit',
+      people: [...managers, ...given.sort(byName)],
+    };
+  }
+
+  /**
+   * Changes what everyone in its organization gets in a notebook: Can edit, Can view or No access.
+   * Only someone with Full access to it; its Owners and Admins keep Full access, and those with a
+   * level of their own keep the higher of the two. Everyone whose level changed hears it at once.
+   */
+  async setMembers(person: string, room: string, members: MembersGet): Promise<NotebookCard> {
+    if (!isMembersGet(members)) throw new UserError(`Choose ${Object.values(MEMBERS_WORDS).join(', ')}.`);
+    const { card, org } = this.manageAccess(person, room);
+    const was = card.members ?? 'edit';
+    if (was === members) return this.present(card, this.levelOf(person, card)!);
+    const before = this.levelsIn(card);
+    const next: NotebookCard = { ...card, members };
+    this.save(next);
+    this.orgs.log(org.id, this.auditWho(person), { what: 'notebook access', name: card.title, was, now: members });
+    await this.accessChanged(next, before, `${this.person(person)?.name ?? 'Someone'} changed who can see ${card.title}, so you can’t open it any more.`);
+    return this.present(next, this.levelOf(person, next)!);
+  }
+
+  /**
+   * Gives one person in its organization a level of their own in a notebook, or with null takes it
+   * back: only someone with Full access to it. Owners and Admins have Full access by their role, so
+   * they need none. Their pages there change at once. Undefined when the person giving it can no
+   * longer see the notebook, having taken their own away.
+   */
+  async grant(person: string, room: string, target: string, level: Level | null): Promise<NotebookAccess | undefined> {
+    if (level !== null && !isLevel(level)) throw new UserError(`Choose ${Object.values(LEVEL_WORDS).map((words) => words.name).join(', ')}, or none.`);
+    const { card, org } = this.manageAccess(person, room);
+    const role = this.orgs.role(target, org.id);
+    const about = this.aboutPerson(target);
+    if (!role) throw new UserError(`${about.name} isn’t in ${org.name}. Invite them to ${org.name} first.`);
+    if (role === 'owner' || role === 'admin') throw new UserError(`${about.name} is ${aRole(role)} of ${org.name}, with Full access to every notebook in it.`);
+    const was = this.grantsIn(card.id).get(target);
+    if (was !== (level ?? undefined)) {
+      const before = this.levelsIn(card);
+      if (level) {
+        this.sql.exec(
+          'INSERT INTO grants (room, person, level, by, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (room, person) DO UPDATE SET level = excluded.level, by = excluded.by, at = excluded.at',
+          card.id,
+          target,
+          level,
+          person,
+          this.now(),
+        );
+      } else {
+        this.sql.exec('DELETE FROM grants WHERE room = ? AND person = ?', card.id, target);
+      }
+      const who = this.auditWho(person);
+      if (level) this.orgs.log(org.id, who, { what: 'notebook shared', name: card.title, about, now: level, ...(was ? { was } : {}) });
+      else this.orgs.log(org.id, who, { what: 'notebook unshared', name: card.title, about, was: was! });
+      await this.accessChanged(card, before, `${this.person(person)?.name ?? 'Someone'} changed who can see ${card.title}, so you can’t open it any more.`);
+    }
+    return this.canSee(person, card) ? this.accessList(person, room) : undefined;
+  }
+
+  /** Changes what an organization's Members may do (its Owners and Admins); everyone in it hears the rules. */
+  setRules(person: string, id: string, change: Partial<OrgRules>): Org {
+    const { changed } = this.orgs.setRules(person, this.auditWho(person), id, change);
+    if (changed) this.options.onChange?.({ type: 'org', id });
+    return this.orgs.viewFor(person, id)!;
+  }
+
+  /** A notebook whose access the person may change, and its organization: Full access, in an organization; else why not. */
+  private manageAccess(person: string, room: string): { card: NotebookCard; org: OrgRecord } {
+    const card = this.need(room, person);
+    const space = this.spaceOf(card);
+    if (space.kind !== 'org') throw new UserError('A notebook of your own is yours alone. To work on it with others, move it into an organization.');
+    if (!this.canManage(person, card)) throw new UserError(`Only people with Full access to ${card.title} change who can see it.`);
+    return { card, org: this.orgs.record(space.id)! };
+  }
+
+  /** The levels given to people of their own in a notebook, by GitHub number. */
+  private grantsIn(room: string): Map<string, Level> {
+    return new Map(
+      this.sql
+        .exec('SELECT person, level FROM grants WHERE room = ?', room)
+        .toArray()
+        .flatMap((row) => (isLevel(row.level) ? [[String(row.person), row.level] as const] : [])),
+    );
+  }
+
+  /** Everyone who may see a notebook, with their level there: its person, or those of its organization's people who reach it. */
+  private levelsIn(card: NotebookCard): Map<string, Level> {
+    const space = this.spaceOf(card);
+    const people = space.kind === 'person' ? [space.id] : this.orgs.members(space.id);
+    const levels = new Map<string, Level>();
+    for (const person of people) {
+      const level = this.levelOf(person, card);
+      if (level) levels.set(person, level);
+    }
+    return levels;
+  }
+
+  /**
+   * After a change to who may do what in a notebook, from `before`: Home's connections hear of its card,
+   * and those who can't see it any more that it went; and each person whose level changed hears it in
+   * the notebook's room at once, where their pages turn read-only, gain editing, or close with `reason`.
+   */
+  private async accessChanged(card: NotebookCard, before: ReadonlyMap<string, Level>, reason: string): Promise<void> {
+    const after = this.levelsIn(card);
+    const changes: LevelChange[] = [];
+    for (const person of new Set([...before.keys(), ...after.keys()])) {
+      if (before.get(person) !== after.get(person)) changes.push({ room: card.id, person, level: after.get(person) });
+    }
+    const lost = changes.filter((change) => change.level === undefined).map((change) => change.person);
+    this.options.onChange?.({ type: 'card', card, ...(lost.length ? { lost } : {}) });
+    await this.tellRooms(changes, reason);
+  }
+
+  /** Tells each room the people whose level there changed, each on its own, so one that fails stops none of the others. */
+  private async tellRooms(changes: readonly LevelChange[], reason: string): Promise<void> {
+    const access = this.options.rooms.access;
+    if (!access || !changes.length) return;
+    await Promise.allSettled(changes.map(({ room, person, level }) => access(room, person, level, reason)));
   }
 
   /** Which notebook tools use when they name none, for one person and their AIs (since 0.9.1; the owner when left out), one they can see. */
@@ -836,13 +1054,15 @@ export class Library {
    * What a person reaches at an address in the app (`inklog`, `acme/roadmap`, or a notebook's room,
    * as links from before it moved): its room and who they are, as commits name them; undefined when
    * the notebook isn't here or isn't theirs to see, so an unknown name reaches no room and another
-   * person's notebook answers as one that doesn't exist. T3 adds what they may do there.
+   * person's notebook answers as one that doesn't exist. With their level there (since 0.10.0), which
+   * the Worker tells the room.
    */
   openFor(person: string, address: string): Opened | undefined {
     const found = this.findFor(person, address);
     const who = this.person(person);
-    if (!found || found.how === 'title' || !who) return undefined;
-    return { room: found.card.id, person: who, address: this.addressOf(found.card) };
+    const level = found && this.levelOf(person, found.card);
+    if (!found || found.how === 'title' || !who || !level) return undefined;
+    return { room: found.card.id, person: who, address: this.addressOf(found.card), level };
   }
 
   /**
@@ -1024,28 +1244,78 @@ export class Library {
     return notebookAddress({ id: card.id, name: this.nameOf(card), space: this.spaceOf(card) }, (org) => this.orgs.record(org)?.slug);
   }
 
-  /** A card as the app gets it: with its space, its name and its address. */
-  present(card: NotebookCard): NotebookCard {
-    return { ...card, space: this.spaceOf(card), name: this.nameOf(card), address: this.addressOf(card) };
+  /**
+   * A card as the app gets it, for someone at `level` there: with its space, its name, its address,
+   * what everyone in its organization gets, and their level with how many people have one of their
+   * own (since 0.10.0). `people` is that count when the caller already has it.
+   */
+  present(card: NotebookCard, level: Level, people = this.grantCount(card.id)): NotebookCard {
+    const space = this.spaceOf(card);
+    return {
+      ...card,
+      space,
+      name: this.nameOf(card),
+      address: this.addressOf(card),
+      ...(space.kind === 'org' ? { members: card.members ?? 'edit' } : {}),
+      access: { level, people },
+    };
   }
 
   /**
-   * Whether a person may see a notebook: their own, or one of an organization they are in as Owner,
-   * Admin or Member. A guest sees only notebooks shared with them, which T3 brings; nobody sees
-   * another person's own notebooks, the organization's Owners included (Guarantees, Design: Teams).
+   * A person's level in a notebook (since 0.10.0, core's levelIn): Full access in their own space or
+   * as its organization's Owner or Admin; as a Member, the higher of what everyone there gets and
+   * their own level; as a Guest, their own; else none, and it answers them as a notebook that doesn't
+   * exist. Nobody sees another person's own notebooks, the organization's Owners included
+   * (Guarantees, Design: Teams).
    */
+  levelOf(person: string, card: NotebookCard): Level | undefined {
+    return this.levelsOf(person)(card);
+  }
+
+  /** Whether a person may see a notebook at all: any level there. */
   canSee(person: string, card: NotebookCard): boolean {
-    const space = this.spaceOf(card);
-    if (space.kind === 'person') return space.id === person;
-    const role = this.orgs.role(person, space.id);
-    return role === 'owner' || role === 'admin' || role === 'member';
+    return this.levelOf(person, card) !== undefined;
   }
 
   /** Every card the person may see, as the app gets them. */
   cardsFor(person: string): NotebookCard[] {
-    return this.cards()
-      .filter((card) => this.canSee(person, card))
-      .map((card) => this.present(card));
+    const levelOf = this.levelsOf(person);
+    const counts = this.grantCounts();
+    return this.cards().flatMap((card) => {
+      const level = levelOf(card);
+      return level ? [this.present(card, level, counts.get(card.id) ?? 0)] : [];
+    });
+  }
+
+  /** A person's level in any notebook, with their roles and their own levels read once, for answers that hold many cards. */
+  private levelsOf(person: string): LevelOf {
+    const roles = this.orgs.rolesOf(person);
+    const grants = new Map(
+      this.sql
+        .exec('SELECT room, level FROM grants WHERE person = ?', person)
+        .toArray()
+        .flatMap((row) => (isLevel(row.level) ? [[String(row.room), row.level] as const] : [])),
+    );
+    return (card) => {
+      const space = this.spaceOf(card);
+      if (space.kind === 'person') return levelIn({ own: space.id === person });
+      return levelIn({ role: roles.get(space.id), members: card.members, grant: grants.get(card.id) });
+    };
+  }
+
+  /** How many people have a level of their own in a notebook. */
+  private grantCount(room: string): number {
+    return Number(this.sql.exec('SELECT COUNT(*) AS n FROM grants WHERE room = ?', room).toArray()[0]?.n ?? 0);
+  }
+
+  /** How many people have a level of their own in each notebook that has any, by room. */
+  private grantCounts(): Map<string, number> {
+    return new Map(
+      this.sql
+        .exec('SELECT room, COUNT(*) AS n FROM grants GROUP BY room')
+        .toArray()
+        .map((row) => [String(row.room), Number(row.n)] as const),
+    );
   }
 
   /** The organizations the person is in, by name, each with their role. */
@@ -1073,9 +1343,12 @@ export class Library {
 
   // People joining an organization (since 0.9.1) ----------------------------------------------
 
-  /** An organization's People as one of its members sees them, and for its Owners and Admins the invites waiting. */
+  /**
+   * An organization's People as one of its members sees them, and the invites waiting: all of them,
+   * the link first, for its Owners and Admins; their own for a Member who may invite (since 0.10.0).
+   */
   orgPeople(person: string, id: string): PeopleView {
-    this.orgs.need(person, id);
+    const org = this.orgs.need(person, id);
     const role = this.orgs.role(person, id);
     const people: OrgPerson[] = this.orgs.memberRecords(id).map((member) => {
       const row = this.sql.exec('SELECT login, name, active FROM people WHERE id = ?', member.person).toArray()[0];
@@ -1089,10 +1362,11 @@ export class Library {
         ais: this.aisOf(member.person),
       };
     });
-    if (role !== 'owner' && role !== 'admin') return { people };
+    if (!canInOrg(role, 'invite', org.rules)) return { people };
+    const own = (invite: InviteRecord) => ({ ...invite, byName: this.person(invite.by)?.name ?? 'Someone' });
+    if (role !== 'owner' && role !== 'admin') return { people, invites: this.orgs.invites(person, id).map(own) };
     const link = this.orgs.linkOf(id);
-    const invites = [...(link ? [link] : []), ...this.orgs.invites(person, id)].map((invite) => ({ ...invite, byName: this.person(invite.by)?.name ?? 'Someone' }));
-    return { people, invites };
+    return { people, invites: [...(link ? [link] : []), ...this.orgs.invites(person, id)].map(own) };
   }
 
   /** Invites GitHub accounts to an organization, as GitHub names them (orgs.ts). */
@@ -1143,10 +1417,20 @@ export class Library {
     this.orgs.decline(person, this.auditWho(person), id);
   }
 
-  /** Gives someone in an organization another role (orgs.ts, setRole); everyone in it hears of it. */
-  setRole(person: string, id: string, target: string, role: Org['role']): Org {
+  /**
+   * Gives someone in an organization another role (orgs.ts, setRole); everyone in it hears of it, and
+   * their level in each of its notebooks follows at once (since 0.10.0): an Admin made a Member keeps
+   * only what Members get and their own levels, and pages they can't open any more close.
+   */
+  async setRole(person: string, id: string, target: string, role: Org['role']): Promise<Org> {
+    const cards = this.cardsIn({ kind: 'org', id });
+    const was = this.levelsOf(target);
+    const before = new Map(cards.map((card) => [card.id, was(card)] as const));
     if (this.orgs.setRole(person, this.auditWho(person), id, this.aboutPerson(target), role)) {
       this.options.onChange?.({ type: 'member', org: id, person: target, how: 'role' });
+      const now = this.levelsOf(target);
+      const changes = cards.flatMap((card) => (now(card) === before.get(card.id) ? [] : [{ room: card.id, person: target, level: now(card) }]));
+      await this.tellRooms(changes, `Your role in ${this.orgs.record(id)?.name ?? 'the organization'} changed, so you can’t open this notebook any more.`);
     }
     return this.orgs.viewFor(person, id)!;
   }
@@ -1187,6 +1471,12 @@ export class Library {
   }
 
   private async afterLeaving(id: string, person: string, how: 'left' | 'removed', reason: string): Promise<void> {
+    // Their own levels in its notebooks go with them (since 0.10.0), so being invited again starts afresh.
+    for (const card of this.cardsIn({ kind: 'org', id })) {
+      if (!this.grantsIn(card.id).has(person)) continue;
+      this.sql.exec('DELETE FROM grants WHERE room = ? AND person = ?', card.id, person);
+      this.options.onChange?.({ type: 'card', card });
+    }
     this.options.onChange?.({ type: 'member', org: id, person, how });
     await this.closeRooms(this.cardsIn({ kind: 'org', id }).map((card) => card.id), person, CLOSE_NO_ACCESS, reason);
     if (mayEnter(this.standing(person))) return;
@@ -1250,22 +1540,28 @@ export class Library {
    * Moves a notebook to another of the person's spaces: from their own notebooks into an
    * organization, or back. Only its card changes, so its room, its history, its GitHub repo and what
    * AIs may do with it stay as they were; its name stays unless the new space has one like it
-   * (`pricing-2`). The person must be able to manage it where it is (their own, or as the
-   * organization's Owner or Admin) and to make notebooks where it goes. Both organizations' audit
-   * logs say so, and those who could see it before and can't now are told it went.
+   * (`pricing-2`). The person must have Full access to it where it is and be able to make notebooks
+   * where it goes. Who may see it follows its new space (since 0.10.0): everyone in an organization
+   * gets what its rules give new notebooks, a Member moving it in gets Full access, and nobody keeps
+   * a level of their own from before. Both organizations' audit logs say so; those who can't see it
+   * now are told it went, and their pages there close at once.
    */
-  move(person: string, id: string, to: Space): NotebookCard {
+  async move(person: string, id: string, to: Space): Promise<NotebookCard> {
     const card = this.need(id, person);
     const from = this.spaceOf(card);
     if (sameSpace(from, to)) throw new UserError(`${card.title} is already there.`);
-    if (!this.canManage(person, card)) throw new UserError(`Only Owners and Admins of its organization can move ${card.title}.`);
+    if (!this.canManage(person, card)) throw new UserError(`Only people with Full access to ${card.title} can move it.`);
     this.mayMakeIn(person, to);
+    const before = this.levelsIn(card);
     const names = this.namesIn(to);
     const name = names.has(this.nameOf(card)) ? notebookId(this.nameOf(card), (candidate) => names.has(candidate)) : this.nameOf(card);
-    const next: NotebookCard = { ...card, space: to, name, updatedAt: this.now() };
+    const { members: _members, ...rest } = card;
+    const next: NotebookCard = { ...rest, space: to, name, updatedAt: this.now(), ...(to.kind === 'org' ? { members: this.orgs.record(to.id)?.rules.newNotebooks ?? 'edit', maker: person } : {}) };
     const who = this.auditWho(person);
     this.sql.transaction(() => {
       this.save(next);
+      this.sql.exec('DELETE FROM grants WHERE room = ?', card.id);
+      this.makerGetsFull(card.id, person, to);
       // Its address from before still reaches it for 90 days (since 0.9.1), and its new name is no old address of another's.
       this.sql.exec('DELETE FROM old_names WHERE until <= ?', this.now());
       this.sql.exec(
@@ -1279,8 +1575,8 @@ export class Library {
       if (from.kind === 'org') this.orgs.log(from.id, who, { what: 'notebook moved out', name: card.title, now: this.spaceName(to) });
       if (to.kind === 'org') this.orgs.log(to.id, who, { what: 'notebook moved in', name: card.title, was: this.spaceName(from) });
     });
-    this.options.onChange?.({ type: 'card', card: next, was: from });
-    return this.present(next);
+    await this.accessChanged(next, before, `${card.title} moved to ${this.spaceName(to)}, so you can’t open it any more.`);
+    return this.present(next, this.levelOf(person, next)!);
   }
 
   /**
@@ -1290,11 +1586,14 @@ export class Library {
    */
   messageFor(person: string, change: LibraryChange): LibraryMessage | undefined {
     switch (change.type) {
-      case 'card':
-        if (this.canSee(person, change.card)) return { type: 'card', card: this.present(change.card) };
-        return change.was && this.mayHaveSeen(person, change.was) ? { type: 'removed', id: change.card.id } : undefined;
+      case 'card': {
+        const level = this.levelOf(person, change.card);
+        if (level) return { type: 'card', card: this.present(change.card, level) };
+        // Only those who could see it hear that it went, so nobody else learns its name.
+        return change.lost?.includes(person) ? { type: 'removed', id: change.card.id } : undefined;
+      }
       case 'removed':
-        return !change.space || this.mayHaveSeen(person, change.space) ? { type: 'removed', id: change.id } : undefined;
+        return change.lost.includes(person) ? { type: 'removed', id: change.id } : undefined;
       case 'ai':
         return person === this.ownerId() ? { type: 'ai', ...(change.name ? { name: change.name } : {}) } : undefined;
       case 'org': {
@@ -1315,11 +1614,11 @@ export class Library {
 
   /**
    * Everything one person's Home connection hears of a change, in order (since 0.9.1): one message,
-   * as messageFor, or for someone who just joined an organization, all their organizations and
-   * cards again, which now hold its notebooks.
+   * as messageFor, or for someone who just joined an organization, or got another role there, all
+   * their organizations and cards again, which now hold its notebooks at their levels.
    */
   messagesFor(person: string, change: LibraryChange): LibraryMessage[] {
-    if (change.type === 'member' && change.how === 'joined' && person === change.person) {
+    if (change.type === 'member' && (change.how === 'joined' || change.how === 'role') && person === change.person) {
       return [
         { type: 'orgs', orgs: this.orgsOf(person) },
         { type: 'cards', cards: this.cardsFor(person) },
@@ -1327,13 +1626,6 @@ export class Library {
     }
     const message = this.messageFor(person, change);
     return message ? [message] : [];
-  }
-
-  /** Whether a space's notebooks are the person's to see: their own, or an organization's they are in. */
-  private mayHaveSeen(person: string, space: Space): boolean {
-    if (space.kind === 'person') return space.id === person;
-    const role = this.orgs.role(person, space.id);
-    return role === 'owner' || role === 'admin' || role === 'member';
   }
 
   /**
@@ -1346,7 +1638,8 @@ export class Library {
   private findFor(person: string, raw: string): { card: NotebookCard; how: 'address' | 'old' | 'room' | 'title' } | undefined {
     const text = raw.trim();
     if (!text) return undefined;
-    const visible = this.cards().filter((card) => this.canSee(person, card));
+    const levelOf = this.levelsOf(person);
+    const visible = this.cards().filter((card) => levelOf(card) !== undefined);
     const { org, name } = splitAddress(text);
     if (org !== undefined) {
       const found = this.orgs.bySlug(org);
@@ -1386,7 +1679,10 @@ export class Library {
     return undefined;
   }
 
-  /** Whether the person may make notebooks in a space: their own, or an organization's as Owner, Admin or Member; else why not. */
+  /**
+   * Whether the person may make notebooks in a space: their own, or an organization's as Owner or
+   * Admin, or as a Member while its rules let Members (since 0.10.0); else why not.
+   */
   private mayMakeIn(person: string, space: Space): void {
     if (space.kind === 'person') {
       if (space.id !== person) throw new UserError('Notebooks are made in your own space or an organization you are in.');
@@ -1396,14 +1692,25 @@ export class Library {
     const role = org && this.orgs.role(person, org.id);
     if (!org || !role) throw new UserError('No such organization.');
     if (role === 'guest') throw new UserError(`Guests can’t make notebooks in ${org.name}.`);
+    if (!canInOrg(role, 'make notebooks', org.rules)) throw new UserError(`Only Owners and Admins make notebooks in ${org.name}. Ask one of them to make it, or to let Members make notebooks, in its Settings.`);
   }
 
-  /** Whether the person may move or archive a notebook: their own, or as its organization's Owner or Admin. */
+  /** Whether the person may change a notebook's settings, who can see it, move or archive it: Full access (since 0.10.0; before, its organization's Owners and Admins). */
   private canManage(person: string, card: NotebookCard): boolean {
-    const space = this.spaceOf(card);
-    if (space.kind === 'person') return space.id === person;
-    const role = this.orgs.role(person, space.id);
-    return role === 'owner' || role === 'admin';
+    return this.levelOf(person, card) === 'full';
+  }
+
+  /** A Member who makes a notebook in an organization, or moves one in, gets Full access to it (since 0.10.0); its Owners and Admins have it already. */
+  private makerGetsFull(room: string, person: string, space: Space): void {
+    if (space.kind !== 'org' || this.orgs.role(person, space.id) !== 'member') return;
+    this.sql.exec(
+      'INSERT INTO grants (room, person, level, by, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (room, person) DO UPDATE SET level = excluded.level, by = excluded.by, at = excluded.at',
+      room,
+      person,
+      'full',
+      person,
+      this.now(),
+    );
   }
 
   /** The cards in a space, archived ones included. */
@@ -1770,7 +2077,8 @@ export class Library {
   /** The notebooks the person chose, as IDs of notebooks here they can see, each once, in the library's order; at least one. */
   private notebookList(ids: readonly string[], person: string): string[] {
     if (!Array.isArray(ids)) throw new UserError('Send the notebooks as a list of IDs, or null for every notebook.');
-    const cards = this.cards().filter((card) => this.canSee(person, card));
+    const levelOf = this.levelsOf(person);
+    const cards = this.cards().filter((card) => levelOf(card) !== undefined);
     const unknown = ids.find((id) => !cards.some((card) => card.id === id));
     if (unknown !== undefined) throw new UserError(`No notebook "${String(unknown)}".`);
     const chosen = cards.filter((card) => ids.includes(card.id)).map((card) => card.id);
@@ -1848,7 +2156,8 @@ export class Library {
    * that was made (since 0.9.0).
    */
   private defaultFor(person: string, only?: readonly string[]): string | undefined {
-    const usable = (card: NotebookCard) => this.canSee(person, card) && (!only || only.includes(card.id));
+    const levelOf = this.levelsOf(person);
+    const usable = (card: NotebookCard) => levelOf(card) !== undefined && (!only || only.includes(card.id));
     const chosen = this.sql.exec('SELECT room FROM defaults WHERE person = ?', person).toArray()[0]?.room;
     const picked = chosen === undefined ? undefined : this.card(String(chosen));
     if (picked && usable(picked)) return picked.id;
@@ -1868,11 +2177,13 @@ export class Library {
     this.sql.exec('INSERT INTO cards (id, card) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET card = excluded.card', card.id, JSON.stringify(card));
   }
 
-  /** Takes back a card whose room didn't start; Home may have seen it from the room's first report. */
+  /** Takes back a card whose room didn't start; Home may have seen it from the room's first report, and those who could are told. */
   private remove(id: string): void {
     const card = this.card(id);
+    const lost = card ? [...this.levelsIn(card).keys()] : [];
     this.sql.exec('DELETE FROM cards WHERE id = ?', id);
-    this.options.onChange?.({ type: 'removed', id, ...(card ? { space: this.spaceOf(card) } : {}) });
+    this.sql.exec('DELETE FROM grants WHERE room = ?', id);
+    this.options.onChange?.({ type: 'removed', id, lost });
   }
 }
 
@@ -1928,16 +2239,6 @@ function registered(client: string): boolean {
   return !/^https:\/\//i.test(client) && !client.startsWith(KEY_CLIENT);
 }
 
-/**
- * Adds the columns a table lacks. Each release opens the library the same way, so this is how a
- * table gains columns that an older release leaves alone (LIBRARY_STORAGE).
- */
-function addColumns(sql: SqlDatabase, table: string, columns: Record<string, string>): void {
-  const present = new Set(sql.exec(`PRAGMA table_info(${table})`).toArray().map((row) => String(row.name)));
-  for (const [name, type] of Object.entries(columns)) {
-    if (!present.has(name)) sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
-  }
-}
 
 /** A name for an AI as people read it: on one line, with its spaces tidied. */
 export function aiName(text: string): string {

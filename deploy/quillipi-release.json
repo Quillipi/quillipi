@@ -1,9 +1,9 @@
 {
   "source": "quillipi/quillipi",
-  "version": "0.9.2",
-  "sha256": "7570ce57c9aa8411a11dac35b6065993b1a839e5b36ed9516055dbc320313472",
+  "version": "0.10.0",
+  "sha256": "0307e9339afbd5428e23171a8626a97ce61d4b5d74da41cfaa119538819d8e4c",
   "storage": {
-    "library": 3,
+    "library": 4,
     "room": 3
   }
 }

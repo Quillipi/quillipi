@@ -153,7 +153,8 @@ export interface InviteCard {
  */
 export function invitePage(card: InviteCard): string {
   const org = escapeHtml(card.org.name);
-  const can = card.role === 'admin' ? `you can read, write and commit in ${org}’s notebooks, as can your AIs, and manage its people and settings.` : `you can read, write and commit in ${org}’s notebooks, and so can your AIs.`;
+  // What the role gives, as Share and People say it (since 0.10.0, when each notebook says what Members get).
+  const can = card.role === 'admin' ? `you have Full access to every one of ${org}’s notebooks and manage its people and settings, and your AIs can work there too.` : `you can work in the notebooks open to everyone in ${org}, and in those shared with you, and so can your AIs.`;
   const tile = `<span class="org-tile" style="background: linear-gradient(145deg, color-mix(in srgb, ${cssColour(card.org.colour)} 78%, white), ${cssColour(card.org.colour)})" aria-hidden="true">${escapeHtml(orgInitials(card.org.name))}</span>`;
   const lead = `<div class="invite">${tile}<p><strong>${escapeHtml(card.by)}</strong> invited you as ${card.role === 'admin' ? 'an <strong>Admin</strong>' : 'a <strong>Member</strong>'}: ${can}</p></div>`;
   const keep = `<p class="note">Your own notebooks here stay yours: nobody in ${org} sees them. Everything here is kept in ${escapeHtml(card.owner)}’s Cloudflare and GitHub.</p>`;

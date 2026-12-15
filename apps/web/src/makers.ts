@@ -1,7 +1,8 @@
 /**
  * Who made a change, in words, the same everywhere: the margin's card, the History panel, the tabs,
  * the tree, Home and the bell. Each AI app is a connection of its own (0.6.0), so an AI goes by the
- * name its work is credited by, such as ChatGPT; the person is "you".
+ * name its work is credited by, such as ChatGPT; the person looking is "you", and anyone else in the
+ * notebook goes by their name (since 0.10.0), told apart by their GitHub number, `me`.
  */
 import type { CommitSummary, Maker, PendingChange } from '@inklog/core';
 
@@ -20,9 +21,22 @@ export function lastAi(makers: readonly Maker[]): string | undefined {
   return makers.filter((maker) => maker.kind === 'agent').at(-1)?.name;
 }
 
-/** Everyone who changed it, in order: "ChatGPT", "ChatGPT, then you", "Codex, then ChatGPT". */
-export function madeBy(makers: readonly Maker[]): string {
-  return makers.map((maker) => (maker.kind === 'person' ? 'you' : maker.name)).join(', then ');
+/**
+ * Whether a person among the makers is the one looking: by their GitHub number in the cloud. A
+ * laptop's one person has no number, and neither does the viewer there, so every person is them.
+ */
+export function isYou(maker: Maker, me: string | undefined): boolean {
+  return maker.kind === 'person' && (me === undefined || maker.id === undefined || maker.id === me);
+}
+
+/** A maker in a sentence: "you", another person by name, an AI by the name its work is credited by. */
+export function makerWord(maker: Maker, me?: string): string {
+  return maker.kind === 'person' && isYou(maker, me) ? 'you' : maker.name;
+}
+
+/** Everyone who changed it, in order: "ChatGPT", "ChatGPT, then you", "Codex, then ChatGPT", "Priya, then you". */
+export function madeBy(makers: readonly Maker[], me?: string): string {
+  return makers.map((maker) => makerWord(maker, me)).join(', then ');
 }
 
 /** Names for a sentence: "ChatGPT", "ChatGPT and Codex", "ChatGPT, Codex and you". */
@@ -35,9 +49,9 @@ export function ownerOf(change: PendingChange): Maker {
   return change.makers.at(-1) ?? { kind: 'person', name: 'you' };
 }
 
-/** The others who changed it besides its owner, for "with …": AIs by name, the person as "you". */
-export function othersThan(owner: Maker, makers: readonly Maker[]): string[] {
-  return [...new Set(makers.filter((maker) => maker.kind !== owner.kind || maker.name !== owner.name).map((maker) => (maker.kind === 'person' ? 'you' : maker.name)))];
+/** The others who changed it besides its owner, for "with …": AIs and other people by name, the person looking as "you". */
+export function othersThan(owner: Maker, makers: readonly Maker[], me?: string): string[] {
+  return [...new Set(makers.filter((maker) => maker.kind !== owner.kind || maker.name !== owner.name || maker.id !== owner.id).map((maker) => makerWord(maker, me)))];
 }
 
 /** Who a commit credits, in the History list's words: who made it, and the other AIs whose changes it holds. */

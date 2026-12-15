@@ -2,6 +2,8 @@
  * Invite people to an organization (since 0.9.1; Design: Teams, chosen from previews on
  * 2026-12-12): GitHub usernames first, each a chip with its face, and a role in one sentence; then,
  * below, the organization's invite link, which anyone can join with as a Member until it ends.
+ * Where its Owners and Admins let Members invite (since 0.10.0), a Member invites by username, as
+ * Members; the role and the link stay with the Owners and Admins.
  *
  * Quillipi sends no email yet, so after inviting, the dialog shows each person's own link to send,
  * with a line ready to paste. A person's invite works only for their GitHub account, so its link is
@@ -22,6 +24,7 @@ const ROLES: { role: InviteRole; name: string; text: string }[] = [
 ];
 
 export function Invite({ org, onClose, onChanged }: { org: Org; onClose(): void; onChanged?(): void }) {
+  const manager = org.role === 'owner' || org.role === 'admin';
   const [people, setPeople] = useState<OrgPeople>();
   const [names, setNames] = useState<string[]>([]);
   const [typing, setTyping] = useState('');
@@ -150,6 +153,9 @@ export function Invite({ org, onClose, onChanged }: { org: Org; onClose(): void;
                 />
               </div>
             </div>
+            {!manager ? (
+              <p className="text-[13px] leading-relaxed text-muted-foreground">They join as Members, who work in the notebooks open to everyone in {org.name} and in those shared with them. An Owner or Admin can make them an Admin later.</p>
+            ) : (
             <fieldset>
               <legend className="mb-1.5 text-[13px] font-medium">Role</legend>
               <div className="flex flex-col gap-1.5">
@@ -166,6 +172,7 @@ export function Invite({ org, onClose, onChanged }: { org: Org; onClose(): void;
                 ))}
               </div>
             </fieldset>
+            )}
             {error && (
               <p className="text-[13px] text-removed" role="alert">
                 {error}
@@ -180,9 +187,11 @@ export function Invite({ org, onClose, onChanged }: { org: Org; onClose(): void;
               </Button>
             </div>
           </form>
-          <div className="mt-6 border-t border-border pt-5">
-            <InviteLink org={org} link={link} onChanged={load} />
-          </div>
+          {manager && (
+            <div className="mt-6 border-t border-border pt-5">
+              <InviteLink org={org} link={link} onChanged={load} />
+            </div>
+          )}
         </>
       )}
     </Dialog>

@@ -12,14 +12,18 @@ import {
   type ConflictDetails,
   type HomeData,
   type InviteRole,
+  type Level,
   type LibraryMessage,
   type Me,
+  type MembersGet,
+  type NotebookAccess,
   type NotebookCard,
   type NotebookOverview,
   type Org,
   type OrgInvite,
   type OrgPeople,
   type OrgRole,
+  type OrgRules,
   type RepoInfo,
   type SectionData,
   type ServerMessage,
@@ -68,6 +72,12 @@ export class NoAccess extends AnswerError {
   }
 }
 
+/**
+ * Quillipi refused a call or a save above the person's level in the notebook (since 0.10.0): their
+ * access changed while the page was open. The app stops trying, and keeps unsaved words on the device.
+ */
+export class Denied extends AnswerError {}
+
 /** The header that names a notebook's address now, when a call came by an older one (app-api.ts in the cloud). */
 const ADDRESS_HEADER = 'quillipi-address';
 let whenMovedHandler: ((address: string) => void) | undefined;
@@ -99,6 +109,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new InviteNeeded('Opening your invite…');
   }
   if (response.status === 403 && body.gone) throw new NoAccess(body.error ?? 'Quillipi doesn’t let you in here any more.', !path.startsWith('/api/n/') && !path.startsWith('/api/o/'));
+  if (response.status === 403 && body.denied) throw new Denied(body.error ?? 'You can’t do that in this notebook.');
   if (!response.ok) throw new AnswerError(body.error ?? `Quillipi answered with an error (${response.status}).`);
   const moved = response.headers.get(ADDRESS_HEADER);
   if (moved) {
@@ -193,6 +204,13 @@ export const api = {
   archive: (id: string, archived: boolean) => post<NotebookCard>(`/api/notebooks/${encodeURIComponent(id)}/archive`, { archived }),
   /** Moves a notebook, by its room, into an organization by its ID, or back to your own notebooks (null). */
   move: (id: string, to: string | null) => post<NotebookCard>(`/api/notebooks/${encodeURIComponent(id)}/move`, { to }),
+  // Who may do what in a notebook, by its room (since 0.10.0)
+  /** Who can see it and at what level, for Share. */
+  access: (id: string) => request<NotebookAccess>(`/api/notebooks/${encodeURIComponent(id)}/access`),
+  /** What everyone in its organization gets there. */
+  setMembers: (id: string, members: MembersGet) => post<NotebookAccess>(`/api/notebooks/${encodeURIComponent(id)}/access`, { members }),
+  /** One person's own level there, or null to take it back; `gone` when you can no longer see it, having taken your own away. */
+  grant: (id: string, person: string, level: Level | null) => post<NotebookAccess | { gone: true }>(`/api/notebooks/${encodeURIComponent(id)}/access`, { person, level }),
   // Organizations (since 0.9.0)
   /** Whether an address is free, as Make an organization and its settings check while it is typed. */
   orgAddress: (slug: string, signal?: AbortSignal) => request<{ free: boolean; problem?: string; suggestion?: string }>(`/api/orgs/address?slug=${encodeURIComponent(slug)}`, { signal }),
@@ -210,6 +228,8 @@ export const api = {
   setRole: (id: string, person: string, role: OrgRole) => post<Org>(`/api/orgs/${encodeURIComponent(id)}/people/${encodeURIComponent(person)}`, { role }),
   removePerson: (id: string, person: string) => post(`/api/orgs/${encodeURIComponent(id)}/people/${encodeURIComponent(person)}/remove`, {}),
   leave: (id: string) => post(`/api/orgs/${encodeURIComponent(id)}/leave`, {}),
+  /** What an organization's Members may do (since 0.10.0): its Owners and Admins change it. */
+  setRules: (id: string, change: Partial<OrgRules>) => post<Org>(`/api/orgs/${encodeURIComponent(id)}/rules`, change),
   setDefault: (id: string) => post('/api/default', { id }),
   agents: () => request<AgentsData>('/api/agents'),
   disconnectAgent: (id: string) => post('/api/agents/disconnect', { id }),
@@ -454,7 +474,7 @@ export class Live extends Socket<ServerMessage> {
       const waiter = this.waiting.get(message.request);
       this.waiting.delete(message.request);
       if (message.type === 'saved') waiter?.resolve(message);
-      else waiter?.reject(new Error(message.error));
+      else waiter?.reject(message.denied ? new Denied(message.error) : new Error(message.error));
     } else {
       this.emit(message);
     }

@@ -28,6 +28,8 @@ export function NewNotebook({ onClose }: { onClose(): void }) {
   const here = useHere();
   const spaces = spacesToMakeIn(orgs);
   const [where, setWhere] = useState<Here>(() => spaces.find((space) => key(space) === key(here)) ?? { kind: 'person' });
+  // An organization whose Owners and Admins alone make notebooks (since 0.10.0): the dialog says so, rather than quietly making it elsewhere.
+  const notHere = here.kind === 'org' && !spaces.some((space) => key(space) === key(here)) ? here.org.name : undefined;
   const [mode, setMode] = useState<'new' | 'github'>('new');
   const [title, setTitle] = useState('');
   const [about, setAbout] = useState('');
@@ -69,6 +71,11 @@ export function NewNotebook({ onClose }: { onClose(): void }) {
       className={mode === 'new' ? 'w-[min(680px,calc(100vw-32px))]' : undefined}
     >
       <form onSubmit={(event) => void create(event)}>
+        {mode === 'new' && notHere && (
+          <p className="mb-4 rounded-xl bg-secondary px-3.5 py-2.5 text-[13px] leading-relaxed text-muted-foreground" role="note">
+            Only Owners and Admins make notebooks in {notHere}. You can make this one in {spaces.length > 1 ? 'another space' : 'your own notebooks'}, or ask one of them to let Members make notebooks.
+          </p>
+        )}
         {mode === 'new' ? (
           <div className="grid grid-cols-[minmax(0,1fr)_212px] items-start gap-7 max-sm:grid-cols-1">
             <div className="flex flex-col gap-4">

@@ -200,14 +200,16 @@ describe('who sees what', () => {
     const diary = await library.create({ title: 'Diary', by: 'The Octocat', person: OWNER });
     expect(library.messageFor(PRIYA, { type: 'card', card: roadmap })).toEqual({ type: 'card', card: expect.objectContaining({ id: 'acme-roadmap', address: 'acme/roadmap' }) });
     expect(library.messageFor(PRIYA, { type: 'card', card: diary })).toBeUndefined();
-    expect(library.messageFor(PRIYA, { type: 'removed', id: diary.id, space: { kind: 'person', id: OWNER } })).toBeUndefined();
+    expect(library.messageFor(PRIYA, { type: 'removed', id: diary.id, lost: [OWNER] })).toBeUndefined();
     expect(library.messageFor(PRIYA, { type: 'ai', name: 'Claude' })).toBeUndefined();
     expect(library.messageFor(OWNER, { type: 'ai', name: 'Claude' })).toEqual({ type: 'ai', name: 'Claude' });
     expect(library.messageFor(PRIYA, { type: 'org', id: org.id })).toEqual({ type: 'org', org: expect.objectContaining({ role: 'member' }) });
     expect(library.messageFor('4242', { type: 'org', id: org.id })).toBeUndefined();
     // Moved out of Acme, the roadmap leaves Priya's sight: she is told it went, and nothing more.
-    const moved = library.move(OWNER, roadmap.id, { kind: 'person', id: OWNER });
-    expect(library.messageFor(PRIYA, { type: 'card', card: moved, was: { kind: 'org', id: org.id } })).toEqual({ type: 'removed', id: 'acme-roadmap' });
+    const moved = await library.move(OWNER, roadmap.id, { kind: 'person', id: OWNER });
+    expect(library.messageFor(PRIYA, { type: 'card', card: moved, lost: [PRIYA] })).toEqual({ type: 'removed', id: 'acme-roadmap' });
+    // Someone who never could see it hears nothing, not even its name (since 0.10.0).
+    expect(library.messageFor('4242', { type: 'card', card: moved, lost: [PRIYA] })).toBeUndefined();
   });
 });
 
@@ -217,9 +219,9 @@ describe('moving a notebook', () => {
     const org = library.makeOrg(OWNER, acme);
     const pricing = await library.create({ title: 'Pricing', by: 'The Octocat', person: OWNER });
     changes.length = 0;
-    const moved = library.move(OWNER, 'pricing', { kind: 'org', id: org.id });
-    expect(moved).toMatchObject({ id: 'pricing', name: 'pricing', address: 'acme/pricing', space: { kind: 'org', id: org.id } });
-    expect(changes).toEqual([{ type: 'card', card: expect.objectContaining({ id: 'pricing' }), was: { kind: 'person', id: OWNER } }]);
+    const moved = await library.move(OWNER, 'pricing', { kind: 'org', id: org.id });
+    expect(moved).toMatchObject({ id: 'pricing', name: 'pricing', address: 'acme/pricing', space: { kind: 'org', id: org.id }, members: 'edit', access: { level: 'full', people: 0 } });
+    expect(changes).toEqual([{ type: 'card', card: expect.objectContaining({ id: 'pricing' }) }]);
     expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ what: 'notebook moved in', name: 'Pricing', was: 'The Octocat’s notebooks', who: { kind: 'person', id: OWNER } });
     // Links and AIs from before still reach it by its room, and an AI is told its address.
     expect(library.openFor(OWNER, 'pricing')).toMatchObject({ room: 'pricing' });
@@ -228,23 +230,24 @@ describe('moving a notebook', () => {
     expect(library.route('Pricing')).not.toHaveProperty('renamed'); // its title, which still is its title
     // A notebook of the same name where it goes keeps both: the one moving takes the next free name.
     await library.create({ title: 'Pricing', by: 'The Octocat', person: OWNER });
-    const back = library.move(OWNER, 'pricing', { kind: 'person', id: OWNER });
+    const back = await library.move(OWNER, 'pricing', { kind: 'person', id: OWNER });
     expect(back).toMatchObject({ id: 'pricing', name: 'pricing-2', address: 'pricing-2' });
+    expect(back).not.toHaveProperty('members');
     expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ what: 'notebook moved out', name: 'Pricing', now: 'The Octocat’s notebooks' });
-    expect(() => library.move(OWNER, 'pricing', { kind: 'person', id: OWNER })).toThrow('Pricing is already there.');
+    await expect(library.move(OWNER, 'pricing', { kind: 'person', id: OWNER })).rejects.toThrow('Pricing is already there.');
     expect(pricing.id).toBe('pricing');
   });
 
-  it('is for its own person, or its organization’s Owners and Admins, into a space they may make notebooks in', async () => {
+  it('is for someone with Full access to it, into a space they may make notebooks in', async () => {
     const { library, join } = shelf();
     const org = library.makeOrg(OWNER, acme);
     await library.create({ title: 'Roadmap', by: 'The Octocat', person: OWNER, space: { kind: 'org', id: org.id } });
     await library.create({ title: 'Diary', by: 'The Octocat', person: OWNER });
-    expect(() => library.move(PRIYA, 'diary', { kind: 'person', id: PRIYA })).toThrow('No notebook "diary".');
+    await expect(library.move(PRIYA, 'diary', { kind: 'person', id: PRIYA })).rejects.toThrow('No notebook "diary".');
     join(org.id, PRIYA);
-    expect(() => library.move(PRIYA, 'acme-roadmap', { kind: 'person', id: PRIYA })).toThrow('Only Owners and Admins of its organization can move Roadmap.');
-    expect(() => library.move(OWNER, 'diary', { kind: 'person', id: PRIYA })).toThrow('Notebooks are made in your own space or an organization you are in.');
-    expect(() => library.archive('acme-roadmap', true, PRIYA)).toThrow('Only Owners and Admins of its organization can archive Roadmap.');
+    await expect(library.move(PRIYA, 'acme-roadmap', { kind: 'person', id: PRIYA })).rejects.toThrow('Only people with Full access to Roadmap can move it.');
+    await expect(library.move(OWNER, 'diary', { kind: 'person', id: PRIYA })).rejects.toThrow('Notebooks are made in your own space or an organization you are in.');
+    expect(() => library.archive('acme-roadmap', true, PRIYA)).toThrow('Only people with Full access to Roadmap can archive it.');
     expect(() => library.archive('diary', true, PRIYA)).toThrow('No notebook "diary".');
     expect(library.archive('acme-roadmap', true, OWNER).archived).toBe(true);
   });
@@ -257,7 +260,7 @@ describe('deleting an organization', () => {
     await library.create({ title: 'Roadmap', by: 'The Octocat', person: OWNER, space: { kind: 'org', id: org.id } });
     library.archive('acme-roadmap', true, OWNER);
     expect(() => library.deleteOrg(OWNER, org.id, 'Acme')).toThrow('Acme holds 1 notebook, archived ones included. Move it out first, with Move to… on its menu.');
-    library.move(OWNER, 'acme-roadmap', { kind: 'person', id: OWNER });
+    await library.move(OWNER, 'acme-roadmap', { kind: 'person', id: OWNER });
     expect(() => library.deleteOrg(OWNER, org.id, 'Acne')).toThrow('Type its name, Acme, to delete it.');
     join(org.id, PRIYA, 'admin');
     expect(() => library.deleteOrg(PRIYA, org.id, 'Acme')).toThrow('Only an Owner of Acme can delete it.');
@@ -290,11 +293,11 @@ describe('the upgrade from 0.8.2', () => {
     const library = new Library(sql, { rooms: { create: async () => 'made', adopt: async () => '' } });
     library.keepSettings(SETTINGS);
     expect(library.card('inklog')).toEqual({ ...old, space: { kind: 'person', id: OWNER }, name: 'inklog' });
-    expect(library.cardsFor(OWNER)).toEqual([{ ...old, space: { kind: 'person', id: OWNER }, name: 'inklog', address: 'inklog' }]);
+    expect(library.cardsFor(OWNER)).toEqual([{ ...old, space: { kind: 'person', id: OWNER }, name: 'inklog', address: 'inklog', access: { level: 'full', people: 0 } }]);
     library.keepSettings(SETTINGS);
     expect(library.card('inklog')).toEqual({ ...old, space: { kind: 'person', id: OWNER }, name: 'inklog' });
-    // 0.9.0 left the storage version at 2; 0.9.1 raises it to 3 when people can join (the people's upgrade, in people.test.ts).
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('3');
+    // 0.9.0 left the storage version at 2; 0.9.1 raised it to 3 when people could join (join.test.ts), and 0.10.0 to 4 (access.test.ts).
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('4');
   });
 });
 

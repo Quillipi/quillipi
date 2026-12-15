@@ -15,6 +15,7 @@ import { api, untilAnswered } from '../api';
 import { clipLabel, keptWords, withBlock } from '../kept';
 import { aiNames, lastAi, listed, madeBy } from '../makers';
 import { holdSentence, holdWords, holdsNow, nextHoldEnd } from '../news';
+import { useApp, useCan } from '../store';
 import { Tooltip } from '../ui/Tooltip';
 import { docToBlocks, showBlocks } from './convert';
 
@@ -411,6 +412,10 @@ function ChangeCard({ mark, before, keys, changes, section, readOnly, onRevert, 
   const change = changes.get(keys[0]);
   const included = keys.every((key) => changes.get(key)?.included ?? true);
   const held = keys.some((key) => changes.get(key)?.held);
+  const me = useApp((state) => state.info?.person.id);
+  // Someone else's work goes into a commit only from someone who can review (since 0.10.0).
+  const review = useCan('review');
+  const theirs = keys.some((key) => changes.get(key)?.others);
   const toggleIncluded = async () => {
     for (const key of keys) await api.include(section, key, !included);
   };
@@ -419,7 +424,7 @@ function ChangeCard({ mark, before, keys, changes, section, readOnly, onRevert, 
     <div className="change-card" role="dialog" aria-label={`${KIND_NAMES[mark.kind]} block`} style={{ top: Math.max(0, mark.top - 8) }}>
       <header>
         <strong>{KIND_NAMES[mark.kind]}</strong>
-        {change && (change.by.includes('agent') ? <span className="by-agent-label">✦ {madeBy(change.makers)}</span> : <span className="muted">by you</span>)}
+        {change && (change.by.includes('agent') ? <span className="by-agent-label">✦ {madeBy(change.makers, me)}</span> : <span className="muted">by {madeBy(change.makers, me)}</span>)}
         <button type="button" className="icon" aria-label="Close" onClick={onClose}>
           ×
         </button>
@@ -432,7 +437,7 @@ function ChangeCard({ mark, before, keys, changes, section, readOnly, onRevert, 
           <button type="button" onClick={() => onRevert(keys)}>
             {mark.kind === 'removed' ? 'Restore' : 'Revert'}
           </button>
-          {change && !held && (
+          {change && !held && (included || !theirs || review) && (
             <button type="button" onClick={toggleIncluded}>
               {included ? 'Leave out of commit' : 'Include in commit'}
             </button>

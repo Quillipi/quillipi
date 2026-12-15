@@ -6,7 +6,7 @@
  * After every change the room tells the library (library.ts) how it stands: a short summary for
  * the notebook's card on Home, sent at most every few seconds.
  */
-import type { Actor, AgentRef, AiMode, BackupState, NotebookSummary, PendingChange, Person, RecentEdit, SectionMark, ServerMessage, TreeItem } from '@inklog/core';
+import type { Actor, AgentRef, AiMode, BackupState, Level, NotebookSummary, PendingChange, Person, RecentEdit, RepoInfo, SectionMark, ServerMessage, TreeItem } from '@inklog/core';
 import { EditorApi, type EditorCall, type EditorReply, Engine, LAYOUT, type Update, UserError, initNotebook, runTool } from '@inklog/engine';
 import type { DurableStore } from './durable-store.js';
 import type { Directory } from './library.js';
@@ -31,6 +31,8 @@ export interface RoomContext {
   shared?: string;
   directory?: Directory;
   mode?: AiMode;
+  /** Why the caller may do less than its own mode, when its person's level here is the reason (since 0.10.0). */
+  limit?: string;
   /** The notebook's address, as AIs name it (since 0.9.0): `inklog`, or `acme/roadmap` in an organization. Its room's name when left out. */
   name?: string;
 }
@@ -122,14 +124,14 @@ export class NotebookHost {
    * Runs an agent's tool call. Everything it changed is saved before the reply goes back, and any
    * new commit is then pushed to GitHub. With a mirror, the first call imports the notebook.
    */
-  async runTool(agent: AgentRef, tool: string, args: unknown, { shared, directory, mode, name }: RoomContext = {}): Promise<string> {
+  async runTool(agent: AgentRef, tool: string, args: unknown, { shared, directory, mode, limit, name }: RoomContext = {}): Promise<string> {
     await this.mirror?.ready();
     const engine = await this.open();
     // map names the notebooks by their addresses, this one among them.
     const notebooks = directory && { ids: directory.notebooks.map((notebook) => notebook.name), fallback: directory.defaultName, here: name ?? this.name };
     try {
       // map shows how the mirror stands when it needs a person, and names the notebooks.
-      return await runTool(engine, agent, tool, args, { sharedInstructions: shared, notice: tool === 'map' ? this.mirror?.notice() : undefined, notebooks, ...(mode ? { mode } : {}) });
+      return await runTool(engine, agent, tool, args, { sharedInstructions: shared, notice: tool === 'map' ? this.mirror?.notice() : undefined, notebooks, ...(mode ? { mode } : {}), ...(limit ? { limit } : {}) });
     } finally {
       await this.settle();
     }
@@ -152,22 +154,28 @@ export class NotebookHost {
 
   /**
    * One call from the editor (editor-api.ts), the same calls the laptop answers, by `by`, the person
-   * signed in (since 0.8.0). Like a tool call, everything it changed is saved before the reply goes
-   * back, and a commit is then pushed.
+   * signed in (since 0.8.0), at `level`, what they may do here (since 0.10.0). Like a tool call,
+   * everything it changed is saved before the reply goes back, and a commit is then pushed.
    */
-  async editorCall(call: EditorCall, by: Person, sharedInstructions?: string): Promise<EditorReply> {
+  async editorCall(call: EditorCall, by: Person, level: Level, sharedInstructions?: string): Promise<EditorReply> {
     await this.mirror?.ready();
     const editor = await this.editor();
     this.shared = sharedInstructions;
     try {
-      return await editor.call(call, by);
+      return await editor.call(call, by, level);
     } finally {
       await this.settle();
     }
   }
 
+  /** The notebook's info as one person sees it at their level, for a live connection whose level just changed (since 0.10.0). */
+  async info(viewer: Person, level: Level): Promise<RepoInfo> {
+    return (await this.editor()).info(viewer, level);
+  }
+
   /**
-   * A message from an open editor's live connection, `from`, whose person is `by` (since 0.8.0): its
+   * A message from an open editor's live connection, `from`, whose person is `by` (since 0.8.0) at
+   * `level` (since 0.10.0): its
    * reply, or nothing. The reply goes to `send` the moment it is worked out, before anything else
    * can happen in the room, so a save's answer always reaches the editor before news of a change
    * made after it: the editor relies on that to know which changes its save took in
@@ -175,9 +183,9 @@ export class NotebookHost {
    * its last change, and a room doesn't nap while that timer waits. The typing signal has no reply
    * and changes nothing to report.
    */
-  async editorMessage(text: string, from: unknown, by: Person, send?: (reply: ServerMessage) => void): Promise<ServerMessage | undefined> {
+  async editorMessage(text: string, from: unknown, by: Person, level: Level, send?: (reply: ServerMessage) => void): Promise<ServerMessage | undefined> {
     await this.mirror?.ready();
-    const reply = (await this.editor()).receive(text, from, by);
+    const reply = (await this.editor()).receive(text, from, by, level);
     if (!reply) return undefined;
     send?.(reply);
     await this.reportSoon();
@@ -191,7 +199,7 @@ export class NotebookHost {
     } finally {
       await this.reportSoon();
       const editor = this.editorApi;
-      if (editor) this.options.broadcast?.((viewer) => ({ type: 'repo', info: editor.info(viewer) }));
+      if (editor) this.options.broadcast?.((viewer, level) => ({ type: 'repo', info: editor.info(viewer, level) }));
     }
   }
 

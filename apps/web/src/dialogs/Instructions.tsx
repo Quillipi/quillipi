@@ -10,14 +10,17 @@
  *
  * The editor is a plain text box, with headings and rules to add in one press, how many tokens the
  * instructions cost in every chat (with a warning when they get long), and a preview of exactly
- * what an AI receives.
+ * what an AI receives. A notebook's own are changed by people with Full access to it (since
+ * 0.10.0); anyone else reads them here. The same editor is the AI instructions tab of the notebook's
+ * Settings (pages/NotebookSettings.tsx).
  */
-import { MAX_INSTRUCTIONS, estimateTokens, renderInstructions } from '@inklog/core';
-import { Eye, PencilLine, Plus, ShieldCheck, TriangleAlert } from 'lucide-react';
+import { MAX_INSTRUCTIONS, can, estimateTokens, renderInstructions } from '@inklog/core';
+import { Check, Eye, PencilLine, Plus, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { cn } from '../lib/cn';
-import { useApp, useShelf } from '../store';
+import { cardAt } from '../spaces';
+import { useApp, useLevel, useShelf } from '../store';
 import { Button } from '../ui/Button';
 import { Dialog, DialogActions } from '../ui/Dialog';
 
@@ -36,11 +39,39 @@ const LONG = 600;
 
 export function Instructions({ scope, onClose }: { scope: 'notebook' | 'shared'; onClose(): void }) {
   const info = useApp((state) => state.info);
+  return (
+    <Dialog
+      title={scope === 'notebook' ? `AI instructions for ${info?.name ?? 'this notebook'}` : 'AI instructions for every notebook'}
+      description={
+        scope === 'notebook'
+          ? 'What this notebook is and how to work in it. Every AI gets them before it reads or writes here.'
+          : 'Your way of working. Every AI gets them in every notebook, before the notebook’s own.'
+      }
+      onClose={onClose}
+      className="w-[min(760px,calc(100vw-32px))]"
+    >
+      <InstructionsEditor scope={scope} onDone={onClose} />
+    </Dialog>
+  );
+}
+
+/**
+ * The instructions themselves: Write and What an AI receives, and Save. In a dialog, `onDone` closes
+ * it once saved, beside Cancel; on a page it stays, saying Saved. A notebook's own are read-only to
+ * anyone without Full access to it.
+ */
+export function InstructionsEditor({ scope, onDone }: { scope: 'notebook' | 'shared'; onDone?(): void }) {
+  const info = useApp((state) => state.info);
+  const notebook = useApp((state) => state.notebook) ?? '';
+  const card = useShelf((state) => cardAt(state.cards, notebook));
   const me = useShelf((state) => state.me);
   const cloud = useShelf((state) => state.host) === 'cloud';
+  const level = useLevel();
+  const readOnly = scope === 'notebook' && !can(level, 'manage');
   const box = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState<string>();
   const [saved, setSaved] = useState('');
+  const [done, setDone] = useState(false);
   /** The other level's text, for the preview: an AI gets both. */
   const [other, setOther] = useState('');
   const [tab, setTab] = useState<'write' | 'preview'>('write');
@@ -90,26 +121,22 @@ export function Instructions({ scope, onClose }: { scope: 'notebook' | 'shared';
   };
   const save = async () => {
     setBusy(true);
+    setError(undefined);
     try {
       await (scope === 'notebook' ? api.setInstructions(value) : api.setSharedInstructions(value));
-      onClose();
+      if (onDone) return onDone();
+      setSaved(value);
+      setDone(true);
     } catch (failure) {
       setError((failure as Error).message);
-      setBusy(false);
     }
+    setBusy(false);
   };
+  // Who changes them, under the editor: a notebook in an organization may have several people with Full access.
+  const who = scope === 'notebook' && card?.space?.kind === 'org' ? 'Only people with Full access to this notebook change these, here.' : 'Only you change these, here.';
 
   return (
-    <Dialog
-      title={scope === 'notebook' ? `AI instructions for ${info?.name ?? 'this notebook'}` : 'AI instructions for every notebook'}
-      description={
-        scope === 'notebook'
-          ? 'What this notebook is and how to work in it. Every AI gets them before it reads or writes here.'
-          : 'Your way of working. Every AI gets them in every notebook, before the notebook’s own.'
-      }
-      onClose={onClose}
-      className="w-[min(760px,calc(100vw-32px))]"
-    >
+    <>
       <div className="mb-3 flex items-center gap-2">
         <div role="tablist" aria-label="Instructions" className="flex gap-0.5 rounded-[10px] bg-secondary p-0.5">
           {(
@@ -144,15 +171,26 @@ export function Instructions({ scope, onClose }: { scope: 'notebook' | 'shared';
             ref={box}
             value={value}
             disabled={text === undefined}
+            readOnly={readOnly}
             spellCheck
             rows={12}
             aria-label="Instructions"
-            placeholder={text === undefined ? 'Opening…' : 'Before you start\n- Read Start here first.\n\nWhen writing\n- Write completely and correctly.'}
-            onChange={(event) => setText(event.target.value)}
-            className="scroll-quiet block h-[min(40vh,340px)] w-full resize-none rounded-xl border border-input bg-background px-3.5 py-3 font-mono text-[13px] leading-relaxed outline-none transition-[border-color,box-shadow] placeholder:text-faint focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:text-[16px]"
+            placeholder={text === undefined ? 'Opening…' : readOnly ? 'No instructions yet.' : 'Before you start\n- Read Start here first.\n\nWhen writing\n- Write completely and correctly.'}
+            onChange={(event) => {
+              setText(event.target.value);
+              setDone(false);
+            }}
+            className={cn(
+              'scroll-quiet block h-[min(40vh,340px)] w-full resize-none rounded-xl border border-input bg-background px-3.5 py-3 font-mono text-[13px] leading-relaxed outline-none transition-[border-color,box-shadow] placeholder:text-faint focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:text-[16px]',
+              readOnly && 'bg-surface focus:border-input focus:ring-0',
+            )}
           />
-          <Suggestions label="Add a heading" items={HEADINGS.filter((heading) => !value.includes(heading))} onAdd={(heading) => add(`${value.trim() ? '\n' : ''}${heading}`)} />
-          <Suggestions label="Add a rule" items={RULES.filter((rule) => !value.includes(rule))} onAdd={(rule) => add(`- ${rule}`)} />
+          {!readOnly && (
+            <>
+              <Suggestions label="Add a heading" items={HEADINGS.filter((heading) => !value.includes(heading))} onAdd={(heading) => add(`${value.trim() ? '\n' : ''}${heading}`)} />
+              <Suggestions label="Add a rule" items={RULES.filter((rule) => !value.includes(rule))} onAdd={(rule) => add(`- ${rule}`)} />
+            </>
+          )}
         </>
       ) : (
         <pre className="scroll-quiet h-[min(52vh,460px)] overflow-auto rounded-xl border border-border bg-surface px-3.5 py-3 font-mono text-[12.5px] leading-relaxed whitespace-pre-wrap">
@@ -176,18 +214,25 @@ export function Instructions({ scope, onClose }: { scope: 'notebook' | 'shared';
         <p className="flex items-start gap-1.5 text-[12.5px] leading-snug text-muted-foreground">
           <ShieldCheck className="mt-px size-3.5 shrink-0 text-added" aria-hidden="true" />
           <span>
-            Only you change these, here. No AI tool can.
-            {scope === 'notebook' && ' Saving makes an uncommitted change, to commit like any other.'}
+            {who} No AI tool can.
+            {scope === 'notebook' && !readOnly && ' Saving makes an uncommitted change, to commit like any other.'}
           </span>
         </p>
-        <span className="flex shrink-0 justify-end gap-2">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={!dirty || busy || tooLong} onClick={() => void save()}>
-            {busy ? 'Saving…' : 'Save'}
-          </Button>
+        <span className="flex shrink-0 items-center justify-end gap-2">
+          {done && !dirty && (
+            <span className="flex items-center gap-1 text-[13px] font-medium text-added" role="status">
+              <Check className="size-3.5" strokeWidth={2.6} aria-hidden="true" /> Saved
+            </span>
+          )}
+          {onDone && <Button onClick={onDone}>{readOnly ? 'Close' : 'Cancel'}</Button>}
+          {!readOnly && (
+            <Button variant="primary" disabled={!dirty || busy || tooLong} onClick={() => void save()}>
+              {busy ? 'Saving…' : 'Save'}
+            </Button>
+          )}
         </span>
       </DialogActions>
-    </Dialog>
+    </>
   );
 }
 

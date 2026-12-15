@@ -1,12 +1,13 @@
 import { type Block, type SectionData, TYPING_SIGNAL_MS, afterSave, rebase, sameBlocks } from '@inklog/core';
 import type { Editor } from '@tiptap/core';
-import type { Live } from '../api';
+import { Denied, type Live, api, untilAnswered } from '../api';
 import { docToBlocks, showBlocks } from './convert';
 import type { SectionDraft } from './drafts';
 
 const SAVE_DELAY_MS = 250;
 
-export type SaveState = 'saved' | 'saving' | 'offline';
+/** `denied`: Quillipi refused the words, since the person may only view the notebook now (0.10.0); they stay on the device. */
+export type SaveState = 'saved' | 'saving' | 'offline' | 'denied';
 
 /** Every section open in an editor now, so the app can save them all before it reloads. */
 const openSections = new Set<SectionSync>();
@@ -37,6 +38,8 @@ export class SectionSync {
   private saving?: Promise<void>;
   /** This window's copy of the page's unsaved words, on the device. */
   private readonly draft?: SectionDraft;
+  /** Whether the person may write here now (since 0.10.0); someone who may only view catches up by reading. */
+  private readonly writes: () => boolean;
 
   /**
    * `initial` is the section as Quillipi has it. The editor may show more: words taken back from
@@ -49,11 +52,12 @@ export class SectionSync {
     initial: SectionData,
     private readonly live: Live,
     private readonly onState: (state: SaveState) => void,
-    { draft, pins = new Map() }: { draft?: SectionDraft; pins?: ReadonlyMap<string, Block> } = {},
+    { draft, pins = new Map(), writes = () => true }: { draft?: SectionDraft; pins?: ReadonlyMap<string, Block>; writes?: () => boolean } = {},
   ) {
     this.synced = { version: initial.version, blocks: initial.blocks };
     this.pins = new Map(pins);
     this.draft = draft;
+    this.writes = writes;
     openSections.add(this);
     this.keep();
   }
@@ -98,8 +102,20 @@ export class SectionSync {
    */
   catchUp(): Promise<void> {
     clearTimeout(this.timer);
+    // Someone who may only view has nothing to save: they read the section again instead.
+    if (!this.writes()) return this.refresh();
     this.saving ??= this.send(true).finally(() => (this.saving = undefined));
     return this.saving;
+  }
+
+  /** The section as Quillipi has it now, read again, for a page that can't save (since 0.10.0). */
+  private async refresh(): Promise<void> {
+    try {
+      const latest = await untilAnswered((signal) => api.section(this.section, signal));
+      if (!this.editor.isDestroyed) this.receive(latest.version, latest.blocks);
+    } catch {
+      // The page closed, or the section went; nothing to show.
+    }
   }
 
   /** Saves until Quillipi has everything shown, and says whether it does. */
@@ -135,7 +151,10 @@ export class SectionSync {
       this.pins = next.pins;
       if (next.show) this.show(next.show);
       this.onState('saved');
-    } catch {
+    } catch (error) {
+      // The person may only view the notebook now: their words stay on the device, to copy, and
+      // nothing tries again (since 0.10.0).
+      if (error instanceof Denied) return this.onState('denied');
       // The connection dropped. When it comes back, the section catches up and saves again; until
       // then the words are on the device.
       this.onState('offline');

@@ -4,7 +4,7 @@
  */
 import type { CommitSummary, Maker, PendingChange } from '@inklog/core';
 import { describe, expect, it } from 'vitest';
-import { aiNames, aisIn, creditOf, lastAi, listed, madeBy, othersThan, ownerOf } from '../src/makers.js';
+import { aiNames, aisIn, creditOf, isYou, lastAi, listed, madeBy, makerWord, othersThan, ownerOf } from '../src/makers.js';
 
 const chatgpt: Maker = { kind: 'agent', name: 'ChatGPT' };
 const codex: Maker = { kind: 'agent', name: 'Codex' };
@@ -47,6 +47,31 @@ describe('whose a change is, in Now (0.6.2)', () => {
     expect(othersThan(chatgpt, [codex, karan, chatgpt])).toEqual(['Codex', 'you']);
     expect(othersThan(karan, [chatgpt, karan])).toEqual(['ChatGPT']);
     expect(othersThan(chatgpt, [chatgpt])).toEqual([]);
+  });
+});
+
+describe('other people in a notebook (0.10.0)', () => {
+  const me = '583231';
+  const you: Maker = { kind: 'person', name: 'Karan Bhutak', id: me };
+  const priya: Maker = { kind: 'person', name: 'Priya Shah', id: '9001' };
+  const priyaToo: Maker = { kind: 'person', name: 'Priya Shah', id: '9004' };
+
+  it('tells you from others by GitHub number; a laptop, with no numbers, has only you', () => {
+    expect(isYou(you, me)).toBe(true);
+    expect(isYou(priya, me)).toBe(false);
+    expect(isYou(priya, undefined)).toBe(true);
+    expect(isYou(karan, me)).toBe(true);
+    expect(isYou(chatgpt, me)).toBe(false);
+    expect(makerWord(priya, me)).toBe('Priya Shah');
+    expect(makerWord(you, me)).toBe('you');
+    expect(makerWord(chatgpt, me)).toBe('ChatGPT');
+  });
+
+  it('names everyone else by name, and two people with one name apart', () => {
+    expect(madeBy([priya, chatgpt, you], me)).toBe('Priya Shah, then ChatGPT, then you');
+    expect(othersThan(chatgpt, [priya, chatgpt, you], me)).toEqual(['Priya Shah', 'you']);
+    expect(othersThan(priya, [priya, priyaToo, you], me)).toEqual(['Priya Shah', 'you']);
+    expect(othersThan(priya, [priya], me)).toEqual([]);
   });
 });
 
