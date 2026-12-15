@@ -2100,6 +2100,9 @@ are remembered per notebook in local storage.
   `apps/cloud/test/library.test.ts` the people and the owner kept from the settings;
   `notebook-object.test.ts` a room answering only calls the Worker names a person for, as them, and
   `app.test.ts` the Worker setting the person itself over a header a browser forged.
+- Security fix (0.10.1): `apps/cloud/test/orgs.test.ts` finds an organization by an address with
+  slashes round it, and reads one with 100,000 slashes in it in under half a second
+  (`Library.spaceFor`, now with `trimEnds`).
 - Security fixes (0.8.1): `long-input.test.ts`, in `packages/core` and `packages/engine`, runs
   each place that had a slow pattern (Co-authored-by lines and emails, spaces around formatted
   words, a folder's name, a visit, a commit message, a section's line with U+2028) on 100,000

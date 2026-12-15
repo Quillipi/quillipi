@@ -92,6 +92,7 @@ import {
   notebookId,
   notebookTitle,
   slugify,
+  trimEnds,
 } from '@inklog/core';
 import { UserError } from '@inklog/engine';
 import { type SqlDatabase, addColumns, claimStorage } from './durable-store.js';
@@ -1528,7 +1529,8 @@ export class Library {
   spaceFor(person: string | undefined, org?: string): Space {
     person ??= this.ownerId() ?? '';
     if (org === undefined || !org.trim()) return { kind: 'person', id: person };
-    const found = this.orgs.bySlug(org.replace(/^\/+|\/+$/g, ''));
+    // trimEnds walks the address once: /^\/+|\/+$/g took time growing with the square of a long run of slashes.
+    const found = this.orgs.bySlug(trimEnds(org, '/'));
     if (!found || !this.orgs.role(person, found.org.id)) {
       const yours = this.orgs.of(person).map((each) => each.slug);
       throw new UserError(`No organization "${org}" here. ${yours.length ? `Yours are: ${yours.join(', ')}.` : 'You aren’t in any; people make one in the app.'}`);

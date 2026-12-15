@@ -4,6 +4,16 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.10.1 (2026-12-15)
+
+**A security fix.** Since 0.9.1, an AI making a notebook in an organization (`create_notebook`
+with `in`) had the organization's address read with a pattern whose time grew with the square of
+a long run of slashes in it, so a very long one could keep Quillipi busy for seconds. The address
+is now read in one pass, as everything else has been since 0.8.1, and finds the organization
+exactly as before. GitHub's code scanning reported it as a polynomial regular expression.
+Nothing to set up, and nothing else changes; storage stays at version 4 for the library and 3 for
+each notebook.
+
 ## 0.10.0 (2026-12-14)
 
 **Who may do what in each notebook** (Teams, step T3a): everyone who can see a notebook has a

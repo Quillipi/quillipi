@@ -162,6 +162,17 @@ describe('notebooks in organizations', () => {
     expect(library.spaceFor(OWNER)).toEqual({ kind: 'person', id: OWNER });
     expect(() => library.spaceFor(OWNER, 'nope')).toThrow('No organization "nope" here. Yours are: acme.');
   });
+
+  it('are found by an address with slashes round it, and a long run of slashes takes a moment (0.10.1)', () => {
+    const { library } = shelf();
+    const org = library.makeOrg(OWNER, acme);
+    expect(library.spaceFor(OWNER, '/acme/')).toEqual({ kind: 'org', id: org.id });
+    expect(library.spaceFor(OWNER, '///acme')).toEqual({ kind: 'org', id: org.id });
+    const long = `a${'/'.repeat(100_000)}b`;
+    const start = performance.now();
+    expect(() => library.spaceFor(OWNER, long)).toThrow('here. Yours are: acme.');
+    expect(performance.now() - start).toBeLessThan(500);
+  });
 });
 
 describe('who sees what', () => {
