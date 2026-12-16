@@ -519,6 +519,11 @@ export interface Me {
   owner?: boolean;
   /** The owner's name, for the people they invited ("Karan Bhutak's Quillipi"). */
   ownerName?: string;
+  /**
+   * They are only a Guest here (since 0.10.2): in an organization only as a Guest, and not the owner.
+   * A Guest makes no notebooks of their own, so opening Quillipi takes them to what is shared with them.
+   */
+  guest?: boolean;
 }
 
 /** Everything Home draws, in one request. */

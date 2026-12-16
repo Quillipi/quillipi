@@ -211,6 +211,10 @@ export const api = {
   setMembers: (id: string, members: MembersGet) => post<NotebookAccess>(`/api/notebooks/${encodeURIComponent(id)}/access`, { members }),
   /** One person's own level there, or null to take it back; `gone` when you can no longer see it, having taken your own away. */
   grant: (id: string, person: string, level: Level | null) => post<NotebookAccess | { gone: true }>(`/api/notebooks/${encodeURIComponent(id)}/access`, { person, level }),
+  /** Shares it with a GitHub username (since 0.10.2): someone outside its organization is invited as a Guest of it. */
+  share: (id: string, username: string, level: Level) => post<NotebookAccess | { gone: true }>(`/api/notebooks/${encodeURIComponent(id)}/access`, { username, level }),
+  /** A Guest's invite there: their level once they join, or null to take this notebook off it (since 0.10.2). */
+  shareInvite: (id: string, invite: string, level: Level | null) => post<NotebookAccess>(`/api/notebooks/${encodeURIComponent(id)}/access`, { invite, level }),
   // Organizations (since 0.9.0)
   /** Whether an address is free, as Make an organization and its settings check while it is typed. */
   orgAddress: (slug: string, signal?: AbortSignal) => request<{ free: boolean; problem?: string; suggestion?: string }>(`/api/orgs/address?slug=${encodeURIComponent(slug)}`, { signal }),

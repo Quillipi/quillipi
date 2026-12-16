@@ -1,11 +1,14 @@
 /**
  * Who may do what in a notebook (0.10.0, T3a): the levels, case by case, as Design: Teams writes them
- * (TD6), so a mistake in one place shows here rather than as a notebook someone could open.
+ * (TD6), so a mistake in one place shows here rather than as a notebook someone could open. Since
+ * 0.10.2 (T3b) Guests too: at most Can review, and who may share a notebook with them.
  */
 import { describe, expect, it } from 'vitest';
 import {
   type Action,
   DEFAULT_RULES,
+  GUEST_LEVELS,
+  GUEST_MOST,
   LEVELS,
   type Level,
   MEMBERS_GET,
@@ -17,6 +20,8 @@ import {
   canInOrg,
   higher,
   levelIn,
+  lower,
+  mayShareWithGuests,
   rulesOf,
   whyNot,
 } from '../src/access.js';
@@ -58,9 +63,9 @@ describe('a person’s level in a notebook (TD6)', () => {
     for (const [members, grant, level] of cases) expect(levelIn({ role: 'member', members, grant }), `${members} + ${grant}`).toBe(level);
   });
 
-  it('gives a Guest only what is given to them, never what Members get', () => {
+  it('gives a Guest only what is given to them, at most Can review, never what Members get', () => {
     for (const members of SIGNS) {
-      for (const grant of GRANTS) expect(levelIn({ role: 'guest', members, grant })).toBe(grant);
+      for (const grant of GRANTS) expect(levelIn({ role: 'guest', members, grant }), `${members} + ${grant}`).toBe(grant === 'full' ? 'review' : grant);
     }
   });
 
@@ -161,5 +166,29 @@ describe('who may do what in an organization', () => {
     expect(rulesOf({ invite: true })).toEqual({ ...DEFAULT_RULES, invite: true });
     expect(rulesOf({ makeNotebooks: 'yes', newNotebooks: 'everything', invite: 1 })).toEqual(DEFAULT_RULES);
     expect(rulesOf({ makeNotebooks: false, invite: true, newNotebooks: 'none' })).toEqual({ makeNotebooks: false, invite: true, newNotebooks: 'none' });
+  });
+});
+
+describe('Guests (0.10.2)', () => {
+  it('takes the lower of two levels, none when either is none, and keeps a Guest to Can review at most', () => {
+    expect(lower('full', 'review')).toBe('review');
+    expect(lower('view', 'review')).toBe('view');
+    expect(lower('edit', 'edit')).toBe('edit');
+    expect(lower(undefined, 'full')).toBeUndefined();
+    expect(lower('full', undefined)).toBeUndefined();
+    expect(GUEST_MOST).toBe('review');
+    expect(GUEST_LEVELS).toEqual(['view', 'edit', 'review']);
+  });
+
+  it('lets someone share a notebook with Guests only with Full access to it and the right to invite people there', () => {
+    const open: OrgRules = { ...DEFAULT_RULES, invite: true };
+    for (const level of GRANTS) {
+      for (const role of ['owner', 'admin', 'member', 'guest', undefined] as (OrgRole | undefined)[]) {
+        for (const rules of [DEFAULT_RULES, open]) {
+          const expected = level === 'full' && (role === 'owner' || role === 'admin' || (role === 'member' && rules.invite));
+          expect(mayShareWithGuests(level, role, rules), `${level} ${role} invite ${rules.invite}`).toBe(expected);
+        }
+      }
+    }
   });
 });

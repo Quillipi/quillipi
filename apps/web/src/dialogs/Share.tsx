@@ -7,14 +7,32 @@
  * back; everyone else sees the list. A notebook of your own is yours alone: Share says so and offers
  * Move to…. A change shows at once and settles quietly, turning back with a short note if refused.
  *
+ * Since 0.10.2 (step T3b; chosen from previews on 2026-12-16) its one box takes a name from the
+ * organization or any GitHub username: a username outside it becomes 'Invite @sana-k as a Guest',
+ * for someone with Full access who may invite people there. Guests show among the people with their
+ * level, at most Can review, and those invited and not joined yet below them, each with when it
+ * ends, its link to copy and send (Quillipi sends no email) and Cancel.
+ *
  * The same panel is the Access tab of the notebook's Settings (pages/NotebookSettings.tsx).
  */
-import { type Level, type MembersGet, type NotebookAccess, type NotebookCard, type OrgPerson, LEVEL_WORDS, ROLE_WORDS } from '@inklog/core';
-import { ChevronDown, Lock, Settings, Users } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+  type AccessInvite,
+  type Level,
+  type MembersGet,
+  type NotebookAccess,
+  type NotebookCard,
+  type OrgPerson,
+  GUEST_MOST,
+  LEVEL_WORDS,
+  ROLE_WORDS,
+  lower,
+  mayShareWithGuests,
+} from '@inklog/core';
+import { ChevronDown, Lock, Mail, Settings, Users } from 'lucide-react';
+import { useEffect, useId, useState } from 'react';
 import { api } from '../api';
 import { ROUND_BUTTON } from '../frame/TopBar';
-import { LEVEL_CHOICES, MEMBERS_CHOICES, addable, shareText } from '../levels';
+import { GUEST_LEVEL_CHOICES, LEVEL_CHOICES, MEMBERS_CHOICES, addable, guestUsername, matching, shareText } from '../levels';
 import { cn } from '../lib/cn';
 import { href, navigate, useRoute } from '../router';
 import { addressOf, cardAt, orgOfCard, spacesToMakeIn } from '../spaces';
@@ -25,7 +43,7 @@ import { Face } from '../ui/Marks';
 import { type MenuItem, MenuButton } from '../ui/Menu';
 import { OrgTile } from '../ui/SpaceTile';
 import { Tooltip } from '../ui/Tooltip';
-import { CopyButton } from './Invite';
+import { CopyButton, PrivateApp, dayOf } from './Invite';
 
 /** Share, at the end of the notebook's tab bar: a lock when only some can see it, people when everyone in its organization can. */
 export function ShareButton() {
@@ -66,6 +84,9 @@ export function AccessPanel({ card, onSettings }: { card: NotebookCard; onSettin
   const [access, setAccess] = useState<NotebookAccess>();
   const [people, setPeople] = useState<OrgPerson[]>([]);
   const [error, setError] = useState<string>();
+  /** The GitHub username just invited as a Guest, for the note under the box. */
+  const [sent, setSent] = useState<string>();
+  const [inviting, setInviting] = useState(false);
   const full = access?.level === 'full';
 
   const load = () =>
@@ -99,6 +120,7 @@ export function AccessPanel({ card, onSettings }: { card: NotebookCard; onSettin
     const before = access;
     setAccess(shown);
     setError(undefined);
+    setSent(undefined);
     call().then(
       (answer) => ('gone' in answer ? onSettings?.() : setAccess(answer)),
       (failure: Error) => {
@@ -121,20 +143,59 @@ export function AccessPanel({ card, onSettings }: { card: NotebookCard; onSettin
       () => api.grant(card.id, person, level),
     );
   const add = (person: OrgPerson, level: Level) =>
-    change({ ...access, people: [...access.people, { id: person.id, name: person.name, ...(person.login ? { login: person.login } : {}), level, role: 'member', grant: level }] }, () => api.grant(card.id, person.id, level));
+    change({ ...access, people: [...access.people, { id: person.id, name: person.name, ...(person.login ? { login: person.login } : {}), level, role: person.role, grant: level }] }, () => api.grant(card.id, person.id, level));
+  // A username outside the organization: its Guest's invite comes back with the link to send.
+  const invite = (login: string, level: Level) => {
+    setInviting(true);
+    setError(undefined);
+    setSent(undefined);
+    api
+      .share(card.id, login, level)
+      .then(
+        (answer) => {
+          if ('gone' in answer) return onSettings?.();
+          setAccess(answer);
+          setSent(login);
+        },
+        (failure: Error) => setError(failure.message),
+      )
+      .finally(() => setInviting(false));
+  };
+  const setInviteLevel = (invited: AccessInvite, level: Level) => change({ ...access, invited: access.invited?.map((each) => (each.id === invited.id ? { ...each, level } : each)) }, () => api.shareInvite(card.id, invited.id, level));
+  const cancel = (invited: AccessInvite) => change({ ...access, invited: access.invited?.filter((each) => each.id !== invited.id) }, () => api.shareInvite(card.id, invited.id, null));
 
   const membersWords = MEMBERS_CHOICES.find((choice) => choice.members === access.members) ?? MEMBERS_CHOICES[0]!;
   const others = addable(people, access);
+  const guests = mayShareWithGuests(access.level, org?.role, org?.rules);
   return (
     <div className="flex flex-col gap-4">
-      {full && org && <AddPeople org={org.name} people={others} onAdd={add} />}
+      {full && org && (
+        <AddBox
+          org={org.name}
+          people={others}
+          access={access}
+          guests={guests}
+          busy={inviting}
+          onAdd={add}
+          onInvite={invite}
+        />
+      )}
+      {sent && (
+        <p className="flex items-start gap-2 rounded-xl bg-brand-soft px-3 py-2.5 text-[13px] leading-snug" role="status">
+          <Mail className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden="true" />
+          <span>
+            Invited <strong className="font-semibold">@{sent}</strong> as a Guest. Quillipi sends no email: copy their link below and send it to them. It works only for that GitHub account, for 7 days.
+          </span>
+        </p>
+      )}
+      <PrivateApp app={access.githubApp} />
 
       <ul className="flex flex-col gap-1" aria-label="Who can see it">
         <li className="flex min-h-12 items-center gap-3 rounded-xl px-1">
           {org && <OrgTile org={org} size={32} />}
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[14px] font-medium">Everyone in {org?.name ?? 'the organization'}</span>
-            <span className="block text-[12.5px] text-muted-foreground">Owners and Admins always have Full access.</span>
+            <span className="block text-[12.5px] text-muted-foreground">Owners and Admins always have Full access. Guests get only their own.</span>
           </span>
           {full ? (
             <ChoiceMenu label={`What everyone in ${org?.name ?? 'it'} gets`} value={membersWords.name} items={MEMBERS_CHOICES.map((choice) => ({ label: choice.name, hint: choice.text, onSelect: () => setMembers(choice.members) }))} />
@@ -145,7 +206,9 @@ export function AccessPanel({ card, onSettings }: { card: NotebookCard; onSettin
         {access.people.map((person) => {
           const own = person.grant !== undefined;
           const you = person.id === me;
-          const note = [person.login && person.login !== person.name ? `@${person.login}` : '', person.role === 'owner' || person.role === 'admin' ? ROLE_WORDS[person.role] : '', person.maker ? 'made it' : ''].filter(Boolean).join(' · ');
+          const guest = person.role === 'guest';
+          const note = [person.login && person.login !== person.name ? `@${person.login}` : '', person.role && (person.role === 'owner' || person.role === 'admin' || guest) ? ROLE_WORDS[person.role] : '', person.maker ? 'made it' : ''].filter(Boolean).join(' · ');
+          const choices = guest ? GUEST_LEVEL_CHOICES : LEVEL_CHOICES;
           return (
             <li key={person.id} className="flex min-h-12 items-center gap-3 rounded-xl px-1">
               <Face name={person.name} login={person.login} size={32} className="ring-0" />
@@ -161,11 +224,11 @@ export function AccessPanel({ card, onSettings }: { card: NotebookCard; onSettin
                   label={`${person.name}’s level`}
                   value={LEVEL_WORDS[person.level].name}
                   items={[
-                    ...LEVEL_CHOICES.map((choice) => ({ label: choice.name, hint: choice.text, onSelect: () => setLevel(person.id, choice.level) })),
+                    ...choices.map((choice) => ({ label: choice.name, hint: choice.text, onSelect: () => setLevel(person.id, choice.level) })),
                     'divider' as const,
                     {
                       label: 'Remove access',
-                      hint: access.members === 'none' ? 'They can’t open it any more.' : `They keep what everyone in ${org?.name ?? 'it'} gets: ${membersWords.name}.`,
+                      hint: guest ? `If it’s the last notebook shared with them, they leave ${org?.name ?? 'it'}.` : access.members === 'none' ? 'They can’t open it any more.' : `They keep what everyone in ${org?.name ?? 'it'} gets: ${membersWords.name}.`,
                       danger: true,
                       onSelect: () => setLevel(person.id, null),
                     },
@@ -177,6 +240,9 @@ export function AccessPanel({ card, onSettings }: { card: NotebookCard; onSettin
             </li>
           );
         })}
+        {access.invited?.map((invited) => (
+          <Invited key={invited.id} invited={invited} fresh={invited.for.login.toLowerCase() === sent?.toLowerCase()} onLevel={(level) => setInviteLevel(invited, level)} onCancel={() => cancel(invited)} />
+        ))}
       </ul>
 
       {!full && <p className="text-[12.5px] text-muted-foreground">Only people with Full access change who can see it.</p>}
@@ -190,36 +256,166 @@ export function AccessPanel({ card, onSettings }: { card: NotebookCard; onSettin
   );
 }
 
-/** Adding someone from the organization with a level of their own: a list of its Members not listed yet, a level, and Add. */
-function AddPeople({ org, people, onAdd }: { org: string; people: OrgPerson[]; onAdd(person: OrgPerson, level: Level): void }) {
-  const [chosen, setChosen] = useState('');
+/** Someone invited as a Guest who hasn't joined yet (since 0.10.2): their level once they do, when the invite ends, its link to send, and Cancel. */
+function Invited({ invited, fresh, onLevel, onCancel }: { invited: AccessInvite; fresh: boolean; onLevel(level: Level): void; onCancel(): void }) {
+  const name = invited.for.name && invited.for.name !== invited.for.login ? invited.for.name : undefined;
+  return (
+    <li className={cn('flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl px-1 py-1.5', fresh && 'bg-brand-soft/60')}>
+      <Face name={name ?? invited.for.login} login={invited.for.login} size={32} className="ring-0" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[14px] font-medium">{name ? `${name} (@${invited.for.login})` : `@${invited.for.login}`}</span>
+        <span className="block truncate text-[12.5px] text-muted-foreground">
+          Guest, invited · ends {dayOf(invited.ends)} · from {invited.by.name}
+        </span>
+      </span>
+      <ChoiceMenu label={`@${invited.for.login}’s level once they join`} value={LEVEL_WORDS[invited.level].name} items={GUEST_LEVEL_CHOICES.map((choice) => ({ label: choice.name, hint: choice.text, onSelect: () => onLevel(choice.level) }))} />
+      <span className="flex w-full justify-end gap-2 pl-11 max-sm:pl-0">
+        <CopyButton text={invited.link} label="Copy link" name={`Copy @${invited.for.login}’s invite link`} size="sm" />
+        <Button size="sm" aria-label={`Cancel @${invited.for.login}’s invite`} onClick={onCancel}>
+          Cancel
+        </Button>
+      </span>
+    </li>
+  );
+}
+
+/** What the box would add: someone in the organization, or a GitHub username outside it to invite as a Guest. */
+type Choice = { kind: 'person'; person: OrgPerson } | { kind: 'guest'; login: string };
+
+/**
+ * Share's one box (since 0.10.2, chosen from previews on 2026-12-16): typing matches the people of
+ * the organization who can be added, and a GitHub username nobody here has becomes 'Invite @… as a
+ * Guest', for someone who may share with Guests. A combobox with its list, by the WAI-ARIA pattern:
+ * the arrows move through the list, Enter picks, Escape closes the list (not the dialog).
+ */
+function AddBox({
+  org,
+  people,
+  access,
+  guests,
+  busy,
+  onAdd,
+  onInvite,
+}: {
+  org: string;
+  people: OrgPerson[];
+  access: NotebookAccess;
+  guests: boolean;
+  busy: boolean;
+  onAdd(person: OrgPerson, level: Level): void;
+  onInvite(login: string, level: Level): void;
+}) {
+  const id = useId();
+  const [typed, setTyped] = useState('');
+  const [chosen, setChosen] = useState<Choice>();
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
   const [level, setLevel] = useState<Level>('edit');
-  if (!people.length) {
+  const found = matching(people, typed).slice(0, 8);
+  const username = guests ? guestUsername(typed, people, access) : undefined;
+  const options: Choice[] = [...found.map((person) => ({ kind: 'person' as const, person })), ...(username ? [{ kind: 'guest' as const, login: username }] : [])];
+  const shown = open && !chosen && options.length > 0;
+  const guestPick = chosen?.kind === 'guest' || (chosen?.kind === 'person' && chosen.person.role === 'guest');
+  const choices = guestPick ? GUEST_LEVEL_CHOICES : LEVEL_CHOICES;
+  const kept = guestPick ? (lower(level, GUEST_MOST) ?? 'view') : level;
+
+  if (!people.length && !guests) {
     return <p className="rounded-xl bg-secondary px-3 py-2.5 text-[13px] text-muted-foreground">Everyone in {org} is listed here. To add someone new, invite them to {org} first, in People.</p>;
   }
-  const person = people.find((each) => each.id === chosen);
+  const pick = (option: Choice) => {
+    setChosen(option);
+    setTyped(option.kind === 'person' ? option.person.name : `@${option.login}`);
+    setOpen(false);
+  };
+  const submit = () => {
+    if (!chosen || busy) return;
+    if (chosen.kind === 'person') onAdd(chosen.person, kept);
+    else onInvite(chosen.login, kept);
+    setChosen(undefined);
+    setTyped('');
+  };
+  const optionId = (index: number) => `${id}-option-${index}`;
+  const placeholder = guests ? `Add from ${org}, or a GitHub username…` : `Add someone from ${org}…`;
+
   return (
-    <div className="flex items-center gap-2 max-sm:flex-wrap">
-      <select aria-label={`Someone from ${org}`} value={chosen} onChange={(event) => setChosen(event.target.value)} className="h-10 min-w-0 flex-1 rounded-xl border border-input bg-background px-3 text-[14px] outline-none focus:border-brand focus:ring-[3px] focus:ring-brand/15 max-sm:basis-full touch:h-11 touch:text-[16px]">
-        <option value="">Add someone from {org}…</option>
-        {people.map((each) => (
-          <option key={each.id} value={each.id}>
-            {each.name}
-            {each.login && each.login !== each.name ? ` (@${each.login})` : ''}
-          </option>
-        ))}
-      </select>
-      <ChoiceMenu label="Their level" value={LEVEL_WORDS[level].name} items={LEVEL_CHOICES.map((choice) => ({ label: choice.name, hint: choice.text, onSelect: () => setLevel(choice.level) }))} />
-      <Button
-        variant="primary"
-        disabled={!person}
-        onClick={() => {
-          if (!person) return;
-          onAdd(person, level);
-          setChosen('');
-        }}
-      >
-        Add
+    <div className="flex items-start gap-2 max-sm:flex-wrap">
+      <div className="relative min-w-0 flex-1 max-sm:basis-full">
+        <input
+          role="combobox"
+          aria-label={placeholder}
+          aria-expanded={shown}
+          aria-controls={`${id}-list`}
+          aria-autocomplete="list"
+          aria-activedescendant={shown ? optionId(active) : undefined}
+          data-owns-escape={shown ? '' : undefined}
+          value={typed}
+          placeholder={placeholder}
+          spellCheck={false}
+          autoCapitalize="none"
+          autoComplete="off"
+          onFocus={() => setOpen(true)}
+          onBlur={() => setOpen(false)}
+          onChange={(event) => {
+            setTyped(event.target.value);
+            setChosen(undefined);
+            setOpen(true);
+            setActive(0);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault();
+              setOpen(true);
+              if (options.length) setActive((now) => (now + (event.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length);
+            } else if (event.key === 'Enter') {
+              event.preventDefault();
+              if (shown) pick(options[Math.min(active, options.length - 1)]!);
+              else submit();
+            } else if (event.key === 'Escape' && shown) {
+              setOpen(false);
+            }
+          }}
+          className="h-10 w-full rounded-xl border border-input bg-background px-3 text-[14px] outline-none placeholder:text-muted-foreground focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:h-11 touch:text-[16px]"
+        />
+        {shown && (
+          <ul id={`${id}-list`} role="listbox" aria-label={`People in ${org}, or a GitHub username`} className="absolute inset-x-0 top-[calc(100%+6px)] z-10 max-h-64 overflow-y-auto rounded-xl border border-border bg-background p-1 shadow-pop">
+            {options.map((option, index) => (
+              <li
+                key={option.kind === 'person' ? option.person.id : `@${option.login}`}
+                id={optionId(index)}
+                role="option"
+                aria-selected={index === active}
+                // Kept from taking focus from the box, so the list stays open while it is pressed.
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseEnter={() => setActive(index)}
+                onClick={() => pick(option)}
+                className={cn('flex min-h-10 cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-[13.5px] touch:min-h-11', index === active && 'bg-muted')}
+              >
+                {option.kind === 'person' ? (
+                  <>
+                    <Face name={option.person.name} login={option.person.login} size={24} className="ring-0" />
+                    <span className="min-w-0 flex-1 truncate font-medium">{option.person.name}</span>
+                    <span className="shrink-0 text-[12px] text-muted-foreground">
+                      {ROLE_WORDS[option.person.role]} of {org}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="grid size-6 shrink-0 place-items-center rounded-full bg-brand-soft text-brand" aria-hidden="true">
+                      <Mail className="size-3.5" />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">
+                      Invite <strong className="font-semibold">@{option.login}</strong> as a Guest
+                    </span>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <ChoiceMenu label="Their level" value={LEVEL_WORDS[kept].name} items={choices.map((choice) => ({ label: choice.name, hint: choice.text, onSelect: () => setLevel(choice.level) }))} />
+      <Button variant="primary" disabled={!chosen || busy} onClick={submit}>
+        {busy ? 'Inviting…' : chosen?.kind === 'guest' ? 'Invite' : 'Add'}
       </Button>
     </div>
   );
@@ -228,7 +424,8 @@ function AddPeople({ org, people, onAdd }: { org: string; people: OrgPerson[]; o
 /** A notebook of your own: yours alone, with the way to work on it with others. */
 function OnlyYou({ card }: { card: NotebookCard }) {
   const orgs = useShelf((state) => state.orgs);
-  const movable = spacesToMakeIn(orgs).length > 1;
+  const me = useShelf((state) => state.me);
+  const movable = spacesToMakeIn(orgs, me).length > 1;
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-start gap-3 rounded-xl bg-secondary p-3.5">

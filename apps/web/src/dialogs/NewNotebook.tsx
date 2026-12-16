@@ -26,7 +26,8 @@ export function NewNotebook({ onClose }: { onClose(): void }) {
   const github = useShelf((state) => state.me?.github);
   const orgs = useShelf((state) => state.orgs);
   const here = useHere();
-  const spaces = spacesToMakeIn(orgs);
+  const me = useShelf((state) => state.me);
+  const spaces = spacesToMakeIn(orgs, me);
   const [where, setWhere] = useState<Here>(() => spaces.find((space) => key(space) === key(here)) ?? { kind: 'person' });
   // An organization whose Owners and Admins alone make notebooks (since 0.10.0): the dialog says so, rather than quietly making it elsewhere.
   const notHere = here.kind === 'org' && !spaces.some((space) => key(space) === key(here)) ? here.org.name : undefined;

@@ -26,6 +26,8 @@
  * - Who may do what (since 0.10.0): a notebook's Share list, what everyone in its organization gets
  *   there and each person's own level, and an organization's Members' rules. A notebook's calls carry
  *   the person's level there to its room, which does nothing above it.
+ * - Guests (since 0.10.2): Share takes a GitHub username, which invites someone outside the
+ *   organization as a Guest of the notebook, and changes or takes back a Guest's invite there.
  *
  * Since 0.9.1 many people sign in, so every request first asks the library, in one call, whether
  * its session still stands and what its person may reach (library.ts, session): someone who signed
@@ -40,7 +42,9 @@ import {
   type AgentConnection,
   type AgentsData,
   type HomeData,
+  type Level,
   MAX_INVITES_AT_ONCE,
+  type NotebookAccess,
   type Me,
   type OrgInvite,
   type OrgPeople,
@@ -63,8 +67,9 @@ import type { Env, Served } from './env.js';
 import { type Account, Budget, GitHubApp, appSettingsUrl, findAccount } from './github.js';
 import { inviteLink } from './invite.js';
 import { fingerprint, newKey } from './keys.js';
-import { type InviteView, type SessionCheck, mayEnter } from './library.js';
+import { type AccessView, type InviteView, type SessionCheck, mayEnter } from './library.js';
 import type { InviteRecord, Invitee } from './orgs.js';
+import type { SharedNotebook } from '@inklog/core';
 import { SESSION_COOKIE, type Session, clearCookie, readSession } from './session.js';
 import { githubWeb, grantsOf } from './sign-in.js';
 
@@ -118,6 +123,8 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     id: user,
     owner,
     ...(env.OWNER_NAME ? { ownerName: env.OWNER_NAME } : {}),
+    // Only a Guest here (since 0.10.2): the app takes them to what is shared with them.
+    ...(check.guest ? { guest: true } : {}),
   };
 
   if (path.startsWith('/api/n/') || path.startsWith('/api/o/')) return notebookCall(request, path, env, check);
@@ -265,20 +272,33 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
   }
   // Who may do what in a notebook (since 0.10.0): its Share list, for anyone who can see it; what
   // everyone in its organization gets, or one person's own level (null takes it back), for Full access.
+  // Since 0.10.2 a GitHub username outside its organization invites a Guest of it, and `invite`
+  // changes a Guest's invite there (a level, or null to take the notebook off it).
   const access = /^\/api\/notebooks\/([^/]+)\/access$/.exec(path);
-  if (access && method === 'GET') return json(await library(env).accessList(user, decodeURIComponent(access[1]!)));
+  if (access && method === 'GET') return json(await shareList(env, check, await library(env).accessList(user, decodeURIComponent(access[1]!))));
   if (access && method === 'POST') {
     const room = decodeURIComponent(access[1]!);
-    const { members, person: target, level } = await body<{ members?: unknown; person?: unknown; level?: unknown }>(request);
+    const { members, person: target, username, invite, level } = await body<{ members?: unknown; person?: unknown; username?: unknown; invite?: unknown; level?: unknown }>(request);
     if (members !== undefined) {
       if (!isMembersGet(members)) throw new Error('Send what everyone gets as edit, view or none.');
       await library(env).setMembers(user, room, members);
-      return json(await library(env).accessList(user, room));
+      return json(await shareList(env, check, await library(env).accessList(user, room)));
+    }
+    if (level !== null && !isLevel(level)) throw new Error('Send the level as view, edit, review or full, or null to take it back.');
+    if (typeof invite === 'string' && invite) return json(await shareList(env, check, await library(env).shareInvite(user, room, invite, level)));
+    if (typeof username === 'string') {
+      const login = username.trim().replace(/^@/, '');
+      if (!isGitHubLogin(login)) throw new Error(`“${username.trim()}” isn’t a GitHub username: those have only letters, digits and single hyphens.`);
+      if (level === null) throw new Error('Choose their level.');
+      // Asked first, so nobody who may not share it with Guests can make Quillipi look people up on GitHub.
+      await library(env).mayShareWithGuestsIn(user, room);
+      const invitee = await lookUp(env, login);
+      const { access: list } = await library(env).shareWith(user, room, invitee, level as Level);
+      return json(list ? await shareList(env, check, list) : { gone: true });
     }
     if (typeof target !== 'string' || !target) throw new Error('Say whose access to change.');
-    if (level !== null && !isLevel(level)) throw new Error('Send the level as view, edit, review or full, or null to take it back.');
     const list = await library(env).grant(user, room, target, level);
-    return json(list ?? { gone: true });
+    return json(list ? await shareList(env, check, list) : { gone: true });
   }
   const archive = /^\/api\/notebooks\/([^/]+)\/archive$/.exec(path);
   if (archive && method === 'POST') {
@@ -408,13 +428,26 @@ async function notebookCall(request: Request, path: string, env: Env, { opened, 
 /** The header that names a notebook's address now, on the answer to a call made by an older one. */
 export const ADDRESS_HEADER = 'quillipi-address';
 
-/** An invite as People shows it, with its signed link. */
-async function orgInvite(env: Env, invite: InviteRecord, byName: string): Promise<OrgInvite> {
+/**
+ * A notebook's Share list as the app gets it (since 0.10.2): each Guest's invite with its signed
+ * link, and for the owner, while the GitHub App is private and a Guest waits, where to make it public.
+ */
+async function shareList(env: Env, check: SessionCheck, view: AccessView): Promise<NotebookAccess> {
+  const { invited, ...rest } = view;
+  if (!invited?.length) return rest;
+  const links = await Promise.all(invited.map(async ({ version, ...invite }) => ({ ...invite, link: await inviteLink(env as Served, { id: invite.id, version }) })));
+  const app = check.standing === 'owner' ? await privateApp(env) : undefined;
+  return { ...rest, invited: links, ...(app ? { githubApp: app } : {}) };
+}
+
+/** An invite as People shows it, with its signed link, and a Guest's notebooks that the person looking may see (since 0.10.2). */
+async function orgInvite(env: Env, invite: InviteRecord & { shared?: SharedNotebook[] }, byName: string): Promise<OrgInvite> {
   return {
     id: invite.id,
     kind: invite.kind,
     ...(invite.kind === 'person' && invite.person && invite.login ? { for: { id: invite.person, login: invite.login, ...(invite.name ? { name: invite.name } : {}) } } : {}),
     role: invite.role,
+    ...(invite.shared?.length ? { notebooks: invite.shared } : {}),
     made: invite.made,
     ends: invite.ends,
     by: { id: invite.by, name: byName },
@@ -423,9 +456,17 @@ async function orgInvite(env: Env, invite: InviteRecord, byName: string): Promis
   };
 }
 
-/** An invite waiting for the person signed in, as Home shows it. */
-async function waitingInvite(env: Env, { invite, org, by }: InviteView): Promise<WaitingInvite> {
-  return { id: invite.id, org: { id: org.id, slug: org.slug, name: org.name, colour: org.colour }, role: invite.role, by, ends: invite.ends, link: await inviteLink(env as Served, invite) };
+/** An invite waiting for the person signed in, as Home shows it: a Guest's with its notebooks, which the invite names to them (since 0.10.2). */
+async function waitingInvite(env: Env, { invite, org, by, notebooks }: InviteView): Promise<WaitingInvite> {
+  return {
+    id: invite.id,
+    org: { id: org.id, slug: org.slug, name: org.name, colour: org.colour },
+    role: invite.role,
+    ...(notebooks?.length ? { notebooks: notebooks.map(({ title, level }) => ({ title, level })) } : {}),
+    by,
+    ends: invite.ends,
+    link: await inviteLink(env as Served, invite),
+  };
 }
 
 /** How long what GitHub said of the App's visibility holds: a private one is asked again soon, since its owner is about to change it. */

@@ -22,9 +22,15 @@
  * gets a Connect your AI card on top of the organization's Home (chosen from previews on
  * 2026-12-12); invites waiting for you show on every Home; and your own Home, empty, says your
  * notebooks there are yours alone.
+ *
+ * Since 0.10.2 a Guest's view of an organization's Home (chosen from previews on 2026-12-16): only
+ * the notebooks shared with them, each with their level; its band says they are a Guest and how many
+ * notebooks are shared with them, with no people, Invite, Settings or New notebook, and a ··· that
+ * holds Leave. Someone who is only a Guest here has no Home of their own: opening Quillipi takes them
+ * to the first organization that shared notebooks with them.
  */
-import { type NotebookCard, type Org, type OrgPerson, type RecentEdit, type SectionMark, type WaitingInvite, canInOrg } from '@inklog/core';
-import { ArrowUpDown, Check, ChevronDown, ChevronRight, Ellipsis, FileText, Mail, Plus, Search, Sparkles, UserPlus, X } from 'lucide-react';
+import { LEVEL_WORDS, type NotebookCard, type Org, type OrgPerson, type RecentEdit, type SectionMark, type WaitingInvite, canInOrg } from '@inklog/core';
+import { ArrowUpDown, Check, ChevronDown, ChevronRight, Ellipsis, FileText, LogOut, Mail, Plus, Search, Sparkles, UserPlus, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Notice, Problem } from '../App';
 import { api } from '../api';
@@ -34,7 +40,7 @@ import { cn } from '../lib/cn';
 import { listed } from '../makers';
 import { type NotebookOrder, backups, getStarted, madeByAgent, plural, sortNotebooks } from '../news';
 import { useHere, SpaceChip } from '../frame/SpaceSwitcher';
-import { href, useRoute } from '../router';
+import { href, navigate, useRoute } from '../router';
 import { type Here, addressOf, inSpace, orgLine, placesToMove, spaceName } from '../spaces';
 import { loadHome, useShelf } from '../store';
 import { Button, ButtonLink, buttonStyles } from '../ui/Button';
@@ -45,6 +51,7 @@ import { NotebookFolder } from '../ui/NotebookFolder';
 import { NotebookTile } from '../ui/NotebookTile';
 import { OrgTile } from '../ui/SpaceTile';
 import { GetStarted } from './GetStarted';
+import { LeaveOrg } from './OrgSettings';
 import { Settings as SettingsIcon, FolderInput } from 'lucide-react';
 
 export function Home() {
@@ -63,7 +70,13 @@ export function Home() {
   const route = useRoute();
   const orgs = useShelf((state) => state.orgs);
   const me = useShelf((state) => state.me);
+  // Only a Guest here, with no notebook of their own: their Home is the first organization that shared with them (since 0.10.2).
+  const away = loaded && here.kind === 'person' && me?.guest === true && orgs.length > 0 && !cards.some((card) => inSpace(card, here));
+  useEffect(() => {
+    if (away) navigate({ page: 'home', org: orgs[0]!.slug }, { replace: true });
+  }, [away]);
   if (error) return <Problem error={error} />;
+  if (away) return <Notice>Opening…</Notice>;
   // An organization's Home once you are known to be in it.
   if (route.page === 'home' && route.org && !orgs.some((org) => org.slug === route.org)) {
     return loaded ? (
@@ -119,6 +132,7 @@ export function Home() {
  * organization its band takes its colour, says its plan and who is in it, and leads to its Settings.
  */
 function SpaceBand({ here }: { here: Here }) {
+  const guest = useShelf((state) => state.me?.guest === true);
   if (here.kind === 'person') {
     return (
       <Band>
@@ -130,13 +144,16 @@ function SpaceBand({ here }: { here: Here }) {
           <span aria-current="page">Home</span>
         </nav>
         <span className="flex-1" />
-        <Button variant="primary" onClick={create}>
-          <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" /> New notebook
-        </Button>
+        {!guest && (
+          <Button variant="primary" onClick={create}>
+            <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" /> New notebook
+          </Button>
+        )}
       </Band>
     );
   }
   const { org } = here;
+  if (org.role === 'guest') return <GuestBand org={org} />;
   return (
     <Band className="relative overflow-hidden" style={{ background: `linear-gradient(90deg, color-mix(in srgb, ${org.colour} 13%, var(--surface)), color-mix(in srgb, ${org.colour} 4%, var(--surface)) 60%)` }}>
       <span className="absolute inset-y-0 left-0 w-1" style={{ background: org.colour }} aria-hidden="true" />
@@ -163,6 +180,41 @@ function SpaceBand({ here }: { here: Here }) {
           <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" /> New notebook
         </Button>
       )}
+    </Band>
+  );
+}
+
+/**
+ * An organization's band for a Guest (since 0.10.2): its colour and name, that they are a Guest and
+ * how many notebooks are shared with them, and a ··· holding Leave; no people, Invite, Settings or New
+ * notebook, which are for its own people.
+ */
+function GuestBand({ org }: { org: Org }) {
+  const shared = useShelf((state) => state.cards.filter((card) => !card.archived && inSpace(card, { kind: 'org', org })).length);
+  const [leaving, setLeaving] = useState(false);
+  return (
+    <Band className="relative overflow-hidden" style={{ background: `linear-gradient(90deg, color-mix(in srgb, ${org.colour} 13%, var(--surface)), color-mix(in srgb, ${org.colour} 4%, var(--surface)) 60%)` }}>
+      <span className="absolute inset-y-0 left-0 w-1" style={{ background: org.colour }} aria-hidden="true" />
+      <nav aria-label="Where you are" className="flex min-w-0 items-center gap-1.5 text-[14px] font-medium">
+        <SpaceChip here={{ kind: 'org', org }} />
+        <span className="text-muted-foreground" aria-hidden="true">
+          /
+        </span>
+        <span aria-current="page">Home</span>
+      </nav>
+      <span className="truncate text-[12.5px] text-muted-foreground max-sm:hidden">{orgLine(org, shared)}</span>
+      {/* On a phone the line is shorter, so a Guest still sees that they are one. */}
+      <span className="truncate text-[12.5px] text-muted-foreground sm:hidden">{orgLine(org)}</span>
+      <span className="flex-1" />
+      <MenuButton
+        label={`More for ${org.name}`}
+        align="end"
+        className={cn(buttonStyles({ variant: 'outline' }), 'w-10 px-0 touch:w-11')}
+        items={[{ label: `Leave ${org.name}…`, hint: 'The notebooks shared with you go from your sight', icon: <LogOut />, danger: true, onSelect: () => setLeaving(true) }]}
+      >
+        <Ellipsis className="size-4" aria-hidden="true" />
+      </MenuButton>
+      {leaving && <LeaveOrg org={org} onClose={() => setLeaving(false)} />}
     </Band>
   );
 }
@@ -213,7 +265,21 @@ function InvitesWaiting() {
         <div key={invite.id} className="flex items-center gap-3 rounded-[18px] border border-brand-tint bg-brand-soft px-4 py-3 max-sm:flex-wrap">
           <OrgTile org={invite.org} size={34} />
           <p className="min-w-0 flex-1 text-[13.5px] leading-snug">
-            <strong className="font-semibold">{invite.by}</strong> invited you to join <strong className="font-semibold">{invite.org.name}</strong>, as {invite.role === 'admin' ? 'an Admin' : 'a Member'}.
+            {invite.role === 'guest' && invite.notebooks?.length ? (
+              <>
+                <strong className="font-semibold">{invite.by}</strong> shared {invite.notebooks.map((notebook, index) => (
+                  <span key={notebook.title}>
+                    {index > 0 && (index === invite.notebooks!.length - 1 ? ' and ' : ', ')}
+                    <strong className="font-semibold">{notebook.title}</strong> ({LEVEL_WORDS[notebook.level].name})
+                  </span>
+                ))}{' '}
+                with you, in <strong className="font-semibold">{invite.org.name}</strong>, as a Guest.
+              </>
+            ) : (
+              <>
+                <strong className="font-semibold">{invite.by}</strong> invited you to join <strong className="font-semibold">{invite.org.name}</strong>, as {invite.role === 'admin' ? 'an Admin' : 'a Member'}.
+              </>
+            )}
           </p>
           <ButtonLink href={invite.link} variant="primary">
             <Mail className="size-4" aria-hidden="true" /> Open the invite
@@ -300,9 +366,11 @@ function EmptyYours() {
             <OrgTile org={org} size={20} /> Open {org.name}
           </ButtonLink>
         ))}
-        <Button variant="primary" onClick={create}>
-          <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" /> New notebook
-        </Button>
+        {!me?.guest && (
+          <Button variant="primary" onClick={create}>
+            <Plus className="size-4" strokeWidth={2.2} aria-hidden="true" /> New notebook
+          </Button>
+        )}
       </div>
     </section>
   );
@@ -319,6 +387,15 @@ function EmptyOrg({ here }: { here: Extract<Here, { kind: 'org' }> }) {
   // Its Owners and Admins see every notebook in it; anyone else, those open to them.
   const all = org.role === 'owner' || org.role === 'admin';
   const make = canInOrg(org.role, 'make notebooks', org.rules);
+  if (org.role === 'guest') {
+    return (
+      <section aria-label={`No notebooks shared with you in ${org.name} now`} className="grid place-items-center rounded-[24px] border border-dashed border-border px-6 py-14 text-center">
+        <OrgTile org={org} size={56} />
+        <h2 className="mt-4 text-[18px] font-semibold tracking-[-0.015em]">No notebooks shared with you in {org.name} now</h2>
+        <p className="mt-1.5 max-w-md text-[14px] leading-relaxed text-muted-foreground">As a Guest you see only the notebooks someone in {org.name} shares with you. They show here as soon as one is.</p>
+      </section>
+    );
+  }
   return (
     <section aria-label={`${org.name} has no notebooks ${all ? '' : 'for you '}yet`} className="grid place-items-center rounded-[24px] border border-dashed border-border px-6 py-14 text-center">
       <OrgTile org={org} size={56} />
@@ -524,7 +601,9 @@ function NotebookCardFolder({ card, deep, here }: { card: NotebookCard; deep: bo
   const orgs = useShelf((state) => state.orgs);
   // Move to… and Archive, for people with Full access to it (since 0.10.0); Move to… once there is somewhere else to go.
   const manage = mayManage(card);
-  const elsewhere = placesToMove(card, orgs).length > 0;
+  const elsewhere = placesToMove(card, orgs, me).length > 0;
+  // A Guest sees their level on each notebook shared with them (since 0.10.2).
+  const guest = here.kind === 'org' && here.org.role === 'guest' && card.access ? LEVEL_WORDS[card.access.level].name : undefined;
   const summary = card.summary;
   const byAgent = summary?.agentCommits.some((commit) => lastVisit === undefined || commit.at > lastVisit) ?? false;
   const newFromChat = card.from === 'new' && madeByAgent(card, me?.name) && Date.now() - card.createdAt < 24 * 60 * 60 * 1000;
@@ -543,7 +622,7 @@ function NotebookCardFolder({ card, deep, here }: { card: NotebookCard; deep: bo
         </span>
       ) : (
         <span className="truncate">
-          {plural(summary.sections, 'section')} · {plural(summary.commits, 'commit')}
+          {guest ? `${guest} · ${plural(summary.sections, 'section')}` : `${plural(summary.sections, 'section')} · ${plural(summary.commits, 'commit')}`}
         </span>
       )}
       {newFromChat && !summary.held && !summary.uncommitted && <AgentMark label={`Made by ${card.createdBy}`} className="text-[10px]" />}

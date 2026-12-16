@@ -12,15 +12,15 @@
  *                 or the organization's address and its name (`acme/roadmap`), which is
  *                 /o/acme/n/roadmap in the app
  */
-import type { OrgRules } from './access.js';
+import type { Level, OrgRules } from './access.js';
 
 /** A person's own notebooks, by their GitHub account's number, or an organization's, by its permanent ID. */
 export type Space = { kind: 'person'; id: string } | { kind: 'org'; id: string };
 
 /**
  * A person's role in an organization (TD6). T2a had Owners only, each organization's maker; T2b
- * brings Admins and Members with invites; T3a what each may do in each notebook (access.ts); Guests
- * come with T3b's sharing.
+ * brings Admins and Members with invites; T3a what each may do in each notebook (access.ts); T3b
+ * (0.10.2) Guests, from outside it, who see only the notebooks shared with them.
  */
 export type OrgRole = 'owner' | 'admin' | 'member' | 'guest';
 
@@ -43,6 +43,26 @@ export type InviteRole = 'admin' | 'member';
 
 export function isInviteRole(value: unknown): value is InviteRole {
   return value === 'admin' || value === 'member';
+}
+
+/**
+ * What a waiting invite makes someone (since 0.10.2): a Member or an Admin, from Invite, or a Guest
+ * of the notebooks shared with them by username, from those notebooks' Share.
+ */
+export type InviteAs = InviteRole | 'guest';
+
+export function isInviteAs(value: unknown): value is InviteAs {
+  return isInviteRole(value) || value === 'guest';
+}
+
+/** A notebook shared with someone as a Guest, as People, the invites and the invite page list it (since 0.10.2). */
+export interface SharedNotebook {
+  /** Its room, which never changes, and its address and title now. */
+  room: string;
+  address: string;
+  title: string;
+  /** Their level there. */
+  level: Level;
 }
 
 /** How long an invite waits, by username or by link, before it ends (TD5). */
@@ -83,8 +103,10 @@ export interface Org {
   colour: string;
   /** The role of the person it is shown to. */
   role: OrgRole;
-  /** How many people are in it. */
+  /** How many people are in it, its Guests apart (since 0.10.2; before, everyone, when nobody was a Guest). */
   members: number;
+  /** How many Guests are in it (since 0.10.2). */
+  guests: number;
   plan: OrgPlan;
   made: number;
   /** What its Members may do, which its Owners and Admins choose (since 0.10.0); everyone in it sees them. */
@@ -134,7 +156,13 @@ export interface AuditEntry {
     | 'notebook unshared'
     | 'org rules'
     | 'notebook archived'
-    | 'notebook unarchived';
+    | 'notebook unarchived'
+    /**
+     * Since 0.10.2 (T3b): someone from outside it invited as a Guest of a notebook, with their level
+     * there; and a Guest left with no notebook shared with them, who is then no longer in it.
+     */
+    | 'guest invited'
+    | 'guest out';
   /** The organization's name, or a notebook's title, as it was then. */
   name?: string;
   /**
@@ -165,6 +193,8 @@ export interface OrgPerson {
   active?: number;
   /** How many of their AI apps and access keys can use this Quillipi now. */
   ais: number;
+  /** For a Guest (since 0.10.2): the notebooks shared with them, of those the person looking may see. */
+  notebooks?: SharedNotebook[];
 }
 
 /** An invite waiting, as People lists it for Owners and Admins (T2b). */
@@ -174,7 +204,10 @@ export interface OrgInvite {
   kind: 'person' | 'link';
   /** The account a person's invite waits for, by its number, as GitHub named it when invited. */
   for?: { id: string; login: string; name?: string };
-  role: InviteRole;
+  /** Member or Admin; or, since 0.10.2, Guest, of `notebooks`. */
+  role: InviteAs;
+  /** For a Guest's invite: the notebooks shared with them, of those the person looking may see. */
+  notebooks?: SharedNotebook[];
   made: number;
   ends: number;
   /** Who made it. */
@@ -201,7 +234,9 @@ export interface OrgPeople {
 export interface WaitingInvite {
   id: string;
   org: { id: string; slug: string; name: string; colour: string };
-  role: InviteRole;
+  /** Member or Admin; or, since 0.10.2, Guest, of `notebooks`, which they may see named since the invite is theirs. */
+  role: InviteAs;
+  notebooks?: { title: string; level: Level }[];
   /** Who invited them, by name. */
   by: string;
   ends: number;

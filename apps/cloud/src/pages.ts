@@ -5,7 +5,7 @@
  * ink), so the first page a newcomer sees is already Quillipi.
  */
 import type { ConsentDescription } from '@cloudflare/workers-oauth-provider';
-import { AI_MODES, type InviteRole, MODE_WORDS, orgInitials } from '@inklog/core';
+import { AI_MODES, type InviteAs, LEVEL_WORDS, type Level, MODE_WORDS, orgInitials } from '@inklog/core';
 
 /** Where GitHub serves people's pictures, which the invite page shows (since 0.9.1). */
 export const AVATARS = 'https://avatars.githubusercontent.com';
@@ -132,7 +132,10 @@ export interface InviteCard {
   org: { name: string; colour: string };
   /** Who sent it, by name. */
   by: string;
-  role: InviteRole;
+  /** Member or Admin; or a Guest of `notebooks` (since 0.10.2). */
+  role: InviteAs;
+  /** A Guest's notebooks and their levels, named only to the account the invite waits for, once signed in. */
+  notebooks?: readonly { title: string; level: Level }[];
   /** Where its forms post: /invite/<id>.<signature>. */
   action: string;
   /** The Quillipi's owner, whose Cloudflare and GitHub keep everything here. */
@@ -150,14 +153,28 @@ export interface InviteCard {
  * organization's notebooks or people shows before joining, so a forwarded link reveals nothing.
  * Not signed in yet, the same card offers Continue with GitHub, coming back here; signed in with
  * another account than a person's invite waits for, it says so.
+ *
+ * A Guest's invite (since 0.10.2) names the notebooks shared and the level only once the account it
+ * waits for is signed in, so a forwarded link says no more than who invited whom, to what organization.
  */
 export function invitePage(card: InviteCard): string {
   const org = escapeHtml(card.org.name);
+  const guest = card.role === 'guest';
+  const theirs = Boolean(card.you && card.for && card.for.toLowerCase() === card.you.login.toLowerCase());
   // What the role gives, as Share and People say it (since 0.10.0, when each notebook says what Members get).
-  const can = card.role === 'admin' ? `you have Full access to every one of ${org}’s notebooks and manage its people and settings, and your AIs can work there too.` : `you can work in the notebooks open to everyone in ${org}, and in those shared with you, and so can your AIs.`;
+  const can =
+    card.role === 'admin'
+      ? `you have Full access to every one of ${org}’s notebooks and manage its people and settings, and your AIs can work there too.`
+      : guest
+        ? `you see only the notebooks shared with you in ${org}, and so do your AIs.`
+        : `you can work in the notebooks open to everyone in ${org}, and in those shared with you, and so can your AIs.`;
   const tile = `<span class="org-tile" style="background: linear-gradient(145deg, color-mix(in srgb, ${cssColour(card.org.colour)} 78%, white), ${cssColour(card.org.colour)})" aria-hidden="true">${escapeHtml(orgInitials(card.org.name))}</span>`;
-  const lead = `<div class="invite">${tile}<p><strong>${escapeHtml(card.by)}</strong> invited you as ${card.role === 'admin' ? 'an <strong>Admin</strong>' : 'a <strong>Member</strong>'}: ${can}</p></div>`;
-  const keep = `<p class="note">Your own notebooks here stay yours: nobody in ${org} sees them. Everything here is kept in ${escapeHtml(card.owner)}’s Cloudflare and GitHub.</p>`;
+  const as = card.role === 'admin' ? 'an <strong>Admin</strong>' : guest ? 'a <strong>Guest</strong>' : 'a <strong>Member</strong>';
+  const lead = `<div class="invite">${tile}<p><strong>${escapeHtml(card.by)}</strong> invited you ${guest && theirs && card.notebooks?.length ? guestTo(card.notebooks, org) : `as ${as}`}: ${can}</p></div>`;
+  // A Guest has no notebooks of their own here (since 0.10.2), so only where everything is kept.
+  const keep = guest
+    ? `<p class="note">Everything here is kept in ${escapeHtml(card.owner)}’s Cloudflare and GitHub.</p>`
+    : `<p class="note">Your own notebooks here stay yours: nobody in ${org} sees them. Everything here is kept in ${escapeHtml(card.owner)}’s Cloudflare and GitHub.</p>`;
   const signOut = (label: string, quiet = true) =>
     `<form method="post" action="/signout"><input type="hidden" name="next" value="${escapeHtml(card.action)}"><button type="submit"${quiet ? ' class="quiet"' : ''}>${label}</button></form>`;
   if (!card.you) {
@@ -190,7 +207,7 @@ export function invitePage(card: InviteCard): string {
     <div class="account">${face}<span>Joining as <strong>@${escapeHtml(card.you.login)}</strong></span><span class="grow"></span>${signOut('Not you?')}</div>
     <form method="post" action="${escapeHtml(card.action)}">
       <div class="actions stack">
-        <button type="submit" name="decision" value="join" class="primary">Join ${org}</button>
+        <button type="submit" name="decision" value="join" class="primary">${guest ? 'Join as a Guest' : `Join ${org}`}</button>
         <button type="submit" name="decision" value="decline">Not now</button>
       </div>
     </form>
@@ -198,12 +215,25 @@ export function invitePage(card: InviteCard): string {
   );
 }
 
+/**
+ * Where a Guest's invite takes them, in its lead: one notebook with what they can do there ("to
+ * Roadmap in Acme, as a Guest who can edit it"), or several, each with its level.
+ */
+function guestTo(notebooks: readonly { title: string; level: Level }[], org: string): string {
+  if (notebooks.length === 1) {
+    const [only] = notebooks;
+    return `to <strong>${escapeHtml(only!.title)}</strong> in ${org}, as a <strong>Guest</strong> who ${LEVEL_WORDS[only!.level].name.toLowerCase()} it`;
+  }
+  const named = notebooks.map((each) => `<strong>${escapeHtml(each.title)}</strong> (${LEVEL_WORDS[each.level].name})`);
+  return `to ${named.slice(0, -1).join(', ')} and ${named[named.length - 1]} in ${org}, as a <strong>Guest</strong>`;
+}
+
 /** Several invites waiting for the account signed in, each to open (GET /invite). */
-export function invitesPage(invites: readonly { org: string; by: string; href: string }[]): string {
+export function invitesPage(invites: readonly { org: string; by: string; href: string; guest?: boolean }[]): string {
   return page(
     'Your invites',
     `<p>These organizations invited you. Open one to join it.</p>
-    <div class="actions stack">${invites.map((invite) => `<a href="${escapeHtml(invite.href)}">${escapeHtml(invite.org)} <span class="muted">from ${escapeHtml(invite.by)}</span></a>`).join('')}</div>`,
+    <div class="actions stack">${invites.map((invite) => `<a href="${escapeHtml(invite.href)}">${escapeHtml(invite.org)} <span class="muted">${invite.guest ? 'as a Guest, ' : ''}from ${escapeHtml(invite.by)}</span></a>`).join('')}</div>`,
   );
 }
 

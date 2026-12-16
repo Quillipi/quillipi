@@ -2,11 +2,12 @@
  * What the app shows for each level (0.10.0, step T3a of Design: Teams): the choices Share offers,
  * the calm line above a notebook you can only view, who can be added, what Share's button says, and
  * who manages a notebook. The room refuses anything above a level anyway (engine/test/levels.test.ts);
- * these are the words and choices around that.
+ * these are the words and choices around that. Since 0.10.2 Share's one box: who matches what is
+ * typed, and when it is a GitHub username to invite as a Guest.
  */
 import type { AccessPerson, NotebookAccess, NotebookCard, OrgPerson } from '@inklog/core';
 import { describe, expect, it } from 'vitest';
-import { LEVEL_CHOICES, MEMBERS_CHOICES, addable, mayManage, shareText, viewOnlyLine, whoCanGive } from '../src/levels';
+import { GUEST_LEVEL_CHOICES, LEVEL_CHOICES, MEMBERS_CHOICES, addable, guestUsername, matching, mayManage, shareText, viewOnlyLine, whoCanGive } from '../src/levels';
 
 const ME = '583231';
 const karan: AccessPerson = { id: ME, name: 'Karan Bhutak', login: 'Ki-karan', level: 'full', role: 'owner' };
@@ -29,7 +30,7 @@ describe('the choices Share offers', () => {
     expect(MEMBERS_CHOICES.map((choice) => `${choice.members}: ${choice.name}`)).toEqual(['edit: Can edit', 'view: Can view', 'none: No access']);
   });
 
-  it('adds only Members not listed yet, by name; Owners and Admins have Full access already, and Guests come with T3b', () => {
+  it('adds only Members and Guests not listed yet, by name; Owners and Admins have Full access already', () => {
     const people: OrgPerson[] = [
       { id: '9010', name: 'zara', role: 'member', joined: 1, ais: 0 },
       { id: ME, name: 'Karan Bhutak', role: 'owner', joined: 1, ais: 1 },
@@ -38,7 +39,38 @@ describe('the choices Share offers', () => {
       { id: '9003', name: 'Sana Iyer', role: 'admin', joined: 1, ais: 0 },
       { id: '9012', name: 'Gita', role: 'guest', joined: 1, ais: 0 },
     ];
-    expect(addable(people, access([karan, sana, priya])).map((person) => person.name)).toEqual(['Anil Kumar', 'zara']);
+    expect(addable(people, access([karan, sana, priya])).map((person) => person.name)).toEqual(['Anil Kumar', 'Gita', 'zara']);
+    // A Guest's levels stop at Can review (since 0.10.2).
+    expect(GUEST_LEVEL_CHOICES.map((choice) => choice.name)).toEqual(['Can view', 'Can edit', 'Can review']);
+  });
+});
+
+describe('Share’s one box (0.10.2)', () => {
+  const people: OrgPerson[] = [
+    { id: '9011', name: 'Anil Kumar', login: 'anil-k', role: 'member', joined: 1, ais: 0 },
+    { id: '9012', name: 'Gita Rao', login: 'gita', role: 'guest', joined: 1, ais: 0 },
+    { id: '9013', name: 'Kumar Das', login: 'kdas', role: 'member', joined: 1, ais: 0 },
+  ];
+
+  it('matches names and usernames as they are typed, the closest first, everyone when nothing is', () => {
+    expect(matching(people, '').map((person) => person.name)).toEqual(['Anil Kumar', 'Gita Rao', 'Kumar Das']);
+    expect(matching(people, 'kumar').map((person) => person.name)).toEqual(['Kumar Das', 'Anil Kumar']);
+    expect(matching(people, '@gita').map((person) => person.name)).toEqual(['Gita Rao']);
+    expect(matching(people, 'anil-k').map((person) => person.name)).toEqual(['Anil Kumar']);
+    expect(matching(people, 'zzz')).toEqual([]);
+  });
+
+  it('offers to invite a GitHub username as a Guest only when nobody listed, to add or invited has it', () => {
+    const invited = { id: 'k2m4p6q8', for: { id: '9020', login: 'lee-m' }, level: 'view' as const, ends: 1, by: { id: ME, name: 'Karan Bhutak' }, link: 'https://x/invite/k2m4p6q8.sig' };
+    const list = access([karan, priya], { invited: [invited] });
+    expect(guestUsername('@sana-k', people, list)).toBe('sana-k');
+    expect(guestUsername('  sana-k ', people, list)).toBe('sana-k');
+    expect(guestUsername('Gita', people, list)).toBeUndefined();
+    expect(guestUsername('PRIYA', people, list)).toBeUndefined();
+    expect(guestUsername('lee-m', people, list)).toBeUndefined();
+    expect(guestUsername('not a name', people, list)).toBeUndefined();
+    expect(guestUsername('-bad', people, list)).toBeUndefined();
+    expect(guestUsername('', people, list)).toBeUndefined();
   });
 });
 

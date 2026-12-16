@@ -78,16 +78,17 @@ export class FakeCloud {
     return {
       LIBRARY: {
         idFromName: (name: string) => name,
-        get: () => ({
-          ...libraryStub(library),
-          settings: async () => {
-            this.settingsAsked++;
-            return library.settings();
-          },
-          settingsView: async () => library.settingsView(this.options.worker ?? {}),
-        }),
+        get: () =>
+          remote({
+            ...libraryStub(library),
+            settings: async () => {
+              this.settingsAsked++;
+              return library.settings();
+            },
+            settingsView: async () => library.settingsView(this.options.worker ?? {}),
+          }),
       },
-      NOTEBOOK: { idFromName: (name: string) => name, get: (id: string) => this.stub(id) },
+      NOTEBOOK: { idFromName: (name: string) => name, get: (id: string) => remote(this.stub(id)) },
     };
   }
 
@@ -162,6 +163,25 @@ export class FakeCloud {
   }
 }
 
+/**
+ * Calls to another object, as Cloudflare makes them: an Error thrown there arrives as a plain
+ * Error with the same message, its class lost, so the Worker can't tell a refusal by its class
+ * here either (since 0.10.2). Anything else thrown arrives as it was.
+ */
+function remote<T extends object>(stub: T): T {
+  const calls = Object.entries(stub).map(([name, method]) => [
+    name,
+    async (...args: unknown[]) => {
+      try {
+        return await (method as (...args: unknown[]) => unknown)(...args);
+      } catch (error) {
+        throw error instanceof Error ? new Error(error.message) : error;
+      }
+    },
+  ]);
+  return Object.fromEntries(calls) as T;
+}
+
 /** The library as the Worker reaches it: every call answered later, as a call to another object is. */
 function libraryStub(library: Library) {
   return {
@@ -169,6 +189,7 @@ function libraryStub(library: Library) {
     route: async (name?: string, withDirectory?: boolean, caller?: Parameters<Library['route']>[2]) => library.route(name, withDirectory, caller),
     actorFor: async (caller: Parameters<Library['actorFor']>[0]) => library.actorFor(caller),
     access: async (caller: Parameters<Library['access']>[0]) => library.access(caller),
+    admit: async (caller: Parameters<Library['admit']>[0]) => library.admit(caller),
     signedIn: async (...args: Parameters<Library['signedIn']>) => library.signedIn(...args),
     setRights: async (...args: Parameters<Library['setRights']>) => library.setRights(...args),
     rights: async (limit?: number, person?: string) => library.rights(limit, person),
@@ -202,6 +223,10 @@ function libraryStub(library: Library) {
     setMembers: (...args: Parameters<Library['setMembers']>) => library.setMembers(...args),
     grant: (...args: Parameters<Library['grant']>) => library.grant(...args),
     setRules: async (...args: Parameters<Library['setRules']>) => library.setRules(...args),
+    // Guests (since 0.10.2)
+    mayShareWithGuestsIn: async (...args: Parameters<Library['mayShareWithGuestsIn']>) => library.mayShareWithGuestsIn(...args),
+    shareWith: (...args: Parameters<Library['shareWith']>) => library.shareWith(...args),
+    shareInvite: async (...args: Parameters<Library['shareInvite']>) => library.shareInvite(...args),
     visit: async (person: string) => library.visit(person),
     archive: async (id: string, archived: boolean, person?: string) => library.archive(id, archived, person),
     setDefault: async (id: string, person?: string) => library.setDefault(id, person),

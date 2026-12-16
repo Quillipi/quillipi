@@ -155,7 +155,9 @@ describe('roles, removal and leaving', () => {
     await expect(library.setRole(ravi.id, org.id, priya.id, 'owner')).rejects.toThrow('Only an Owner of Acme can change who its Owners are.');
     await expect(library.setRole(ravi.id, org.id, OWNER, 'admin')).rejects.toThrow('Only an Owner of Acme can change who its Owners are.');
     await expect(library.setRole(OWNER, org.id, OWNER, 'admin')).rejects.toThrow('You are Acme’s only Owner. Make someone else an Owner first.');
-    await expect(library.setRole(OWNER, org.id, priya.id, 'guest')).rejects.toThrow('Choose Owner, Admin or Member.');
+    // A Guest sees only what is shared with them by name (since 0.10.2): Priya has nothing of her own yet.
+    await expect(library.setRole(OWNER, org.id, priya.id, 'guest')).rejects.toThrow('Priya Shah has no notebook in Acme shared with them by name, so as a Guest they’d see nothing.');
+    await expect(library.setRole(OWNER, org.id, priya.id, 'visitor' as never)).rejects.toThrow('Choose Owner, Admin, Member or Guest.');
     await library.setRole(OWNER, org.id, priya.id, 'owner');
     expect(await library.setRole(OWNER, org.id, OWNER, 'admin')).toMatchObject({ role: 'admin' });
     expect(library.auditLog(priya.id, org.id)[0]).toMatchObject({ what: 'role changed', about: { id: OWNER, name: 'The Octocat' }, was: 'owner', now: 'admin' });
@@ -327,8 +329,8 @@ describe('a notebook’s old address (T2a’s live check)', () => {
 
 describe('the library’s storage 3 (0.9.1)', () => {
   it('moves a library from 0.9.0 forward: the owner’s default, last visit, instructions and AIs’ log become theirs by number', () => {
-    // 0.10.0 raised it again, to 4 (access.test.ts in this folder); this move still runs on the way.
-    expect(LIBRARY_STORAGE).toBe(4);
+    // 0.10.0 and 0.10.2 raised it again, to 4 and 5 (access.test.ts and guests.test.ts in this folder); this move still runs on the way.
+    expect(LIBRARY_STORAGE).toBe(5);
     const sql = nodeSql();
     // As 0.9.0 left it, in what this cares about.
     sql.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
@@ -341,7 +343,7 @@ describe('the library’s storage 3 (0.9.1)', () => {
     sql.exec('INSERT INTO rights (at, entry) VALUES (5, ?)', JSON.stringify({ at: 5, connection: 'c1', ai: 'Claude', what: 'connected' }));
     const library = new Library(sql, { rooms: { create: async () => 'made', adopt: async () => '' } });
     library.keepSettings(SETTINGS);
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('4');
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('5');
     expect(library.instructions(OWNER)).toBe('Write completely.');
     expect(library.rights(20, OWNER).map((change) => change.ai)).toEqual(['Claude']);
     expect(sql.exec("SELECT value FROM settings WHERE key = 'default'").toArray()).toEqual([]);

@@ -3,18 +3,19 @@
  * space you are in, at the top of the rail, as Slack keeps its workspace. Pressed, it lists your own
  * notebooks and each organization you are in, with your role and how many people are in it, then
  * Make an organization, for the Quillipi's owner. Choosing one opens its Home; Home, the panel and
- * New notebook follow it.
+ * New notebook follow it. A Guest sees 'Guest' alone under an organization's name, and someone who
+ * is only a Guest here has no row of their own notebooks (since 0.10.2).
  *
  * On a phone the rail is a bar along the bottom, so the same list opens as a sheet from the space's
  * name on Home's band (SpaceChip).
  */
-import { type Org, ROLE_WORDS } from '@inklog/core';
+import type { Org } from '@inklog/core';
 import { Check, ChevronsUpDown, Plus } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { type ReactNode, useState } from 'react';
 import { cn } from '../lib/cn';
 import { navigate, useRoute } from '../router';
-import { type Here, homeOf, lastSpace, rememberSpace, spaceHere, spaceName } from '../spaces';
+import { type Here, homeOf, lastSpace, orgRoleLine, rememberSpace, spaceHere, spaceName } from '../spaces';
 import { useShelf } from '../store';
 import { Dialog } from '../ui/Dialog';
 import { OrgTile, PersonTile } from '../ui/SpaceTile';
@@ -109,6 +110,8 @@ export function SpaceChip({ here, children }: { here: Here; children?: ReactNode
 function SpaceList({ here, onDone }: { here: Here; onDone(): void }) {
   const orgs = useShelf((state) => state.orgs);
   const me = useShelf((state) => state.me);
+  // Only a Guest here has no space of their own, unless notebooks of theirs are still in it (since 0.10.2).
+  const own = useShelf((state) => !state.me?.guest || state.cards.some((card) => card.space?.kind !== 'org'));
   const go = (space: Here) => {
     onDone();
     rememberSpace(space.kind === 'org' ? space.org.slug : undefined);
@@ -117,7 +120,7 @@ function SpaceList({ here, onDone }: { here: Here; onDone(): void }) {
   return (
     <div className="flex flex-col">
       <ul aria-label="Spaces" className="scroll-quiet flex max-h-[min(60vh,420px)] flex-col gap-0.5 overflow-y-auto">
-        <Row current={here.kind === 'person'} onClick={() => go({ kind: 'person' })} tile={<PersonTile size={30} />} title="Your notebooks" text={me?.name ?? me?.login ?? 'Only you'} />
+        {own && <Row current={here.kind === 'person'} onClick={() => go({ kind: 'person' })} tile={<PersonTile size={30} />} title="Your notebooks" text={me?.name ?? me?.login ?? 'Only you'} />}
         {orgs.map((org: Org) => (
           <Row
             key={org.id}
@@ -125,7 +128,7 @@ function SpaceList({ here, onDone }: { here: Here; onDone(): void }) {
             onClick={() => go({ kind: 'org', org })}
             tile={<OrgTile org={org} size={30} />}
             title={org.name}
-            text={`${ROLE_WORDS[org.role]} · ${org.members === 1 ? 'just you' : `${org.members} people`}`}
+            text={orgRoleLine(org)}
           />
         ))}
       </ul>

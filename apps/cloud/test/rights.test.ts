@@ -152,9 +152,9 @@ describe('what a connection may do, in the library', () => {
     const { library } = await shelf(undefined, sql);
     expect(library.access(chatgpt)).toMatchObject({ mode: 'edit' });
     expect(library.keys(OWNER)).toEqual([expect.objectContaining({ id: 'n8nkey22', mode: 'read' })]);
-    // Modes alone left it at 2; 0.9.1 raised it to 3 when people could join, and 0.10.0 to 4 with who
-    // may do what in each notebook.
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '4' }]);
+    // Modes alone left it at 2; 0.9.1 raised it to 3 when people could join, 0.10.0 to 4 with who
+    // may do what in each notebook, and 0.10.2 to 5 with Guests.
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '5' }]);
     // A list it can't read gives no notebook, never every one.
     sql.exec("UPDATE connections SET notebooks = 'not json' WHERE id = 'chatgpt2'");
     expect(library.access(chatgpt)).toMatchObject({ notebooks: [] });

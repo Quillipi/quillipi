@@ -96,6 +96,13 @@ Their AIs never do more than they may, and a change reaches their open pages and
 the organization's **Settings → Notebooks** you choose what new notebooks give everyone, and
 whether Members make notebooks; in **People**, whether they invite people too.
 
+**Guests**: type someone's GitHub username in a notebook's **Share** to share it with them from
+outside your organization. They join as a Guest who sees only the notebooks shared with them, at
+most with **Can review**, and so do their AIs; they don't see your organization's people or other
+notebooks, and have no notebooks of their own here. Send them the invite's link from Share; it
+works only for their GitHub account, for 7 days. Each organization has room for 10 Guests during
+early access, apart from its 10 people, and **Settings → People** lists them with their notebooks.
+
 ## Access keys, for scripts and agents
 
 Some AIs can't open a browser to sign in: an agent built on OpenAI's or Anthropic's API, n8n, a

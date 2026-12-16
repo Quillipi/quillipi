@@ -140,7 +140,7 @@ describe('levels in the library', () => {
     await expect(library.setMembers(PRIYA.id, roadmap.id, 'view')).rejects.toThrow('Only people with Full access to Roadmap change who can see it.');
     await expect(library.grant(PRIYA.id, roadmap.id, RAVI.id, 'edit')).rejects.toThrow('Only people with Full access to Roadmap change who can see it.');
     await expect(library.grant(OWNER, roadmap.id, SANA.id, 'view')).rejects.toThrow('Sana Iyer is an Admin of Acme, with Full access to every notebook in it.');
-    await expect(library.grant(OWNER, roadmap.id, '4242', 'view')).rejects.toThrow('isn’t in Acme. Invite them to Acme first.');
+    await expect(library.grant(OWNER, roadmap.id, '4242', 'view')).rejects.toThrow('isn’t in Acme. Share it with their GitHub username to invite them as a Guest, or invite them to Acme first.');
     await expect(library.grant(OWNER, roadmap.id, PRIYA.id, 'everything' as never)).rejects.toThrow('Choose Can view, Can edit, Can review, Full access, or none.');
     await expect(library.setMembers(OWNER, roadmap.id, 'all' as never)).rejects.toThrow('Choose Can edit, Can view, No access.');
     const diary = await library.create({ title: 'Diary', by: 'Priya Shah', person: PRIYA.id });
@@ -223,9 +223,12 @@ describe('moves, roles and leaving change levels at once', () => {
     expect(moved).toMatchObject({ address: 'acme/diary', members: 'view', maker: PRIYA.id, access: { level: 'full', people: 1 } });
     expect(levelOf(library, RAVI.id, diary.id)).toBe('view');
     expect(levels).toContainEqual({ room: diary.id, person: RAVI.id, level: 'view', reason: expect.any(String) });
-    // Moved back, nobody else sees it, and its levels from Acme are gone.
-    await library.move(PRIYA.id, diary.id, { kind: 'person', id: PRIYA.id });
-    expect(library.accessList(PRIYA.id, diary.id).people).toEqual([{ id: PRIYA.id, name: 'Priya Shah', login: 'priya', level: 'full' }]);
+    // Out of Acme it would leave everyone else's reach, so moving it out is for Acme's Owners and
+    // Admins (since 0.10.2): Priya, with Full access, is refused; Sana, an Admin, takes it to her own.
+    await expect(library.move(PRIYA.id, diary.id, { kind: 'person', id: PRIYA.id })).rejects.toThrow('Only Owners and Admins of Acme move its notebooks out of it.');
+    await library.move(SANA.id, diary.id, { kind: 'person', id: SANA.id });
+    expect(library.accessList(SANA.id, diary.id).people).toEqual([{ id: SANA.id, name: 'Sana Iyer', login: 'sana', level: 'full' }]);
+    expect(levelOf(library, PRIYA.id, diary.id)).toBeUndefined();
     expect(levelOf(library, RAVI.id, diary.id)).toBeUndefined();
   });
 
@@ -296,7 +299,8 @@ describe('an AI through the door, at its person’s level', () => {
 
 describe('the library’s storage 4 (0.10.0)', () => {
   it('opens a library 0.9.2 kept, giving Members of every notebook from before what they had, and 0.9.2 then refuses it', async () => {
-    expect(LIBRARY_STORAGE).toBe(4);
+    // 0.10.2 raised it again, to 5 (guests.test.ts in this folder); this move still runs on the way.
+    expect(LIBRARY_STORAGE).toBe(5);
     const sql = nodeSql();
     const make = () => new Library(sql, { rooms: { create: async () => 'made', adopt: async () => '' } });
     const before = make();
@@ -315,11 +319,11 @@ describe('the library’s storage 4 (0.10.0)', () => {
     sql.exec("UPDATE settings SET value = '3' WHERE key = 'storage'");
     const library = make();
     library.keepSettings(SETTINGS);
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('4');
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('5');
     expect(levelOf(library, PRIYA.id, 'acme-roadmap')).toBe('edit');
     expect(library.orgsOf(PRIYA.id)[0]!.rules).toEqual({ makeNotebooks: true, invite: false, newNotebooks: 'edit' });
     // 0.9.2 reads up to 3, so it changes nothing in this library.
-    expect(() => claimStorage(sql, 'settings', 3, 'Quillipi’s library')).toThrow('Quillipi’s library was saved by a newer Quillipi (storage version 4; this one reads up to 3).');
+    expect(() => claimStorage(sql, 'settings', 3, 'Quillipi’s library')).toThrow('Quillipi’s library was saved by a newer Quillipi (storage version 5; this one reads up to 3).');
   });
 });
 

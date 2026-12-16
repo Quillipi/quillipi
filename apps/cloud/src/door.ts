@@ -66,14 +66,13 @@ export const door = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (request.method !== 'POST') return Response.json({ error: 'Use POST.' }, { status: 405, headers: { allow: 'POST' } });
     const { caller, byKey } = callerOf(ctx as OAuthResourceContext<DoorProps>);
-    // What it may do, asked on every request: the tools it is shown depend on it.
+    // What it may do, asked on every request: the tools it is shown depend on it. Someone no longer
+    // in this Quillipi, or a key deleted after its check let this request in, is told why.
     let access: Access | undefined;
-    try {
-      access = typeof caller === 'string' ? undefined : await library(env).access(caller);
-    } catch (error) {
-      // A key deleted after its check let this request in.
-      if (error instanceof UserError) return Response.json({ error: 'invalid_token', error_description: error.message }, { status: 401 });
-      throw error;
+    if (typeof caller !== 'string') {
+      const admitted = await library(env).admit(caller);
+      if ('refused' in admitted) return Response.json({ error: 'invalid_token', error_description: admitted.refused }, { status: 401 });
+      access = admitted.access;
     }
     const mode = access?.mode ?? 'edit';
     // A call to a tool this connection isn't given, as from an app that kept the tools it listed

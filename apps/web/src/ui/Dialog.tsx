@@ -3,6 +3,8 @@
  * press outside closes it, and focus goes back to where it was. On a phone it is a sheet that
  * rises from the bottom edge. One that shows something it can't show again, such as a new access
  * key, isn't `dismissable`: only its own buttons close it, so a stray press can't lose what it shows.
+ * A field whose own list is open says so with `data-owns-escape` (Share's box, since 0.10.2): Escape
+ * then closes that list and leaves the dialog open.
  */
 import { X } from 'lucide-react';
 import { Dialog as Radix } from 'radix-ui';
@@ -25,13 +27,17 @@ export function Dialog({
   dismissable?: boolean;
 }) {
   const stay = (event: Event) => event.preventDefault();
+  // Radix hears Escape before the field does, so the field's own list is found by where focus is.
+  const ownEscape = (event: KeyboardEvent) => {
+    if (event.target instanceof Element && event.target.closest('[data-owns-escape]')) event.preventDefault();
+  };
   return (
     <Radix.Root open onOpenChange={(open) => !open && onClose()}>
       <Radix.Portal>
         <Radix.Overlay className="fixed inset-0 z-50 animate-fade bg-[#14111b]/45 backdrop-blur-[2px]" />
         <Radix.Content
           aria-describedby={undefined}
-          {...(dismissable ? {} : { onEscapeKeyDown: stay, onPointerDownOutside: stay, onInteractOutside: stay })}
+          {...(dismissable ? { onEscapeKeyDown: ownEscape } : { onEscapeKeyDown: stay, onPointerDownOutside: stay, onInteractOutside: stay })}
           className={cn(
             'fixed z-50 flex max-h-[calc(100dvh-32px)] w-[min(460px,calc(100vw-32px))] flex-col overflow-hidden rounded-[22px] bg-background shadow-pop outline-none',
             'top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 animate-pop',

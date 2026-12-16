@@ -157,11 +157,11 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
       if (event.type === 'connected' || event.type === 'back') catchUp();
       // Quillipi closed it on purpose: you left, were removed, or signed out everywhere (since 0.9.1),
       // or can't see it any more (since 0.10.0). Its info goes too, so the side panel neither lists
-      // its sections nor offers to change it.
+      // its sections nor offers to change it; it lists its space's notebooks instead (since 0.10.2).
       if (event.type === 'closed') {
         catchingUp?.abort();
         setClosed(event);
-        useApp.setState({ info: undefined });
+        useApp.setState({ info: undefined, ended: true });
       }
     });
     return () => {
@@ -273,11 +273,22 @@ function ClosedNotice({ closed, notebook, full, out = false }: { closed: Closed;
             Sign out
           </button>
         ) : (
-          <a href="/">Go to your Home</a>
+          <HomeLink />
         )}
       </p>
     </Notice>
   );
+}
+
+/**
+ * The way on from a page that closed (since 0.10.2, from T3a's live check): to the Home of the
+ * organization its notebook was in, while you are still in it; else to your own.
+ */
+function HomeLink() {
+  const route = useRoute();
+  const slug = orgOf(route);
+  const org = useShelf((state) => (slug ? state.orgs.find((each) => each.slug === slug) : undefined));
+  return <a href={org ? href({ page: 'home', org: org.slug }) : href({ page: 'home' })}>{org ? `Go to ${org.name}’s Home` : 'Go to your Home'}</a>;
 }
 
 /** Words this device keeps that the notebook never got, each section's with Copy (since 0.9.1). */
@@ -326,7 +337,7 @@ export function Problem({ error, full = false, notebook }: { error: Error; full?
       <Notice title="You can’t open this any more" full={full}>
         <p>{error.message}</p>
         {notebook && <Unsaved notebook={notebook} />}
-        <p>{error.signedOut ? <a href="/signin">Sign in with another account</a> : <a href={href({ page: 'home' })}>Go to your Home</a>}</p>
+        <p>{error.signedOut ? <a href="/signin">Sign in with another account</a> : <HomeLink />}</p>
       </Notice>
     );
   }

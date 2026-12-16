@@ -4,6 +4,57 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.10.2 (2026-12-16)
+
+**Guests** (Teams, step T3b): share a notebook with someone from outside your organization by
+their GitHub username, and they join as a Guest who sees only the notebooks shared with them.
+Nothing to set up. The library moves to storage version 5, so going back to 0.10.1 leaves
+Quillipi closed, saying why, until you deploy 0.10.2 again; nothing is lost.
+
+- **Share by GitHub username.** Share's box takes a name from your organization or any GitHub
+  username. A username outside it becomes "Invite @sana-k as a Guest": they get an invite for that
+  notebook, at the level you choose, which waits 7 days for that GitHub account alone. Quillipi
+  sends no email, so Share shows the invite with Copy link, and Cancel. Sharing more notebooks
+  with them before they join adds those to the same invite; once they have joined, sharing is at
+  once. Owners and Admins share with Guests, and Members with Full access to a notebook while
+  "Members invite people too" is on.
+- **What a Guest sees.** Only the notebooks shared with them, each at their own level, at most
+  Can review: Full access, which changes who can see a notebook and its settings, stays with the
+  organization's own people. A Guest sees the people in those notebooks' Share, but not People,
+  Settings, other notebooks or New notebook, and has no notebooks of their own here. Opening
+  Quillipi takes them to the organization's Home, which says they are a Guest and how many
+  notebooks are shared with them, with Leave in its ··· menu. Their AIs see the same, capped by
+  their level.
+- **The invite page** for a Guest names the notebook and their level only to the GitHub account
+  it waits for, once signed in; before that, a forwarded link says only who invited whom to what
+  organization. Join opens the notebook.
+- **Places.** During early access an organization has room for 10 Guests, their invites
+  included, apart from its 10 people. A Guest's invite no longer takes one of the people's
+  places, and Plan shows how many Guests there are.
+- **A Guest with no notebook left leaves.** When the last notebook shared with a Guest is taken
+  back, or moves out of the organization, they are no longer in it: their open pages close, saying
+  why, and their AIs are refused at their next call. The audit log says who left them so.
+- **People** lists Guests in a card of their own, each with the notebooks shared with them that
+  you can see. Owners and Admins can make a Guest a Member, while there is room, or a Member a
+  Guest, who keeps only the notebooks shared with them by name, at most Can review. Waiting lists
+  Guests' invites with their notebooks.
+- **Moving a notebook out of an organization** is now for its Owners and Admins. Since 0.10.0 a
+  Member with Full access to an organization's notebook could move it into their own notebooks,
+  where nobody else in the organization could see it.
+- **Fixed, from 0.10.0's live check:** when a notebook closes on you, the side panel lists the
+  notebooks of its space instead of nothing, and the page leads to its organization's Home while
+  you are still in it, rather than to your own.
+- **Fixed: an AI refused at the door hears why.** Since 0.9.1, an AI whose person is no longer
+  in this Quillipi, as a Guest is once the last notebook shared with them is taken back, was to be
+  told so at its next call (`401`, `invalid_token`, with the reason). On Cloudflare it got an error
+  instead: the refusal lost its kind on its way from the library to the Worker, so the door took
+  it for a crash. It was refused all the same; only the reason was lost. The library now answers
+  the door's question with the refusal itself, and the tests' stand-in for Cloudflare loses an
+  error's kind as Cloudflare does, so they would have caught it. Found in this release's rehearsal.
+- **Screen readers** hear each invite's Copy link and Cancel named for its person, as "Copy
+  @sana-k's invite link", in Share, in People's Waiting and in Invite's list, where several sit
+  together.
+
 ## 0.10.1 (2026-12-15)
 
 **A security fix.** Since 0.9.1, an AI making a notebook in an organization (`create_notebook`

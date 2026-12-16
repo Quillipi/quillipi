@@ -22,7 +22,6 @@ import type {
   KvUsage,
   Level,
   MembersGet,
-  NotebookAccess,
   NotebookCard,
   NotebookSummary,
   Org,
@@ -40,6 +39,7 @@ import type { Env } from './env.js';
 import type { AppVisibility } from './github.js';
 import {
   type Access,
+  type AccessView,
   type AddedNotebook,
   type Caller,
   type Connection,
@@ -58,7 +58,7 @@ import {
   type Standing,
   type Via,
 } from './library.js';
-import type { InviteRecord, Invitee, NewOrg, OrgChange, SlugCheck } from './orgs.js';
+import type { InviteRecord, Invitee, NewOrg, OrgChange, OrgRecord, SlugCheck } from './orgs.js';
 import type { SettingView, Settings } from './settings.js';
 import type { SetupRecord } from './setup.js';
 import type { Admission } from './sign-in-limits.js';
@@ -82,6 +82,10 @@ export class LibraryObject extends DurableObject<Env> {
   /** What the caller may do, which the door asks on every request (since 0.7.4). */
   access(caller: Caller): Access {
     return this.open().access(caller);
+  }
+
+  admit(caller: Caller): { access: Access } | { refused: string } {
+    return this.open().admit(caller);
   }
 
   signedIn(caller: Caller, via: Via, live: readonly string[], mode?: AiMode): Connection {
@@ -195,7 +199,7 @@ export class LibraryObject extends DurableObject<Env> {
   }
 
   /** Who may do what in a notebook (since 0.10.0, library.ts): Share's list, what everyone gets, each person's own level, and the Members' rules. */
-  accessList(person: string, room: string): NotebookAccess {
+  accessList(person: string, room: string): AccessView {
     return this.open().accessList(person, room);
   }
 
@@ -203,8 +207,21 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().setMembers(person, room, members);
   }
 
-  grant(person: string, room: string, target: string, level: Level | null): Promise<NotebookAccess | undefined> {
+  grant(person: string, room: string, target: string, level: Level | null): Promise<AccessView | undefined> {
     return this.open().grant(person, room, target, level);
+  }
+
+  /** Guests (since 0.10.2, library.ts): whether the person may share a notebook outside its organization, sharing it by username, and a Guest's invite changed from Share. */
+  mayShareWithGuestsIn(person: string, room: string): { card: NotebookCard; org: OrgRecord } {
+    return this.open().mayShareWithGuestsIn(person, room);
+  }
+
+  shareWith(person: string, room: string, invitee: Invitee, level: Level): Promise<{ access: AccessView | undefined; invite?: InviteRecord }> {
+    return this.open().shareWith(person, room, invitee, level);
+  }
+
+  shareInvite(person: string, room: string, invite: string, level: Level | null): AccessView {
+    return this.open().shareInvite(person, room, invite, level);
   }
 
   setRules(person: string, id: string, change: Partial<OrgRules>): Org {
@@ -300,7 +317,7 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().waiting(person);
   }
 
-  join(person: string, id: string, version?: number): Org {
+  join(person: string, id: string, version?: number): Org & { opens?: string } {
     return this.open().join(person, id, version);
   }
 

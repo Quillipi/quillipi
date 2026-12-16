@@ -11,9 +11,14 @@
  *
  *   level in a notebook   Full access   in your own space, or as Owner or Admin of its organization
  *                         the higher of (what Members get, your own)   as a Member
- *                         your own                                    as a Guest (T3b)
+ *                         your own, at most Can review                 as a Guest (since 0.10.2)
  *                         nothing                                     otherwise
  *   an AI's mode there    the lower of (its own mode, its person's level)
+ *
+ * A Guest (since 0.10.2, step T3b) is someone from outside the organization who was shared one or
+ * more of its notebooks by their GitHub username: a visitor's badge that opens only the registers
+ * named on it. Full access, which changes who can see a notebook and its settings, stays with the
+ * organization's own people, so a Guest gets at most Can review.
  */
 import type { AiMode } from './protocol.js';
 import type { OrgRole } from './spaces.js';
@@ -70,6 +75,18 @@ export function higher(a: Level | undefined, b: Level | undefined): Level | unde
   return rank(a) >= rank(b) ? a : b;
 }
 
+/** The lower of two levels; none when either is none. */
+export function lower(a: Level | undefined, b: Level | undefined): Level | undefined {
+  if (a === undefined || b === undefined) return undefined;
+  return rank(a) <= rank(b) ? a : b;
+}
+
+/** The most a Guest can have in a notebook (since 0.10.2): Full access stays with the organization's own people. */
+export const GUEST_MOST: Level = 'review';
+
+/** The levels a Guest can be given, in order. */
+export const GUEST_LEVELS: readonly Level[] = LEVELS.filter((level) => rank(level) <= rank(GUEST_MOST));
+
 /** The level Members get from a notebook's sign, or none. */
 export function membersLevel(members: MembersGet | undefined): Level | undefined {
   const given = members ?? 'edit';
@@ -95,7 +112,8 @@ export interface LevelInputs {
 export function levelIn({ own = false, role, members, grant }: LevelInputs): Level | undefined {
   if (own || role === 'owner' || role === 'admin') return 'full';
   if (role === 'member') return higher(membersLevel(members), grant);
-  if (role === 'guest') return grant;
+  // A Guest's own level, never above Can review, whatever was kept (since 0.10.2).
+  if (role === 'guest') return lower(grant, GUEST_MOST);
   return undefined;
 }
 
@@ -146,6 +164,15 @@ export function rulesOf(value: unknown): OrgRules {
   };
 }
 
+/**
+ * Whether someone may share a notebook with a person from outside its organization, which invites
+ * them as a Guest of it (since 0.10.2): with Full access to it, and the right to invite people to
+ * the organization (its Owners and Admins, and its Members while its rules let them invite).
+ */
+export function mayShareWithGuests(level: Level | undefined, role: OrgRole | undefined, rules: OrgRules = DEFAULT_RULES): boolean {
+  return level === 'full' && role !== 'guest' && canInOrg(role, 'invite', rules);
+}
+
 /** What someone does in an organization, apart from its notebooks (Design: Teams, who may do what in an organization). */
 export type OrgAction = 'see people' | 'make notebooks' | 'invite' | 'manage people' | 'settings' | 'audit' | 'plan' | 'delete';
 
@@ -183,8 +210,33 @@ export interface NotebookAccess {
   members?: MembersGet;
   /** The level of the person asking: Full access lets them change who can see it. */
   level: Level;
-  /** Everyone with Full access by their role, Owners first, then everyone with a level of their own, by name. */
+  /** Everyone with Full access by their role, Owners first, then everyone with a level of their own, by name, Guests among them. */
   people: AccessPerson[];
+  /**
+   * For someone with Full access (since 0.10.2): the people from outside its organization invited as
+   * Guests of it who haven't joined yet, the newest first, each with their link to send.
+   */
+  invited?: AccessInvite[];
+  /**
+   * For the Quillipi's owner, while its GitHub App is private and someone waits as a Guest (since
+   * 0.10.2, as People says since 0.9.2): GitHub lets them in only once it is public, at `settings`.
+   */
+  githubApp?: { private: true; settings: string };
+}
+
+/** Someone invited as a Guest of a notebook who hasn't joined yet, as its Share lists them (since 0.10.2). */
+export interface AccessInvite {
+  /** The invite's ID, which holds every notebook shared with them in that organization. */
+  id: string;
+  /** The GitHub account it waits for, by its number, as GitHub named it then. */
+  for: { id: string; login: string; name?: string };
+  /** Their level in this notebook once they join. */
+  level: Level;
+  ends: number;
+  /** Who shared it with them last. */
+  by: { id: string; name: string };
+  /** Its address, `<Quillipi>/invite/<id>.<signature>`, which the Worker signs. */
+  link: string;
 }
 
 /** One person who can see a notebook, as Share lists them. */

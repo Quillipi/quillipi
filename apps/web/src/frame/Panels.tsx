@@ -4,7 +4,8 @@
  * space you are in: yours or an organization's; since 0.10.0 only where you may make notebooks),
  * and a card at the foot with a 3D picture: when an
  * AI last worked here, or how to connect one. Inside a notebook: the switcher, the notebook's tree
- * (NotebookTree), and the card says how its backup stands.
+ * (NotebookTree), and the card says how its backup stands; once Quillipi closed the notebook on
+ * purpose, its space's notebooks, as on its Home (since 0.10.2).
  */
 import { type BackupState, type NotebookCard, canInOrg, formatAgo } from '@inklog/core';
 import { Archive, ArrowRight, ChevronRight, ChevronsLeft, FileText, House, Plus, Search as SearchIcon } from 'lucide-react';
@@ -150,8 +151,10 @@ function HomeStatus({ cards }: { cards: NotebookCard[] }) {
 
 export function NotebookPanel({ onHide }: { onHide(): void }) {
   const info = useApp((state) => state.info);
+  // Closed on purpose (since 0.10.2, from T3a's live check): the space's notebooks, as on its Home, rather than nothing.
+  const ended = useApp((state) => state.ended === true);
   const laptop = useShelf((state) => state.host) === 'laptop';
-  if (!info) return <PanelShell>{null}</PanelShell>;
+  if (!info) return ended ? <HomePanel onHide={onHide} /> : <PanelShell>{null}</PanelShell>;
   return (
     <PanelShell>
       <PanelHeader onHide={onHide}>

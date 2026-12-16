@@ -1,7 +1,8 @@
 /**
  * An organization's audit log as its Settings show it (since 0.9.0): each entry in a sentence, who
  * first; since 0.9.1 people's invites, joining, leaving, removal and roles too; since 0.10.0 who can
- * see each notebook, the Members' rules and archiving. Pure, so it is tested without a browser.
+ * see each notebook, the Members' rules and archiving; since 0.10.2 Guests. Pure, so it is tested
+ * without a browser.
  */
 import { type AuditEntry, type AuditWho, LEVEL_WORDS, MEMBERS_WORDS, ROLE_WORDS, type OrgRole, isLevel, isMembersGet } from '@inklog/core';
 
@@ -61,6 +62,11 @@ export function auditWhat(entry: AuditEntry, me?: string): string {
       return `archived ${name}`;
     case 'notebook unarchived':
       return `brought ${name} back from the archive`;
+    // Guests (since 0.10.2)
+    case 'guest invited':
+      return `invited ${aboutWho(entry, me)} as a Guest of ${name}, with ${levelWords(entry.now)}`;
+    case 'guest out':
+      return `left ${aboutWho(entry, me)} with no notebook here, so they are no longer a Guest`;
   }
 }
 

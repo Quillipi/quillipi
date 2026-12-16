@@ -18,7 +18,8 @@ import { OrgTile, PersonTile } from '../ui/SpaceTile';
 
 export function MoveNotebook({ card, onClose }: { card: NotebookCard; onClose(): void }) {
   const orgs = useShelf((state) => state.orgs);
-  const options = placesToMove(card, orgs);
+  const me = useShelf((state) => state.me);
+  const options = placesToMove(card, orgs, me);
   const [chosen, setChosen] = useState<Here | undefined>(options[0]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();

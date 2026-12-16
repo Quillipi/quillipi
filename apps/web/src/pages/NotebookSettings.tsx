@@ -123,7 +123,8 @@ function General({ info, card }: { info: RepoInfo; card: NotebookCard }) {
     ...(colour !== kept.colour ? { colour } : {}),
   };
   const changed = Object.keys(changes).length > 0;
-  const elsewhere = placesToMove(card, orgs).length > 0;
+  const me = useShelf((state) => state.me);
+  const elsewhere = placesToMove(card, orgs, me).length > 0;
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();

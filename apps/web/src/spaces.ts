@@ -4,9 +4,13 @@
  * spans every space, keeps the last one you were in. Home, the panel and New notebook show the
  * space you are in; the switcher at the top of the rail changes it.
  *
+ * Since 0.10.2 a Guest (only a Guest here) has no space of their own: they make no notebooks, and
+ * opening Quillipi takes them to the organizations that shared notebooks with them. A notebook moves
+ * out of an organization only by its Owners and Admins.
+ *
  * Pure functions, so they are tested without a browser.
  */
-import { type Me, type NotebookCard, type Org, canInOrg } from '@inklog/core';
+import { type Me, type NotebookCard, type Org, ROLE_WORDS, canInOrg } from '@inklog/core';
 import { type Route, orgOf } from './router';
 
 /** The space you are in: yours, or an organization you are in. */
@@ -65,19 +69,37 @@ export function notebookLabel(card: NotebookCard, orgs: readonly Org[]): string 
  * The spaces you can make notebooks in, and move one to: yours, and each organization where you
  * may make them (Members, unless its Owners and Admins turned that off; since 0.10.0).
  */
-export function spacesToMakeIn(orgs: readonly Org[]): Here[] {
-  return [{ kind: 'person' }, ...orgs.filter((org) => canInOrg(org.role, 'make notebooks', org.rules)).map((org) => ({ kind: 'org' as const, org }))];
+export function spacesToMakeIn(orgs: readonly Org[], me?: Pick<Me, 'guest'>): Here[] {
+  const own: Here[] = me?.guest ? [] : [{ kind: 'person' }];
+  return [...own, ...orgs.filter((org) => canInOrg(org.role, 'make notebooks', org.rules)).map((org) => ({ kind: 'org' as const, org }))];
 }
 
-/** Where a notebook can move: the spaces you can make notebooks in, apart from the one it is in. */
-export function placesToMove(card: NotebookCard, orgs: readonly Org[]): Here[] {
-  return spacesToMakeIn(orgs).filter((space) => !inSpace(card, space));
+/**
+ * Where a notebook can move: the spaces you can make notebooks in, apart from the one it is in. Out
+ * of an organization only its Owners and Admins move one (since 0.10.2): it would leave everyone
+ * else's reach.
+ */
+export function placesToMove(card: NotebookCard, orgs: readonly Org[], me?: Pick<Me, 'guest'>): Here[] {
+  const org = orgOfCard(card, orgs);
+  if (card.space?.kind === 'org' && org?.role !== 'owner' && org?.role !== 'admin') return [];
+  return spacesToMakeIn(orgs, me).filter((space) => !inSpace(card, space));
 }
 
-/** What an organization's band says under its name: its plan, and who is in it. */
-export function orgLine(org: Org): string {
+/**
+ * What an organization's band says under its name: its plan, and who is in it, its Guests apart
+ * (since 0.10.2); for a Guest, that they are one, and how many notebooks are shared with them.
+ */
+export function orgLine(org: Org, shared?: number): string {
+  if (org.role === 'guest') return `You’re a Guest${shared === undefined ? '' : ` · ${shared === 1 ? '1 notebook' : `${shared} notebooks`} shared with you`}`;
   const plan = org.plan.state === 'early-access' ? 'Teams, early access' : org.plan.state === 'read-only' ? 'Read-only: its plan ended' : 'Teams';
-  return `${plan} · ${org.members === 1 ? 'Just you' : `${org.members} people`}`;
+  const guests = org.guests ? ` · ${org.guests === 1 ? '1 guest' : `${org.guests} guests`}` : '';
+  return `${plan} · ${org.members === 1 ? 'Just you' : `${org.members} people`}${guests}`;
+}
+
+/** Who is in an organization, as the space switcher says it under its name: your role, and for anyone but a Guest how many people. */
+export function orgRoleLine(org: Org): string {
+  if (org.role === 'guest') return 'Guest';
+  return `${ROLE_WORDS[org.role]} · ${org.members === 1 ? 'just you' : `${org.members} people`}`;
 }
 
 /** Your initials, for your space's tile when your GitHub picture can't load. */

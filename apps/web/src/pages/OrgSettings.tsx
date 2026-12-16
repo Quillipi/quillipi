@@ -17,9 +17,15 @@
  *
  * General, Notebooks, Plan and Audit log are for its Owners and Admins, who also choose in People
  * whether Members invite people (since 0.10.0). AIs and Instructions (T4) join these tabs later.
+ *
+ * Since 0.10.2 People has a Guests card under its members (chosen from previews on 2026-12-16):
+ * each Guest with the notebooks shared with them, Make a Member and Remove; Waiting lists Guests'
+ * invites with their notebooks; and a Member can be made a Guest. Guests themselves have no
+ * Settings: they see only the notebooks shared with them, and leave from the organization's Home.
  */
 import {
   type AuditEntry,
+  LEVEL_WORDS,
   MAX_ORG_NAME,
   MAX_ORG_SLUG,
   NOTEBOOK_COLOURS,
@@ -31,6 +37,7 @@ import {
   type OrgRole,
   type OrgRules,
   ROLE_TEXT,
+  type SharedNotebook,
   ROLE_WORDS,
   canInOrg,
   orgName,
@@ -84,6 +91,16 @@ export function OrgSettings({ slug }: { slug: string }) {
   const org = orgs.find((each) => each.slug === slug);
   if (error) return <Problem error={error} />;
   if (!org) return loaded ? <Notice title="Nothing is here">This organization isn't one of yours, or its address changed.</Notice> : <Notice>Opening…</Notice>;
+  if (org.role === 'guest') {
+    return (
+      <Notice title="Guests see only what is shared with them">
+        <p>{org.name}’s settings and people are for its own people. The notebooks shared with you are on its Home, where its ··· also holds Leave.</p>
+        <p>
+          <a href={`/o/${encodeURIComponent(org.slug)}`}>Go to {org.name}’s Home</a>
+        </p>
+      </Notice>
+    );
+  }
   const here = { kind: 'org' as const, org };
   const manager = org.role === 'owner' || org.role === 'admin';
   // Members see People alone; its Owners and Admins every tab.
@@ -137,7 +154,8 @@ function General({ org }: { org: Org }) {
   const changed = orgName(name) !== org.name || slug !== org.slug || colour !== org.colour;
   const ready = changed && Boolean(orgName(name)) && !problem && (slug === org.slug || check.state === 'free');
   const held = cards.filter((card) => inSpace(card, { kind: 'org', org })).length;
-  const others = org.members - 1;
+  // Everyone else in it, its Guests included (since 0.10.2).
+  const others = org.members - 1 + org.guests;
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -324,13 +342,15 @@ function People({ org }: { org: Org }) {
   const invites = canInOrg(org.role, 'invite', org.rules);
   const load = () => void api.people(org.id).then(setData, (failed: Error) => setError(failed.message));
   // Again once the Invite dialog closes, and when who is in it or who may invite changes.
-  useEffect(load, [org.id, org.members, org.role, org.rules.invite, inviting]);
+  useEffect(load, [org.id, org.members, org.guests, org.role, org.rules.invite, inviting]);
 
-  const people = data?.people ?? [];
+  const everyone = data?.people ?? [];
+  const people = everyone.filter((person) => person.role !== 'guest');
+  const guests = everyone.filter((person) => person.role === 'guest');
   const owners = people.filter((person) => person.role === 'owner').length;
   const waiting = data?.invites?.filter((invite): invite is OrgInvite & { kind: 'person' } => invite.kind === 'person') ?? [];
   const link = data?.invites?.find((invite) => invite.kind === 'link');
-  const count = people.filter((person) => person.role !== 'guest').length;
+  const count = people.length;
 
   const change = async (person: OrgPerson, role: OrgRole) => {
     setFailure(undefined);
@@ -398,6 +418,32 @@ function People({ org }: { org: Org }) {
           </p>
         )}
       </Card>
+      {data && (guests.length > 0 || manager) && (
+        <Card
+          title={`Guests · ${guests.length} of ${org.plan.guests}`}
+          text={guests.length ? `People from outside ${org.name}, each seeing only the notebooks shared with them, at most at Can review.` : `People from outside ${org.name}, who see only the notebooks shared with them. Share a notebook with someone’s GitHub username, in its Share, to invite them as a Guest.`}
+        >
+          {guests.length > 0 && (
+            <ul aria-label={`Guests of ${org.name}`} className="flex flex-col">
+              {guests.map((person) => (
+                <li key={person.id} className="flex items-center gap-3 border-t border-border py-2.5 first:border-t-0 first:pt-0 last:pb-0">
+                  <Face name={person.name} login={person.login} size={34} className="ring-0" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13.5px] font-medium">{person.name}</span>
+                    <span className="block truncate text-[12px] text-muted-foreground">
+                      {!person.login || person.login.toLowerCase() === person.name.toLowerCase() ? '' : `@${person.login} · `}
+                      {person.active ? <>Active <Ago at={person.active} /></> : <>Joined <Ago at={person.joined} /></>}
+                    </span>
+                    <SharedLine notebooks={person.notebooks} />
+                  </span>
+                  <RoleControl org={org} person={person} owners={owners} onChange={(role) => void change(person, role)} />
+                  <PersonMenu org={org} person={person} you={false} owners={owners} onRemove={() => setRemoving(person)} onLeave={() => setLeaving(true)} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      )}
       {manager && data && (
         <Card title="Invite link" text="For a group. To make someone an Admin, invite them by username.">
           <InviteLink org={org} link={link} onChanged={load} titled={false} />
@@ -426,7 +472,7 @@ function MembersInvite({ org }: { org: Org }) {
     <Card title="Who invites">
       <SwitchRow
         label="Members invite people too"
-        hint="By GitHub username, as Members. Only Owners and Admins make someone an Admin, and share the invite link."
+        hint="By GitHub username, as Members; and, with Full access to a notebook, Guests from outside in its Share. Only Owners and Admins make someone an Admin, and share the invite link."
         on={org.rules.invite}
         onChange={(invite) => void changeRules(org, { invite }, setError)}
       />
@@ -532,10 +578,11 @@ function RoleControl({ org, person, owners, onChange }: { org: Org; person: OrgP
   // Only Owners change who its Owners are, and the last Owner stays one.
   const fixed = !manager || (person.role === 'owner' && (mine !== 'owner' || owners <= 1));
   if (fixed) return <span className="shrink-0 rounded-full bg-secondary px-2.5 py-1 text-[12px] font-medium text-muted-foreground">{ROLE_WORDS[person.role]}</span>;
-  const roles: OrgRole[] = mine === 'owner' ? ['owner', 'admin', 'member'] : ['admin', 'member'];
+  // A Guest becomes a Member, and a Member a Guest who keeps only what is shared with them (since 0.10.2).
+  const roles: OrgRole[] = person.role === 'guest' ? ['member', 'guest'] : mine === 'owner' ? ['owner', 'admin', 'member', 'guest'] : ['admin', 'member', 'guest'];
   const items: MenuItem[] = roles.map((role) => ({
-    label: ROLE_WORDS[role],
-    hint: ROLE_TEXT[role],
+    label: person.role === 'guest' && role === 'member' ? 'Make a Member' : role === 'guest' && person.role !== 'guest' ? 'Make a Guest' : ROLE_WORDS[role],
+    hint: role === 'guest' && person.role !== 'guest' ? 'Keeps only the notebooks shared with them by name, at most Can review.' : ROLE_TEXT[role],
     icon: role === person.role ? <Check /> : <span />,
     onSelect: () => role !== person.role && onChange(role),
   }));
@@ -600,12 +647,12 @@ function Waiting({ org, invite, onChanged }: { org: Org; invite: OrgInvite; onCh
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13.5px] font-medium">@{invite.for?.login}</span>
         <span className="block truncate text-[12px] text-muted-foreground">
-          {ROLE_WORDS[invite.role]} · ends in {days === 1 ? '1 day' : `${days} days`} · from {invite.by.name}
+          {invite.role === 'guest' ? guestOf(invite.notebooks) : ROLE_WORDS[invite.role]} · ends in {days === 1 ? '1 day' : `${days} days`} · from {invite.by.name}
         </span>
       </span>
       <span className="flex shrink-0 gap-2">
-        <CopyButton text={invite.link} label="Copy link" size="sm" />
-        <Button size="sm" onClick={() => void cancel()} disabled={busy}>
+        <CopyButton text={invite.link} label="Copy link" name={invite.for?.login ? `Copy @${invite.for.login}’s invite link` : undefined} size="sm" />
+        <Button size="sm" aria-label={invite.for?.login && !busy ? `Cancel @${invite.for.login}’s invite` : undefined} onClick={() => void cancel()} disabled={busy}>
           {busy ? 'Cancelling…' : 'Cancel'}
         </Button>
       </span>
@@ -651,8 +698,8 @@ function RemovePerson({ org, person, onClose, onDone }: { org: Org; person: OrgP
   );
 }
 
-/** Leaving says what happens, then takes you to your own Home. */
-function LeaveOrg({ org, onClose }: { org: Org; onClose(): void }) {
+/** Leaving says what happens, then takes you to your own Home; a Guest leaves from the organization's Home (since 0.10.2). */
+export function LeaveOrg({ org, onClose }: { org: Org; onClose(): void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const leave = async () => {
@@ -671,7 +718,9 @@ function LeaveOrg({ org, onClose }: { org: Org; onClose(): void }) {
   };
   return (
     <Dialog title={`Leave ${org.name}?`} onClose={onClose}>
-      <p className="text-[14px] leading-relaxed">You and your AIs lose access to {org.name}’s notebooks now. Your uncommitted changes there stay, credited to you, for others to commit or undo.</p>
+      <p className="text-[14px] leading-relaxed">
+        You and your AIs lose access to {org.role === 'guest' ? `the notebooks shared with you in ${org.name}` : `${org.name}’s notebooks`} now. Your uncommitted changes there stay, credited to you, for others to commit or undo.
+      </p>
       <p className="mt-2 text-[13px] text-muted-foreground">To come back, someone in {org.name} invites you again.</p>
       {error && (
         <p className="mt-3 text-[13px] text-removed" role="alert">
@@ -706,11 +755,26 @@ function Plan({ org }: { org: Org }) {
         </div>
         <div>
           <dt className="text-white/55">Guests</dt>
-          <dd className="mt-0.5 font-medium">0 of {org.plan.guests}</dd>
+          <dd className="mt-0.5 font-medium">
+            {org.guests} of {org.plan.guests}
+          </dd>
         </div>
       </dl>
     </PlanCard>
   );
+}
+
+/** A Guest's notebooks in a line, each with their level: "Roadmap: Can edit · Pricing: Can view". */
+function SharedLine({ notebooks }: { notebooks?: SharedNotebook[] }) {
+  if (!notebooks?.length) return null;
+  return <span className="block truncate text-[12px] text-muted-foreground">{notebooks.map((notebook) => `${notebook.title}: ${LEVEL_WORDS[notebook.level].name}`).join(' · ')}</span>;
+}
+
+/** What a Guest's invite is for, as Waiting says it: "Guest of Roadmap · Can view", or of several. */
+function guestOf(notebooks?: SharedNotebook[]): string {
+  if (!notebooks?.length) return 'Guest';
+  if (notebooks.length === 1) return `Guest of ${notebooks[0]!.title} · ${LEVEL_WORDS[notebooks[0]!.level].name}`;
+  return `Guest of ${notebooks.map((notebook) => notebook.title).join(', ')}`;
 }
 
 /** The audit log, newest first. */

@@ -16,6 +16,8 @@ interface AppState {
   /** The notebook open now, and its info once it has loaded. */
   notebook?: string;
   info?: RepoInfo;
+  /** Quillipi closed the notebook open now on purpose (since 0.10.2): its info is gone, and the side panel lists its space's notebooks. */
+  ended?: boolean;
   /** When `info` arrived, by this device's clock: its times in milliseconds, such as an AI's time still at work, count from then. */
   infoAt: number;
   online: boolean;
@@ -108,6 +110,7 @@ export const useApp = create<AppState>()((set, get) => ({
     set({
       notebook: id,
       info: undefined,
+      ended: undefined,
       online: false,
       tabs: saved.tabs ?? [],
       active: saved.active,

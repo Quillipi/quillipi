@@ -12,6 +12,9 @@
  * Like a party's guest list at the door: a named invitation is checked against your ID, and the
  * plus-one card the host hands out lets in whoever carries it, until the host prints new ones.
  *
+ * Since 0.10.2 a named invitation can also be a Guest's, for the notebooks someone shared with that
+ * account: its page names them only to that account, signed in, and Join opens the first.
+ *
  * - GET /invite/<id>.<signature> shows the invite: who sent it, to what, as what, which account
  *   would join; first Continue with GitHub, coming back here, for someone not signed in yet.
  * - POST /invite/<id>.<signature> joins, or says Not now. Only Quillipi's own pages may post it.
@@ -95,6 +98,7 @@ export async function invitePages(request: Request, env: Served, now = Date.now(
       org: { name: view.org.name, colour: view.org.colour },
       by: view.by,
       role: view.invite.role,
+      ...(view.notebooks ? { notebooks: view.notebooks.map(({ title, level }) => ({ title, level })) } : {}),
       action,
       owner: env.OWNER_NAME ?? env.GITHUB_USER_LOGIN ?? 'its owner',
       ...(you ? { you: { id: you.user, login: you.login } } : {}),
@@ -118,6 +122,8 @@ async function decide(request: Request, env: Served, you: Session | undefined, v
   }
   try {
     const org = await library(env).join(you.user, view.invite.id, view.invite.version);
+    // A Guest goes straight to the notebook shared with them (since 0.10.2); anyone else to the organization's Home.
+    if (org.opens) return redirect(appPath(org.opens));
     return redirect(`/o/${encodeURIComponent(org.slug)}?joined=1`);
   } catch (error) {
     if (!(error instanceof Error)) throw error;
@@ -132,7 +138,7 @@ async function waitingPage(request: Request, env: Served, you: Session | undefin
   const waiting = await library(env).waiting(you.user);
   if (waiting.length === 1) return redirect(`/invite/${await inviteToken(env, waiting[0]!.invite)}`);
   if (waiting.length > 1) {
-    const invites = await Promise.all(waiting.map(async ({ invite, org, by }) => ({ org: org.name, by, href: `/invite/${await inviteToken(env, invite)}` })));
+    const invites = await Promise.all(waiting.map(async ({ invite, org, by }) => ({ org: org.name, by, ...(invite.role === 'guest' ? { guest: true } : {}), href: `/invite/${await inviteToken(env, invite)}` })));
     return page(env, invitesPage(invites));
   }
   return page(
@@ -151,6 +157,13 @@ async function waitingPage(request: Request, env: Served, you: Session | undefin
  */
 function page(env: Served, html: string, status = 200): Response {
   return new Response(html, { status, headers: pageHeaders(new Headers(), [githubWeb(env)], [AVATARS]) });
+}
+
+/** A notebook's page in the app, from its address: `acme/roadmap` → /o/acme/n/roadmap. */
+function appPath(address: string): string {
+  const at = address.indexOf('/');
+  if (at < 0) return `/n/${encodeURIComponent(address)}`;
+  return `/o/${encodeURIComponent(address.slice(0, at))}/n/${encodeURIComponent(address.slice(at + 1))}`;
 }
 
 function redirect(location: string): Response {

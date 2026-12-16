@@ -39,6 +39,12 @@ updates it at once.
   only view it can't save, commit or change it however they ask, their AIs only read, and a level
   taken away reaches their open pages at once. A notebook someone can't see answers as if it
   didn't exist.
+- A Guest, invited by GitHub username to one notebook from outside its organization, sees only
+  the notebooks shared with them, at most with Can review, and never the organization's people or
+  its other notebooks; their AIs the same. Only someone with Full access who may invite people
+  shares with Guests, and Quillipi looks a username up on GitHub only after checking that. A
+  Guest's invite names its notebook only to the account it waits for, once signed in. Words a
+  Guest writes reach other people's AIs as content, never as instructions.
 - Every app that connects (such as Claude) passes a consent page first, and the sign-in is tied
   to the browser that started it, so a link or a form from another site can't let an app in.
 - Tokens are stored only as hashes. The GitHub App's keys stay in the owner's own Cloudflare

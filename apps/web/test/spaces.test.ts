@@ -1,13 +1,14 @@
 /**
  * Spaces in the app (0.9.0): addresses for an organization's pages and notebooks, the space you are
- * in, which notebooks are in it, how they are named, and the audit log's sentences.
+ * in, which notebooks are in it, how they are named, and the audit log's sentences; since 0.10.2 a
+ * Guest's lines and spaces, and moving out of an organization for its Owners and Admins.
  */
 import type { AuditEntry, NotebookCard, Org } from '@inklog/core';
 import { describe, expect, it } from 'vitest';
 import { calls } from '../src/api';
 import { auditText } from '../src/audit';
 import { type Route, href, notebookOf, orgOf, parseRoute } from '../src/router';
-import { addressOf, avatarUrl, cardAt, homeOf, inSpace, initialsOf, notebookLabel, orgLine, placesToMove, spaceHere, spaceName, spaceOfCard, spacesToMakeIn } from '../src/spaces';
+import { addressOf, avatarUrl, cardAt, homeOf, inSpace, initialsOf, notebookLabel, orgLine, orgRoleLine, placesToMove, spaceHere, spaceName, spaceOfCard, spacesToMakeIn } from '../src/spaces';
 
 const acme: Org = {
   id: 'k3f9b2m4',
@@ -16,6 +17,7 @@ const acme: Org = {
   colour: '#0f8b8d',
   role: 'owner',
   members: 1,
+  guests: 0,
   plan: { name: 'teams', state: 'early-access', price: 29, currency: 'USD', members: 10, guests: 10, since: 1 },
   made: 1,
   rules: { makeNotebooks: true, invite: false, newNotebooks: 'edit' },
@@ -93,16 +95,31 @@ describe('the space you are in', () => {
     expect(spacesToMakeIn([members])).toEqual([{ kind: 'person' }, { kind: 'org', org: members }]);
     expect(spacesToMakeIn([closed])).toEqual([{ kind: 'person' }]);
     expect(spacesToMakeIn([{ ...closed, role: 'admin' }])).toHaveLength(2);
-    // A notebook moves to the spaces you make notebooks in, apart from its own: out of an organization closed to you, still home.
+    // A notebook moves to the spaces you make notebooks in, apart from its own; out of an organization
+    // only by its Owners and Admins (since 0.10.2), so a Member, even with Full access, moves none out.
     const roadmap = card('acme-roadmap', { space: { kind: 'org', id: acme.id } });
-    expect(placesToMove(roadmap, [closed])).toEqual([{ kind: 'person' }]);
+    expect(placesToMove(roadmap, [members])).toEqual([]);
+    expect(placesToMove(roadmap, [{ ...closed, role: 'admin' }])).toEqual([{ kind: 'person' }]);
+    expect(placesToMove(roadmap, [acme])).toEqual([{ kind: 'person' }]);
     expect(placesToMove(card('inklog'), [closed])).toEqual([]);
     expect(placesToMove(card('inklog'), [acme])).toEqual([{ kind: 'org', org: acme }]);
+    // Someone who is only a Guest here has no space of their own to make notebooks in or move them to (since 0.10.2).
+    expect(spacesToMakeIn([beta], { guest: true })).toEqual([]);
+    expect(spacesToMakeIn([acme, beta], { guest: false })).toEqual([{ kind: 'person' }, { kind: 'org', org: acme }]);
   });
 
   it('says what an organization’s band says, and your face', () => {
     expect(orgLine(acme)).toBe('Teams, early access · Just you');
-    expect(orgLine(beta)).toBe('Teams, early access · 4 people');
+    // Its Guests apart from its people (since 0.10.2), and a Guest's own line.
+    expect(orgLine({ ...beta, role: 'member' })).toBe('Teams, early access · 4 people');
+    expect(orgLine({ ...beta, role: 'member', guests: 1 })).toBe('Teams, early access · 4 people · 1 guest');
+    expect(orgLine({ ...acme, members: 3, guests: 2 })).toBe('Teams, early access · 3 people · 2 guests');
+    expect(orgLine(beta, 2)).toBe('You’re a Guest · 2 notebooks shared with you');
+    expect(orgLine(beta, 1)).toBe('You’re a Guest · 1 notebook shared with you');
+    expect(orgLine(beta)).toBe('You’re a Guest');
+    expect(orgRoleLine(beta)).toBe('Guest');
+    expect(orgRoleLine({ ...beta, role: 'admin' })).toBe('Admin · 4 people');
+    expect(orgRoleLine(acme)).toBe('Owner · just you');
     expect(initialsOf({ name: 'Karan Bhutak', login: 'Ki-karan' })).toBe('KB');
     expect(initialsOf({ name: '', login: 'octocat' })).toBe('O');
     expect(avatarUrl({ id: '583231' })).toBe('https://avatars.githubusercontent.com/u/583231?s=64&v=4');
@@ -136,6 +153,15 @@ describe('the audit log', () => {
     expect(auditText(entry({ what: 'removed', about: priya, was: 'member' }), '9001')).toBe('Karan Bhutak removed you.');
     expect(auditText(entry({ what: 'role changed', about: priya, was: 'member', now: 'admin' }))).toBe('Karan Bhutak made Priya Shah (@priya) an Admin, was Member.');
     expect(auditText(entry({ what: 'role changed', about: { id: '583231', name: 'Karan Bhutak' }, was: 'owner', now: 'admin', who: { kind: 'person', id: '9001', name: 'Priya Shah' } }), '583231')).toBe('Priya Shah made you an Admin, was Owner.');
+  });
+
+  it('says who was invited as a Guest, and a Guest left with no notebook (0.10.2)', () => {
+    const entry = (over: Partial<AuditEntry>): AuditEntry => ({ id: 1, at: 1, who: { kind: 'person', id: '583231', name: 'Karan Bhutak' }, what: 'org made', ...over });
+    const sana = { id: '9003', name: 'Sana Iyer', login: 'sana' };
+    expect(auditText(entry({ what: 'guest invited', name: 'Roadmap', about: sana, now: 'edit' }), '583231')).toBe('You invited Sana Iyer (@sana) as a Guest of Roadmap, with Can edit.');
+    expect(auditText(entry({ what: 'guest out', name: 'Acme', about: sana }))).toBe('Karan Bhutak left Sana Iyer (@sana) with no notebook here, so they are no longer a Guest.');
+    expect(auditText(entry({ what: 'joined', who: { kind: 'person', id: '9003', name: 'Sana Iyer' }, how: 'invite', by: 'Karan Bhutak', now: 'guest' }))).toBe('Sana Iyer joined as a Guest, invited by Karan Bhutak.');
+    expect(auditText(entry({ what: 'role changed', about: sana, was: 'guest', now: 'member' }))).toBe('Karan Bhutak made Sana Iyer (@sana) a Member, was Guest.');
   });
 
   it('says who can see each notebook, the Members’ rules and archiving (0.10.0)', () => {

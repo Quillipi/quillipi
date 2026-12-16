@@ -7,10 +7,13 @@
  *
  * Pure functions, so they are tested without a browser.
  */
-import { LEVELS, type Level, LEVEL_WORDS, type MembersGet, type NotebookAccess, type NotebookCard, type OrgPerson } from '@inklog/core';
+import { GUEST_LEVELS, LEVELS, type Level, LEVEL_WORDS, type MembersGet, type NotebookAccess, type NotebookCard, type OrgPerson, isGitHubLogin } from '@inklog/core';
 
 /** The levels a person can be given, in order, each with its name and what it lets them do. */
 export const LEVEL_CHOICES: { level: Level; name: string; text: string }[] = LEVELS.map((level) => ({ level, ...LEVEL_WORDS[level] }));
+
+/** The levels a Guest can be given (since 0.10.2): Full access stays with the organization's own people. */
+export const GUEST_LEVEL_CHOICES: { level: Level; name: string; text: string }[] = GUEST_LEVELS.map((level) => ({ level, ...LEVEL_WORDS[level] }));
 
 /** What everyone in an organization can get in a notebook, as Share offers it, with what it means. */
 export const MEMBERS_CHOICES: { members: MembersGet; name: string; text: string }[] = [
@@ -35,10 +38,37 @@ export function viewOnlyLine(access: NotebookAccess | undefined, me: string | un
   return `You can view this notebook. ${who ?? `An Owner or Admin${org ? ` of ${org}` : ''}`} can give you edit access.`;
 }
 
-/** The people in an organization who can be given a level of their own here: its Members not listed yet, by name (Guests come with T3b). */
+/** The people in an organization who can be given a level of their own here: its Members and Guests not listed yet, by name (Guests since 0.10.2). */
 export function addable(people: readonly OrgPerson[], access: NotebookAccess): OrgPerson[] {
   const listed = new Set(access.people.map((person) => person.id));
-  return people.filter((person) => person.role === 'member' && !listed.has(person.id)).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  return people.filter((person) => (person.role === 'member' || person.role === 'guest') && !listed.has(person.id)).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+}
+
+/** Of those who can be added, the ones whose name or GitHub username has what was typed in Share's box, the closest first. */
+export function matching(people: readonly OrgPerson[], typed: string): OrgPerson[] {
+  const words = typed.trim().replace(/^@/, '').toLowerCase();
+  if (!words) return [...people];
+  const score = (person: OrgPerson) => {
+    const name = person.name.toLowerCase();
+    const login = person.login?.toLowerCase() ?? '';
+    if (login === words || name === words) return 0;
+    if (login.startsWith(words) || name.startsWith(words)) return 1;
+    if (name.split(/\s+/).some((part) => part.startsWith(words))) return 2;
+    return name.includes(words) || login.includes(words) ? 3 : -1;
+  };
+  return people.filter((person) => score(person) >= 0).sort((a, b) => score(a) - score(b));
+}
+
+/**
+ * The GitHub username typed in Share's box, when it is one that nobody among those listed or able to
+ * be added has (since 0.10.2): sharing with it invites someone from outside the organization as a Guest.
+ */
+export function guestUsername(typed: string, people: readonly OrgPerson[], access: NotebookAccess): string | undefined {
+  const login = typed.trim().replace(/^@/, '');
+  if (!isGitHubLogin(login)) return undefined;
+  const known = (other?: string) => other?.toLowerCase() === login.toLowerCase();
+  if (people.some((person) => known(person.login)) || access.people.some((person) => known(person.login)) || access.invited?.some((invite) => known(invite.for.login))) return undefined;
+  return login;
 }
 
 /**

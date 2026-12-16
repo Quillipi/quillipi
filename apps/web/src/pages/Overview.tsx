@@ -97,7 +97,7 @@ export function Overview({ folder }: { folder: string }) {
     // Its repo is named by its room, which never changes, even when it moves. The repos are in the
     // owner's organization for notebooks, so only they open it on GitHub.
     ...(cloud && me?.owner ? [{ label: 'View on GitHub', icon: <ExternalLink />, onSelect: () => window.open(`https://github.com/${me.github}/${card?.id ?? notebook}`, '_blank', 'noopener') }] : []),
-    ...(manage && placesToMove(card, orgs).length > 0 ? [{ label: 'Move to…', icon: <FolderInput />, onSelect: () => useShelf.getState().setMoving(card) }] : []),
+    ...(manage && placesToMove(card, orgs, me).length > 0 ? [{ label: 'Move to…', icon: <FolderInput />, onSelect: () => useShelf.getState().setMoving(card) }] : []),
     ...(manage
       ? [
           {

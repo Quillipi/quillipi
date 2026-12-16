@@ -9,7 +9,7 @@
 import { Bot, FilePlus2, FolderPlus, House, type LucideIcon, NotebookPen, NotebookText, Plus } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { href, navigate, notebookOf, orgOf, useRoute } from '../router';
-import { homeOf } from '../spaces';
+import { homeOf, spacesToMakeIn } from '../spaces';
 import { lastNotebook, useApp, useCan, useShelf } from '../store';
 import { type MenuItem, MenuButton } from '../ui/Menu';
 import { Drop } from '../ui/NotebookTile';
@@ -61,9 +61,11 @@ function Place({ icon: Shape, label, to, current }: { icon: LucideIcon; label: s
 /** + New: a notebook (in the cloud), or a section or folder in the notebook that is open, where you can edit it. */
 function NewMenu({ folder, inNotebook }: { folder: string; inNotebook: boolean }) {
   const cloud = useShelf((state) => state.host) === 'cloud';
+  // Where you can make one: not for someone who is only a Guest here (since 0.10.2).
+  const makes = useShelf((state) => spacesToMakeIn(state.orgs, state.me).length > 0);
   const writes = useCan('write');
   const items: MenuItem[] = [];
-  if (cloud) items.push({ label: 'New notebook', hint: 'With its own GitHub repo', icon: <NotebookPen />, onSelect: () => useShelf.getState().setCreating(true) });
+  if (cloud && makes) items.push({ label: 'New notebook', hint: 'With its own GitHub repo', icon: <NotebookPen />, onSelect: () => useShelf.getState().setCreating(true) });
   if (inNotebook && writes) {
     items.push({ label: 'New section', hint: folder ? 'In this folder' : 'In this notebook', icon: <FilePlus2 />, onSelect: () => useApp.getState().setNaming({ kind: 'section', folder }) });
     items.push({ label: 'New folder', hint: folder ? 'In this folder' : 'In this notebook', icon: <FolderPlus />, onSelect: () => useApp.getState().setNaming({ kind: 'folder', folder }) });

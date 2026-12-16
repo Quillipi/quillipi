@@ -271,7 +271,7 @@ describe("the library's storage version", () => {
   });
 
   it('moves a library from 0.5.0 forward to this release’s, adding the table of connections and keeping its cards and settings', async () => {
-    expect(LIBRARY_STORAGE).toBe(4);
+    expect(LIBRARY_STORAGE).toBe(5);
     const sql = nodeSql();
     const older = new Library(sql, { rooms: rooms().stub });
     await older.create({ title: 'Plan', by: 'The Octocat' });
@@ -280,7 +280,7 @@ describe("the library's storage version", () => {
     sql.exec('DROP TABLE connections');
     sql.exec("UPDATE settings SET value = '1' WHERE key = 'storage'");
     const library = new Library(sql, { rooms: rooms().stub });
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('4');
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('5');
     expect(library.cards().map((card) => card.id)).toEqual(['plan']);
     expect(library.settings().OWNER_NAME).toBe('The Octocat');
     expect(library.actorFor({ person: '583231', client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' })).toMatchObject({ kind: 'agent', agent: 'ChatGPT' });
@@ -303,8 +303,8 @@ describe('the people (0.8.0)', () => {
     expect(again.person('583231')).toMatchObject({ name: 'Octo Cat', login: 'OctoCat' });
     expect(again.person('1234')).toBeUndefined();
     // The people were a new table, which left the storage version at 2 so 0.7.4 still opened the library;
-    // people joining raised it to 3 (0.9.1), and who may do what in each notebook to 4 (0.10.0).
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('4');
+    // people joining raised it to 3 (0.9.1), who may do what in each notebook to 4 (0.10.0), and Guests to 5 (0.10.2).
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('5');
   });
 
   it('keeps the owner once the setup is done', () => {

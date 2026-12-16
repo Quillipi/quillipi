@@ -126,10 +126,12 @@ apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner'
                          it, Workers KV's operations by day, and since 0.9.0 where each notebook
                          lives and who may see it: every answer holds only a person's own; since
                          0.9.1 who may come in, sessions that end at once, and each person's own
-                         instructions, default and log
+                         instructions, default and log; since 0.10.0 who may do what in each
+                         notebook; since 0.10.2 sharing by GitHub username, which invites Guests
   src/orgs.ts            organizations, their members and roles, the addresses they gave up, and
                          their audit logs (since 0.9.0); invites, joining, leaving and removal
-                         (since 0.9.1)
+                         (since 0.9.1); Guests' invites with their notebooks, and guest places
+                         (since 0.10.2)
   src/library-object.ts  the library's Durable Object, one in the cloud, with Home's live news
   src/notebook-object.ts the Durable Object that owns one notebook, one instance per notebook
   src/notebook-host.ts   the notebook's store, engine and mirror, opened on first use, and its
@@ -879,9 +881,12 @@ each AI call       grant or key (its person) ──► library.access ──► 
 - **At once for their AIs and pages** (`afterLeaving`): the library's `member` change tells Home's
   connections (theirs drops the organization and its cards), the organization's rooms close the
   person's sockets (`NotebookObject.closeFor`), and their AIs are refused at their next call: the
-  door checks the person's standing before any room (`access`), and `route` says "Priya Shah was
-  removed from Acme, so its notebooks are out of reach." Out of every organization, every room of
-  theirs closes and they can't come in at all.
+  door checks the person's standing before any room (`admit`, which answers `{ refused }` with
+  the reason, since 0.10.2: an error thrown from a Durable Object reaches the Worker as a plain
+  `Error`, its class lost, so the door can't tell a refusal by `instanceof`), and `route` says
+  "Priya Shah was removed from Acme, so its notebooks are out of reach." Out of every
+  organization, every room of theirs closes and they can't come in at all, and the door answers
+  their AIs `401`, `invalid_token`, with why.
 - **Each person's own.** The AI instructions for every notebook, the default notebook, the last
   visit, the log of changes to what their AIs may do and the connections' 'first AI' note are kept
   per person (`instructions.person`, `defaults`, `visits` by number, `rights.person`); new notebooks
@@ -928,7 +933,8 @@ Full access   also its title, line, colour and AI instructions, who can   manage
 
 your level (levelIn)   your own notebook, or its organization's Owner or Admin      Full access
                        a Member: the higher of what everyone gets (members) and your own level
-                       a Guest (T3b): your own level only          anyone else: none, as if it didn't exist
+                       a Guest (since 0.10.2): your own level only, at most Can review
+                       anyone else: none, as if it didn't exist
 each app call   library.openFor ──► level ──► Worker stamps quillipi-level ──► the room checks it (EditorApi)
 each AI call    library.route ──► the AI's mode, capped at its person's level (aiModeIn) ──► the door
 a change        library ──► rooms.access(room, person, level) ──► open pages hear their new level, or close
@@ -993,6 +999,72 @@ a change        library ──► rooms.access(room, person, level) ──► op
 - **The screens** were chosen from previews on 2026-12-14: Share as a button in the notebook's tab
   bar that opens a dialog (a sheet from the bottom on phones); a calm line above a page you can
   only view, with the editing tools hidden; and a Settings page for each notebook, with tabs.
+
+### Guests (since 0.10.2)
+
+Step T3b of Design: Teams. A staff card came only with a job at the company; now there is a
+visitor's badge too. Someone with Full access writes a guest's GitHub name on one register; the
+badge waits at the front desk for that account, and opens only the registers named on it: no staff
+list, no other registers, no desk of their own. When the last register on it is taken back, the
+badge stops working and the visitor leaves.
+
+```
+Share: "@sana-k", Can edit ──► library.mayShareWithGuestsIn (Full access, and may invite people)
+                            ──► GitHub: who is @sana-k? (only after that check)
+                            ──► in Acme already? a level of their own there, as before (grant)
+                                else orgs.inviteGuest: a Guest's invite for that account,
+                                     holding { room, level } for each notebook shared with them
+the invite page ──► signed in as @sana-k? names the notebook and level : says only who and where
+Join ──► member as Guest + a grant per notebook still in Acme, in one transaction ──► opens it
+the last grant taken back, or its notebook moved out ──► dropIdleGuests ──► guestOut: no longer in Acme
+```
+
+- **Invites** (`orgs.ts`): a Guest's invite is a person's invite with role `guest` and a list of
+  notebooks (`invites.notebooks`, JSON `[{room, level}]`). Sharing another notebook with the same
+  account before they join adds it to the same invite and renews it for 7 more days; sharing one
+  again changes its level; `unshareInvite` takes one off, and the invite goes with the last. A
+  username already invited as a Member or Admin is shared notebooks once they join. Only a
+  username makes a Guest: the invite link still only makes Members, and joining with it carries
+  over the notebooks of a Guest's invite waiting for that account (`personInvite`).
+- **Places**: during early access an organization has room for 10 people and, apart from them,
+  10 Guests (`TEAMS_GUESTS`), each count including the invites waiting for it: `seats` counts
+  people and Members' and Admins' invites, `guestPlaces` Guests and Guests' invites. Before 0.10.2
+  `seats` counted every person's invite, when none was a Guest's.
+- **Levels** (`access.ts`): `levelIn` gives a Guest their own level only, never above
+  `GUEST_MOST` (Can review), whatever is kept; `grant` and `shareWith` refuse Full access for a
+  Guest; `mayShareWithGuests(level, role, rules)` is Full access plus the right to invite people
+  there (Owners and Admins, and Members while their rules let them invite).
+- **What a Guest reaches**: their cards, routes and directory come from `levelsOf` as everyone's
+  do, so only their notebooks show, to the app and to their AIs. `orgPeople` refuses them; Share
+  shows them the people of their notebooks. `guestOnly(person)` is someone in organizations only as
+  a Guest, and not the owner: they make no notebooks of their own (`mayMakeIn`), and the session
+  says so (`SessionCheck.guest`, `Me.guest`), so the app takes them from `/` to the first
+  organization that shared with them and shows them no New notebook.
+- **Leaving with nothing** (`dropIdleGuests`, `guestOut`): after a level is taken back in Share,
+  or a notebook moves out, every Guest of that organization with no grant left in its notebooks is
+  no longer in it, as if removed (`departures`, 90 days), with `afterLeaving`'s effects at once:
+  their pages close saying why, their AIs are refused, and out of every organization they can't
+  come in at all. The audit log's `guest out` names who left them so.
+- **Roles both ways** (`setRole`): a Guest becomes a Member, or more, while a person's place is
+  free; a Member becomes a Guest while a guest place is, keeping only the notebooks shared with
+  them by name, Full access lowered to Can review (each in the audit log), and refused when they
+  have none. Nobody makes themselves a Guest.
+- **People** (`orgPeople`): each Guest with the notebooks shared with them (`sharedWith`), and each
+  Guest's invite with its notebooks (`invitedTo`), both only among the notebooks the person
+  looking may see, so no name leaks to a Member a notebook is kept from.
+- **Moving out of an organization** is for its Owners and Admins (`move`): since 0.10.0 Full access
+  alone let a Member move an organization's notebook into their own notebooks, where nobody else in
+  it could see it.
+- **The screens** were chosen from previews on 2026-12-16: Share's one box ('Add from Acme, or a
+  GitHub username…', a combobox whose list matches people as you type and offers 'Invite @… as a
+  Guest' for a username nobody here has; `AddBox` in `dialogs/Share.tsx`), with Guests' invites in
+  its list (Copy link, Cancel, their level once they join); a Guest's view of an organization's
+  Home (`GuestBand`: only their notebooks, each with their level, Leave in its ···); and a Guests
+  card in People, with Make a Member and Make a Guest in the role menus.
+- **Storage 5 for the library** (`LIBRARY_STORAGE`): 0.10.1 would read a Guest's invite as a
+  Member's (its `inviteOf` took any role but Admin as Member), so whoever joined with it would see
+  every notebook open to Members, and it would show People to Guests. The upgrade adds the
+  `invites.notebooks` column; nothing else changes. Rooms stay at 3.
 
 ### The editor's addresses
 
@@ -1803,7 +1875,8 @@ where they were (Organizations and spaces). 0.9.1 raises the library to 3: other
 notebooks, invites and per-person instructions, defaults and logs, which 0.9.0 would show or apply
 to the owner (People join). 0.10.0 raises the library to 4: notebooks with No access for everyone in
 their organization, and people's own levels, which 0.9.2 would ignore and so show every notebook to
-everyone in it (Who may do what in a notebook); rooms stay 3, as no level is kept in them. A change an older
+everyone in it (Who may do what in a notebook); rooms stay 3, as no level is kept in them. 0.10.2
+raises the library to 5: Guests' invites, which 0.10.1 would read as Members' (Guests). A change an older
 release would simply not read doesn't raise them: 0.6.3 added the access keys' two columns
 to `connections` (`addColumns`, on every open, as new tables are made), which 0.6.2 never reads,
 so 0.6.2 still opens a library 0.6.3 saved, where keys don't work. 0.7.4 added two more columns
@@ -1969,7 +2042,8 @@ are remembered per notebook in local storage.
   the attacks the consent page stops, every kind of AI app signing in as its maker documents it
   (`any-ai.test.ts`: published identities and registrations, callbacks on websites, on this
   computer and by app links, extra grant types, `offline_access`, JSON-only apps, credited names), the library and one-click notebooks end to end (`library.test.ts`,
-  `new-notebooks.test.ts`, with the real library and rooms on `node:sqlite` in `fake-cloud.ts`),
+  `new-notebooks.test.ts`, with the real library and rooms on `node:sqlite` in `fake-cloud.ts`,
+  whose bindings lose an error's class as Cloudflare's calls between objects do, since 0.10.2),
   and the GitHub mirror against a stand-in GitHub (`fake-github.ts`, with an organization that
   makes repos with a starter commit) that checks the
   App's JWT signature, limits tokens to one repo, and hashes blobs and commits in its own code
@@ -2100,6 +2174,21 @@ are remembered per notebook in local storage.
   `apps/cloud/test/library.test.ts` the people and the owner kept from the settings;
   `notebook-object.test.ts` a room answering only calls the Worker names a person for, as them, and
   `app.test.ts` the Worker setting the person itself over a header a browser forged.
+- Guests (0.10.2): `apps/cloud/test/guests.test.ts` shares by username (a Guest's invite for that
+  account, more notebooks on the same invite, a level changed, Full access refused for a Guest,
+  yourself refused, only Full access with the right to invite), the 10 guest places apart from the
+  people's, an invite changed and ended from Share, joining as a Guest (only their notebooks, by the
+  app and by their AIs; no People, no notebook of their own, no Full access; Join opening the
+  notebook), refusing an invite whose notebook moved out, the link carrying a Guest's notebooks
+  over, a Guest leaving once nothing is shared with them (by Remove access and by a move, their
+  pages and AIs stopped at once), People's Guests with only the notebooks the person looking may
+  see, roles both ways with their places, and the library's storage 5; through the Worker, end to
+  end from Share to the invite page before and after signing in, Join, and what a Guest reaches,
+  and nobody making the Worker look people up who may not share with Guests. `packages/core/test/
+  access.test.ts` has a Guest's level capped and who may share with Guests; `apps/web/test/
+  levels.test.ts` Share's box (who matches, and when a username is a Guest's); `spaces.test.ts` the
+  band's and switcher's lines, a Guest's spaces, moving out for Owners and Admins, and the audit
+  log's sentences.
 - Security fix (0.10.1): `apps/cloud/test/orgs.test.ts` finds an organization by an address with
   slashes round it, and reads one with 100,000 slashes in it in under half a second
   (`Library.spaceFor`, now with `trimEnds`).

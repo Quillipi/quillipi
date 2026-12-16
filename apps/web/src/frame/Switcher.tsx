@@ -1,15 +1,16 @@
 /**
  * The switcher, the panel's header inside a notebook: the notebook's colour tile and name, and in
  * the cloud a searchable list of every notebook with when it was last changed, grouped by space
- * (since 0.9.0: yours first, then each organization's), then New notebook and Home. The laptop
- * program serves one notebook, so there it is only the name.
+ * (since 0.9.0: yours first, then each organization's), then New notebook, where you can make one
+ * (not for someone who is only a Guest here, since 0.10.2), and Home. The laptop program serves one
+ * notebook, so there it is only the name.
  */
 import { ChevronsUpDown, House, Plus, Search } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { Fragment, useId, useState } from 'react';
 import { cn } from '../lib/cn';
 import { navigate, notebookOf, useRoute } from '../router';
-import { addressOf, cardAt, homeOf, orgOfCard } from '../spaces';
+import { addressOf, cardAt, homeOf, orgOfCard, spacesToMakeIn } from '../spaces';
 import { useApp, useShelf } from '../store';
 import { Ago, WetDot } from '../ui/Marks';
 import { NotebookTile } from '../ui/NotebookTile';
@@ -22,8 +23,10 @@ export function Switcher() {
   const info = useApp((state) => state.info);
   const cards = useShelf((state) => state.cards);
   const orgs = useShelf((state) => state.orgs);
+  const me = useShelf((state) => state.me);
   const here = useHere();
   const cloud = useShelf((state) => state.host) === 'cloud';
+  const makes = spacesToMakeIn(orgs, me).length > 0;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [at, setAt] = useState(0);
@@ -52,9 +55,10 @@ export function Switcher() {
     .map(({ card }) => card);
   const choices = [
     ...notebooks.map((card) => () => navigate({ page: 'notebook', id: addressOf(card), folder: '' })),
-    () => useShelf.getState().setCreating(true),
+    ...(makes ? [() => useShelf.getState().setCreating(true)] : []),
     () => navigate(homeOf(here)),
   ];
+  const homeAt = choices.length - 1;
   const choose = (index: number) => {
     setOpen(false);
     choices[index]?.();
@@ -132,13 +136,15 @@ export function Switcher() {
             })}
             {!notebooks.length && <li className="px-2.5 py-2 text-[13px] text-[#6c6980]">No notebook matches.</li>}
             <li role="separator" className="mx-1 my-1.5 h-px bg-[#eceaf2]" />
-            <li id={`${listId}-${notebooks.length}`} role="option" aria-selected={at === notebooks.length} className={option} onPointerMove={() => setAt(notebooks.length)} onClick={() => choose(notebooks.length)}>
-              <span className="grid size-6 place-items-center rounded-lg bg-brand-soft text-brand">
-                <Plus className="size-3.5" strokeWidth={2.4} aria-hidden="true" />
-              </span>
-              <span className="font-medium">New notebook</span>
-            </li>
-            <li id={`${listId}-${notebooks.length + 1}`} role="option" aria-selected={at === notebooks.length + 1} className={option} onPointerMove={() => setAt(notebooks.length + 1)} onClick={() => choose(notebooks.length + 1)}>
+            {makes && (
+              <li id={`${listId}-${notebooks.length}`} role="option" aria-selected={at === notebooks.length} className={option} onPointerMove={() => setAt(notebooks.length)} onClick={() => choose(notebooks.length)}>
+                <span className="grid size-6 place-items-center rounded-lg bg-brand-soft text-brand">
+                  <Plus className="size-3.5" strokeWidth={2.4} aria-hidden="true" />
+                </span>
+                <span className="font-medium">New notebook</span>
+              </li>
+            )}
+            <li id={`${listId}-${homeAt}`} role="option" aria-selected={at === homeAt} className={option} onPointerMove={() => setAt(homeAt)} onClick={() => choose(homeAt)}>
               <span className="grid size-6 place-items-center rounded-lg bg-[#efeef5] text-[#6c6980]">
                 <House className="size-3.5" aria-hidden="true" />
               </span>

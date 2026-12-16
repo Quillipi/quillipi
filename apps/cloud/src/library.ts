@@ -42,6 +42,11 @@
  *   and the Members' rules. A person's level in a notebook is worked out here for every request, the
  *   app's, an AI's and a live connection's; when it changes, the notebook's room is told at once, so
  *   pages open there turn read-only, gain editing or close, and Home's connections hear of it.
+ * - And, since 0.10.2 (step T3b), Guests: a notebook shared by GitHub username with someone outside
+ *   its organization invites them as a Guest of it (orgs.ts), who once they join has a level of
+ *   their own there, at most Can review, and sees nothing else in it: no People, no other notebook,
+ *   no space of their own. A Guest left with no notebook shared with them is no longer in it. And
+ *   moving a notebook out of an organization is for its Owners and Admins.
  */
 import {
   type AccessKey,
@@ -62,12 +67,17 @@ import {
   type OrgPerson,
   type OrgRules,
   type PeopleNews,
+  type SharedNotebook,
   type Space,
+  type AccessInvite,
+  GUEST_MOST,
   aiModeIn,
   canInOrg,
   isLevel,
   isMembersGet,
   levelIn,
+  lower,
+  mayShareWithGuests,
   notebookAddress,
   sameSpace,
   spaceKey,
@@ -98,7 +108,7 @@ import { UserError } from '@inklog/engine';
 import { type SqlDatabase, addColumns, claimStorage } from './durable-store.js';
 import type { AppVisibility } from './github.js';
 import type { NewNotebookDetails } from './notebook-host.js';
-import { type InviteRecord, type Invitee, type NewOrg, type OrgChange, type OrgRecord, Orgs, type SlugCheck, aRole } from './orgs.js';
+import { type GuestNotebook, type InviteRecord, type Invitee, type NewOrg, type OrgChange, type OrgRecord, Orgs, type SlugCheck, aRole } from './orgs.js';
 import { SECRETS, SETTINGS, type SettingName, type SettingView, type Settings, isSetting, newSecret, own } from './settings.js';
 import type { SetupRecord } from './setup.js';
 import { type Admission, SignInLimits } from './sign-in-limits.js';
@@ -149,9 +159,11 @@ const APP_VISIBILITY_KEY = 'github_app_visibility';
  * person's AIs, keep one default notebook for everyone, and let a removed person's AIs and keys go
  * on working, so it refuses the library instead. 4 (0.10.0) keeps who may do what in each notebook:
  * a release before it would let every Member see and change a notebook kept from them, so it refuses
- * the library too.
+ * the library too. 5 (0.10.2) has Guests: a release before it would read a Guest's invite as a
+ * Member's, so whoever joined with it would see every notebook open to Members, and would show
+ * People to Guests; so it refuses the library too.
  */
-export const LIBRARY_STORAGE = 4;
+export const LIBRARY_STORAGE = 5;
 
 const DAY_MS = 24 * 60 * 60_000;
 /** The longest name an AI may go by, as an app's name at sign-in is cut to (sign-in.ts). */
@@ -218,6 +230,8 @@ export interface SessionCheck {
   opened?: Opened;
   /** The organization named in the address, when the person was in it and isn't any more: its name, and why. */
   gone?: { org: string; how: 'left' | 'removed' };
+  /** They are only a Guest here (since 0.10.2): no space of their own, so the app takes them to what is shared with them. */
+  guest?: boolean;
 }
 
 /** An invite and what its page says: the organization it is to, and who sent it, by name. */
@@ -225,13 +239,21 @@ export interface InviteView {
   invite: InviteRecord;
   org: OrgRecord;
   by: string;
+  /** For a Guest's invite (since 0.10.2): the notebooks it holds that are still in the organization, for the invited account alone to see. */
+  notebooks?: SharedNotebook[];
 }
+
+/** Who can see a notebook, as the library gives its Share list; the Worker signs the invites' links (since 0.10.2). */
+export type AccessView = Omit<NotebookAccess, 'invited' | 'githubApp'> & { invited?: InvitedGuest[] };
+
+/** A Guest's invite as a notebook's Share lists it, before the Worker signs its link. */
+export type InvitedGuest = Omit<AccessInvite, 'link'> & { version: number };
 
 /** An organization's People as the library gives them (the Worker signs the invites' links). */
 export interface PeopleView {
   people: OrgPerson[];
-  /** For its Owners and Admins: the link first, then each person's invite, with who made each. */
-  invites?: (InviteRecord & { byName: string })[];
+  /** For its Owners and Admins: the link first, then each person's invite, with who made each, and a Guest's notebooks the person looking may see. */
+  invites?: (InviteRecord & { byName: string; shared?: SharedNotebook[] })[];
 }
 
 /** The notebooks' rooms, as the library reaches them. */
@@ -708,7 +730,7 @@ export class Library {
    * Its organization's Owners and Admins, with Full access by their role, then everyone with a level of
    * their own; everyone else in it gets what the notebook gives its Members, which the list says once.
    */
-  accessList(person: string, room: string): NotebookAccess {
+  accessList(person: string, room: string): AccessView {
     const card = this.need(room, person);
     const level = this.levelOf(person, card)!;
     const space = this.spaceOf(card);
@@ -733,18 +755,32 @@ export class Library {
         ...(who?.login ? { login: who.login } : {}),
         level: reached,
         role: member.role,
-        ...(manager || grant === undefined ? {} : { grant }),
+        // A Guest's own level is what they reach, never above Can review (since 0.10.2).
+        ...(manager || grant === undefined ? {} : { grant: member.role === 'guest' ? reached : grant }),
         ...(card.maker === member.person ? { maker: true } : {}),
       };
       (manager ? managers : given).push(entry);
     }
     const byName = (a: AccessPerson, b: AccessPerson) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.id.localeCompare(b.id);
     managers.sort((a, b) => Number(a.role !== 'owner') - Number(b.role !== 'owner') || byName(a, b));
+    // The Guests invited and not joined yet, for whoever can change who sees it.
+    const invited: InvitedGuest[] =
+      level === 'full'
+        ? this.orgs.guestInvitesFor(org.id, card.id).map((invite) => ({
+            id: invite.id,
+            version: invite.version,
+            for: { id: invite.person!, login: invite.login ?? invite.person!, ...(invite.name ? { name: invite.name } : {}) },
+            level: invite.notebooks!.find((each) => each.room === card.id)!.level,
+            ends: invite.ends,
+            by: { id: invite.by, name: this.person(invite.by)?.name ?? 'Someone' },
+          }))
+        : [];
     return {
       ...base,
       org: { id: org.id, slug: org.slug, name: org.name, colour: org.colour },
       members: card.members ?? 'edit',
       people: [...managers, ...given.sort(byName)],
+      ...(invited.length ? { invited } : {}),
     };
   }
 
@@ -772,13 +808,14 @@ export class Library {
    * they need none. Their pages there change at once. Undefined when the person giving it can no
    * longer see the notebook, having taken their own away.
    */
-  async grant(person: string, room: string, target: string, level: Level | null): Promise<NotebookAccess | undefined> {
+  async grant(person: string, room: string, target: string, level: Level | null): Promise<AccessView | undefined> {
     if (level !== null && !isLevel(level)) throw new UserError(`Choose ${Object.values(LEVEL_WORDS).map((words) => words.name).join(', ')}, or none.`);
     const { card, org } = this.manageAccess(person, room);
     const role = this.orgs.role(target, org.id);
     const about = this.aboutPerson(target);
-    if (!role) throw new UserError(`${about.name} isn’t in ${org.name}. Invite them to ${org.name} first.`);
+    if (!role) throw new UserError(`${about.name} isn’t in ${org.name}. Share it with their GitHub username to invite them as a Guest, or invite them to ${org.name} first.`);
     if (role === 'owner' || role === 'admin') throw new UserError(`${about.name} is ${aRole(role)} of ${org.name}, with Full access to every notebook in it.`);
+    if (role === 'guest' && level !== null && lower(level, GUEST_MOST) !== level) throw new UserError(`${about.name} is a Guest of ${org.name}: Guests get at most Can review. Full access stays with ${org.name}’s own people.`);
     const was = this.grantsIn(card.id).get(target);
     if (was !== (level ?? undefined)) {
       const before = this.levelsIn(card);
@@ -798,8 +835,57 @@ export class Library {
       if (level) this.orgs.log(org.id, who, { what: 'notebook shared', name: card.title, about, now: level, ...(was ? { was } : {}) });
       else this.orgs.log(org.id, who, { what: 'notebook unshared', name: card.title, about, was: was! });
       await this.accessChanged(card, before, `${this.person(person)?.name ?? 'Someone'} changed who can see ${card.title}, so you can’t open it any more.`);
+      // A Guest whose last notebook this was is no longer in the organization (since 0.10.2).
+      if (!level && role === 'guest') await this.dropIdleGuests(org.id, person);
     }
     return this.canSee(person, card) ? this.accessList(person, room) : undefined;
+  }
+
+  /**
+   * Whether the person may share a notebook with someone outside its organization (since 0.10.2):
+   * Full access to it, in an organization, and the right to invite people there; else why not. The
+   * Worker asks this before it looks anyone up on GitHub.
+   */
+  mayShareWithGuestsIn(person: string, room: string): { card: NotebookCard; org: OrgRecord } {
+    const found = this.manageAccess(person, room);
+    if (!mayShareWithGuests('full', this.orgs.role(person, found.org.id), found.org.rules)) {
+      throw new UserError(`Sharing ${found.card.title} with someone outside ${found.org.name} invites them as a Guest, which its Owners and Admins do, and its Members while ${found.org.name} lets Members invite people.`);
+    }
+    return found;
+  }
+
+  /**
+   * Shares a notebook with a GitHub account at a level (since 0.10.2): someone in its organization
+   * gets a level of their own there, as with grant; anyone else is invited as a Guest of it, at most
+   * Can review, by an invite that waits 7 days for that account (orgs.ts, inviteGuest), which holds
+   * every notebook shared with them there until they join. Returns the Share list, and the invite
+   * when one was made or renewed.
+   */
+  async shareWith(person: string, room: string, invitee: Invitee, level: Level): Promise<{ access: AccessView | undefined; invite?: InviteRecord }> {
+    const { card, org } = this.mayShareWithGuestsIn(person, room);
+    if (!isLevel(level)) throw new UserError('Choose Can view, Can edit or Can review.');
+    if (invitee.id === person) throw new UserError('That’s you. Someone else with Full access changes your own level here.');
+    if (this.orgs.role(invitee.id, org.id)) return { access: await this.grant(person, room, invitee.id, level) };
+    if (lower(level, GUEST_MOST) !== level) throw new UserError(`@${invitee.login} isn’t in ${org.name}, so they join as a Guest, and Guests get at most Can review. Full access stays with ${org.name}’s own people.`);
+    const invite = this.orgs.inviteGuest(person, this.auditWho(person), org.id, invitee, { room: card.id, level, title: card.title });
+    this.options.onChange?.({ type: 'card', card });
+    return { access: this.accessList(person, room), invite };
+  }
+
+  /**
+   * Changes a Guest's invite for one notebook, from its Share (since 0.10.2): their level there once
+   * they join, or with null takes the notebook off their invite, which ends when none is left.
+   */
+  shareInvite(person: string, room: string, inviteId: string, level: Level | null): AccessView {
+    const { card, org } = this.mayShareWithGuestsIn(person, room);
+    const invite = this.orgs.guestInvitesFor(org.id, card.id).find((each) => each.id === inviteId);
+    if (!invite?.person) throw new UserError('That invite has already ended.');
+    if (level === null) this.orgs.unshareInvite(person, this.auditWho(person), org.id, inviteId, { room: card.id, title: card.title });
+    else {
+      if (!isLevel(level) || lower(level, GUEST_MOST) !== level) throw new UserError('Choose Can view, Can edit or Can review: Guests get at most Can review.');
+      this.orgs.inviteGuest(person, this.auditWho(person), org.id, { id: invite.person, login: invite.login ?? invite.person, ...(invite.name ? { name: invite.name } : {}) }, { room: card.id, level, title: card.title });
+    }
+    return this.accessList(person, room);
   }
 
   /** Changes what an organization's Members may do (its Owners and Admins); everyone in it hears the rules. */
@@ -1134,10 +1220,20 @@ export class Library {
     const who = this.person(person);
     if (ended || !mayEnter(standing)) return { standing, ended, ...(who ? { person: who } : {}) };
     this.markActive(person, row?.active);
-    if (address === undefined) return { standing, ended, ...(who ? { person: who } : {}) };
+    const guest = this.guestOnly(person) ? { guest: true } : {};
+    if (address === undefined) return { standing, ended, ...(who ? { person: who } : {}), ...guest };
     const opened = this.openFor(person, address);
     const gone = opened ? undefined : this.goneFrom(person, address);
-    return { standing, ended, ...(who ? { person: who } : {}), ...(opened ? { opened } : {}), ...(gone ? { gone } : {}) };
+    return { standing, ended, ...(who ? { person: who } : {}), ...guest, ...(opened ? { opened } : {}), ...(gone ? { gone } : {}) };
+  }
+
+  /**
+   * Whether the person is only a Guest here (since 0.10.2): in organizations only as a Guest, and not
+   * the owner. Such a person has no space of their own to make notebooks in, since they came for
+   * what was shared with them and everything here runs in the owner's Cloudflare and GitHub.
+   */
+  guestOnly(person: string): boolean {
+    return person !== this.ownerId() && this.orgs.inAny(person) && !this.orgs.inAnyAsMore(person);
   }
 
   /**
@@ -1351,6 +1447,10 @@ export class Library {
   orgPeople(person: string, id: string): PeopleView {
     const org = this.orgs.need(person, id);
     const role = this.orgs.role(person, id);
+    // A Guest sees only the notebooks shared with them, and the people in their Share (since 0.10.2).
+    if (!canInOrg(role, 'see people', org.rules)) throw new UserError(`Guests of ${org.name} see only the notebooks shared with them.`);
+    const looking = this.levelsOf(person);
+    const visible = this.cardsIn({ kind: 'org', id }).filter((card) => !card.archived && looking(card) !== undefined);
     const people: OrgPerson[] = this.orgs.memberRecords(id).map((member) => {
       const row = this.sql.exec('SELECT login, name, active FROM people WHERE id = ?', member.person).toArray()[0];
       return {
@@ -1361,10 +1461,15 @@ export class Library {
         joined: member.joined,
         ...(row?.active !== null && row?.active !== undefined ? { active: Number(row.active) } : {}),
         ais: this.aisOf(member.person),
+        ...(member.role === 'guest' ? { notebooks: this.sharedWith(member.person, visible) } : {}),
       };
     });
     if (!canInOrg(role, 'invite', org.rules)) return { people };
-    const own = (invite: InviteRecord) => ({ ...invite, byName: this.person(invite.by)?.name ?? 'Someone' });
+    const own = (invite: InviteRecord) => ({
+      ...invite,
+      byName: this.person(invite.by)?.name ?? 'Someone',
+      ...(invite.notebooks ? { shared: this.invitedTo(invite.notebooks, visible) } : {}),
+    });
     if (role !== 'owner' && role !== 'admin') return { people, invites: this.orgs.invites(person, id).map(own) };
     const link = this.orgs.linkOf(id);
     return { people, invites: [...(link ? [link] : []), ...this.orgs.invites(person, id)].map(own) };
@@ -1385,18 +1490,47 @@ export class Library {
     this.orgs.cancel(person, this.auditWho(person), id, invite);
   }
 
-  /** An invite for its page, while it lasts: its organization and who sent it. */
+  /** An invite for its page, while it lasts: its organization, who sent it, and a Guest's notebooks still in the organization. */
   inviteView(id: string): InviteView | undefined {
     const invite = this.orgs.invite(id);
     const org = invite && this.orgs.record(invite.org);
-    return invite && org ? { invite, org, by: this.person(invite.by)?.name ?? 'Someone' } : undefined;
+    return invite && org ? this.viewOf(invite, org) : undefined;
   }
 
   /** The invites waiting for a person, with their organizations, for Home and the invite page. */
   waiting(person: string): InviteView[] {
     return this.orgs.waitingFor(person).flatMap((invite) => {
       const org = this.orgs.record(invite.org);
-      return org ? [{ invite, org, by: this.person(invite.by)?.name ?? 'Someone' }] : [];
+      return org ? [this.viewOf(invite, org)] : [];
+    });
+  }
+
+  private viewOf(invite: InviteRecord, org: OrgRecord): InviteView {
+    const notebooks = invite.notebooks && this.invitedTo(invite.notebooks, this.cardsIn({ kind: 'org', id: org.id }));
+    return { invite, org, by: this.person(invite.by)?.name ?? 'Someone', ...(notebooks?.length ? { notebooks } : {}) };
+  }
+
+  /** A Guest's notebooks among `visible`, each with their level there (at most Can review), by title (since 0.10.2). */
+  private sharedWith(guest: string, visible: readonly NotebookCard[]): SharedNotebook[] {
+    const rooms = new Map(
+      this.sql
+        .exec('SELECT room, level FROM grants WHERE person = ?', guest)
+        .toArray()
+        .flatMap((row) => (isLevel(row.level) ? [[String(row.room), row.level] as const] : [])),
+    );
+    return visible
+      .flatMap((card) => {
+        const level = lower(rooms.get(card.id), GUEST_MOST);
+        return level ? [{ room: card.id, address: this.addressOf(card), title: card.title, level }] : [];
+      })
+      .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }));
+  }
+
+  /** A Guest's invite's notebooks among `cards`, each with the level it gives, in the order they were shared. */
+  private invitedTo(notebooks: readonly GuestNotebook[], cards: readonly NotebookCard[]): SharedNotebook[] {
+    return notebooks.flatMap(({ room, level }) => {
+      const card = cards.find((each) => each.id === room && !each.archived);
+      return card ? [{ room, address: this.addressOf(card), title: card.title, level }] : [];
     });
   }
 
@@ -1405,12 +1539,38 @@ export class Library {
    * notebooks from their next request, and its Owners and Admins see who joined in People, the
    * audit log and the bell. `version` is the link's the person followed, which Reset makes old.
    */
-  join(person: string, id: string, version?: number): Org {
+  join(person: string, id: string, version?: number): Org & { opens?: string } {
     const view = this.inviteView(id);
     if (!view || (view.invite.kind === 'link' && version !== view.invite.version)) throw new UserError('This invite has ended. Ask whoever sent it for a new one.');
-    const { org, role, already } = this.orgs.accept(person, this.auditWho(person), view.invite, view.by);
-    if (!already) this.options.onChange?.({ type: 'member', org: org.id, person, how: 'joined' });
-    return this.orgs.view(org, role);
+    // The notebooks shared with them by username come with them (since 0.10.2): a Guest's invite's, or,
+    // joining with the link, those of a Guest's invite waiting for them there; each still in the organization.
+    const theirs = view.invite.kind === 'link' ? this.orgs.personInvite(view.invite.org, person) : view.invite;
+    const shared = theirs?.notebooks ? this.invitedTo(theirs.notebooks, this.cardsIn({ kind: 'org', id: view.org.id })) : [];
+    if (view.invite.role === 'guest' && !this.orgs.role(person, view.org.id) && !shared.length) {
+      throw new UserError(`The notebook ${view.by} shared with you isn’t in ${view.org.name} any more, so this invite has nothing to open. Ask ${view.by} to share it again.`);
+    }
+    const { org, role, already } = this.orgs.accept(person, this.auditWho(person), view.invite, view.by, () => {
+      for (const notebook of shared) {
+        this.sql.exec(
+          'INSERT INTO grants (room, person, level, by, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (room, person) DO UPDATE SET level = excluded.level, by = excluded.by, at = excluded.at',
+          notebook.room,
+          person,
+          notebook.level,
+          theirs!.by,
+          this.now(),
+        );
+      }
+    });
+    if (!already) {
+      this.options.onChange?.({ type: 'member', org: org.id, person, how: 'joined' });
+      for (const notebook of shared) {
+        const card = this.card(notebook.room);
+        if (card) this.options.onChange?.({ type: 'card', card });
+      }
+    }
+    // A Guest opens the notebook shared with them first; anyone else the organization's Home.
+    const opens = !already && role === 'guest' ? shared[0]?.address : undefined;
+    return { ...this.orgs.view(org, role), ...(opens ? { opens } : {}) };
   }
 
   /** Says no to an invite waiting for the person: nothing else changes. */
@@ -1424,10 +1584,30 @@ export class Library {
    * only what Members get and their own levels, and pages they can't open any more close.
    */
   async setRole(person: string, id: string, target: string, role: Org['role']): Promise<Org> {
+    const org = this.orgs.manage(person, id);
     const cards = this.cardsIn({ kind: 'org', id });
     const was = this.levelsOf(target);
     const before = new Map(cards.map((card) => [card.id, was(card)] as const));
-    if (this.orgs.setRole(person, this.auditWho(person), id, this.aboutPerson(target), role)) {
+    const who = this.auditWho(person);
+    const about = this.aboutPerson(target);
+    let also: (() => void) | undefined;
+    const theirs = this.orgs.role(target, id);
+    if (role === 'guest' && theirs && theirs !== 'guest') {
+      // As a Guest they keep only the notebooks shared with them by name (since 0.10.2), at most Can review.
+      const own = cards.flatMap((card) => {
+        const level = this.grantsIn(card.id).get(target);
+        return level ? [{ card, level }] : [];
+      });
+      if (!own.length) throw new UserError(`${about.name} has no notebook in ${org.name} shared with them by name, so as a Guest they’d see nothing. Give them a level of their own in a notebook’s Share first.`);
+      also = () => {
+        for (const { card, level } of own) {
+          if (lower(level, GUEST_MOST) === level) continue;
+          this.sql.exec('UPDATE grants SET level = ?, by = ?, at = ? WHERE room = ? AND person = ?', GUEST_MOST, person, this.now(), card.id, target);
+          this.orgs.log(id, who, { what: 'notebook shared', name: card.title, about, now: GUEST_MOST, was: level });
+        }
+      };
+    }
+    if (this.orgs.setRole(person, who, id, about, role, also)) {
       this.options.onChange?.({ type: 'member', org: id, person: target, how: 'role' });
       const now = this.levelsOf(target);
       const changes = cards.flatMap((card) => (now(card) === before.get(card.id) ? [] : [{ room: card.id, person: target, level: now(card) }]));
@@ -1471,7 +1651,7 @@ export class Library {
       .slice(0, 20);
   }
 
-  private async afterLeaving(id: string, person: string, how: 'left' | 'removed', reason: string): Promise<void> {
+  private async afterLeaving(id: string, person: string, how: 'left' | 'removed', reason: string, lastReason?: string): Promise<void> {
     // Their own levels in its notebooks go with them (since 0.10.0), so being invited again starts afresh.
     for (const card of this.cardsIn({ kind: 'org', id })) {
       if (!this.grantsIn(card.id).has(person)) continue;
@@ -1483,9 +1663,25 @@ export class Library {
     if (mayEnter(this.standing(person))) return;
     // Out of every organization, they can't come in at all: Home and their own notebooks close too.
     const name = this.orgs.record(id)?.name ?? 'the organization';
-    const everywhere = how === 'removed' ? `An Owner or Admin removed you from ${name}, your last organization here.` : `You left ${name}, your last organization here.`;
+    const everywhere = lastReason ?? (how === 'removed' ? `An Owner or Admin removed you from ${name}, your last organization here.` : `You left ${name}, your last organization here.`);
     this.options.onChange?.({ type: 'closed', person, code: CLOSE_NO_ACCESS, reason: everywhere });
     await this.closeRooms(this.cardsIn({ kind: 'person', id: person }).map((card) => card.id), person, CLOSE_NO_ACCESS, everywhere);
+  }
+
+  /**
+   * The Guests of an organization left with no notebook shared with them, after `person` took back
+   * the last one or moved it out (since 0.10.2): each is no longer in it, as if removed, at once for
+   * their pages and their AIs, and the audit log says who left them so.
+   */
+  private async dropIdleGuests(id: string, person: string): Promise<void> {
+    const rooms = new Set(this.cardsIn({ kind: 'org', id }).map((card) => card.id));
+    const name = this.orgs.record(id)?.name ?? 'the organization';
+    for (const member of this.orgs.memberRecords(id)) {
+      if (member.role !== 'guest') continue;
+      const kept = this.sql.exec('SELECT room FROM grants WHERE person = ?', member.person).toArray().some((row) => rooms.has(String(row.room)));
+      if (kept || !this.orgs.guestOut(this.auditWho(person), id, this.aboutPerson(member.person))) continue;
+      await this.afterLeaving(id, member.person, 'removed', `No notebook in ${name} is shared with you any more.`, `No notebook in ${name} is shared with you any more, and it was your last organization here.`);
+    }
   }
 
   /** A person as the audit log names one an entry is about. */
@@ -1553,6 +1749,11 @@ export class Library {
     const from = this.spaceOf(card);
     if (sameSpace(from, to)) throw new UserError(`${card.title} is already there.`);
     if (!this.canManage(person, card)) throw new UserError(`Only people with Full access to ${card.title} can move it.`);
+    // Out of an organization, a notebook leaves everyone else's reach: its Owners' and Admins' to decide (since 0.10.2).
+    if (from.kind === 'org') {
+      const role = this.orgs.role(person, from.id);
+      if (role !== 'owner' && role !== 'admin') throw new UserError(`Only Owners and Admins of ${this.spaceName(from)} move its notebooks out of it.`);
+    }
     this.mayMakeIn(person, to);
     const before = this.levelsIn(card);
     const names = this.namesIn(to);
@@ -1578,6 +1779,7 @@ export class Library {
       if (to.kind === 'org') this.orgs.log(to.id, who, { what: 'notebook moved in', name: card.title, was: this.spaceName(from) });
     });
     await this.accessChanged(next, before, `${card.title} moved to ${this.spaceName(to)}, so you can’t open it any more.`);
+    if (from.kind === 'org') await this.dropIdleGuests(from.id, person);
     return this.present(next, this.levelOf(person, next)!);
   }
 
@@ -1688,6 +1890,7 @@ export class Library {
   private mayMakeIn(person: string, space: Space): void {
     if (space.kind === 'person') {
       if (space.id !== person) throw new UserError('Notebooks are made in your own space or an organization you are in.');
+      if (this.guestOnly(person)) throw new UserError('Guests see only the notebooks shared with them, so they make no notebooks here.');
       return;
     }
     const org = this.orgs.record(space.id);
@@ -1769,6 +1972,20 @@ export class Library {
    */
   actorFor(caller: Caller): AgentActor {
     return this.access(caller).actor;
+  }
+
+  /**
+   * What the door asks before every request (since 0.10.2): the caller's access, as access gives
+   * it, or why it gets none. The refusal is answered, not thrown, because an error thrown across to
+   * the Worker arrives there as a plain Error, and the door must tell a refusal from a crash.
+   */
+  admit(caller: Caller): { access: Access } | { refused: string } {
+    try {
+      return { access: this.access(caller) };
+    } catch (error) {
+      if (error instanceof UserError) return { refused: error.message };
+      throw error;
+    }
   }
 
   /**

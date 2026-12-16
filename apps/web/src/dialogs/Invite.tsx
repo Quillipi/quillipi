@@ -239,7 +239,7 @@ function Sent({ org, invites, app, onMore, onClose }: { org: Org; invites: OrgIn
                 {invite.role === 'admin' ? 'Admin' : 'Member'}
               </span>
             </span>
-            <CopyButton text={invite.link} label="Copy link" />
+            <CopyButton text={invite.link} label="Copy link" name={invite.for?.login ? `Copy @${invite.for.login}’s invite link` : undefined} />
           </li>
         ))}
       </ul>
@@ -330,7 +330,7 @@ export function InviteLink({ org, link, onChanged, titled = true }: { org: Org; 
 }
 
 /** A button that copies text, then says Copied for a moment. */
-export function CopyButton({ text, label, size = 'md' }: { text: string; label: string; size?: 'md' | 'sm' }) {
+export function CopyButton({ text, label, name, size = 'md' }: { text: string; label: string; name?: string; size?: 'md' | 'sm' }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -340,6 +340,8 @@ export function CopyButton({ text, label, size = 'md' }: { text: string; label: 
   return (
     <Button
       size={size}
+      // A name of its own where several copy buttons share a dialog (since 0.10.2), as each Guest's invite does.
+      aria-label={name}
       onClick={() =>
         void navigator.clipboard.writeText(text).then(
           () => setCopied(true),

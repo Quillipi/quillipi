@@ -13,6 +13,12 @@
  * Members make notebooks and invite people, and what everyone gets in a new notebook. Members who
  * may invite do so by username, as Members, and see and cancel only their own invites.
  *
+ * Since 0.10.2 (step T3b) Guests: someone from outside the organization whom a notebook is shared
+ * with by GitHub username gets an invite as a Guest of it, which holds each notebook shared with
+ * them there and their level in it, and waits 7 days for that account alone. Guests have places of
+ * their own (10 during early access, their invites included), apart from the Members' 10; a Guest
+ * left with no notebook shared with them is no longer in the organization (`guestOut`).
+ *
  * The library (library.ts) is the one place that reaches these, and it asks here who may do what
  * before it changes a card.
  */
@@ -21,7 +27,9 @@ import {
   type AuditEntry,
   type AuditWho,
   INVITE_DAYS,
+  type InviteAs,
   type InviteRole,
+  type Level,
   MAX_ORG_NAME,
   MAX_ORG_SLUG,
   MEMBERS_WORDS,
@@ -36,7 +44,9 @@ import {
   TEAMS_PRICE,
   canInOrg,
   colourFor,
+  isInviteAs,
   isInviteRole,
+  isLevel,
   isMembersGet,
   isNotebookColour,
   newId,
@@ -85,6 +95,12 @@ export interface SlugCheck {
   suggestion?: string;
 }
 
+/** A notebook a Guest's invite holds (since 0.10.2): its room, and their level there once they join. */
+export interface GuestNotebook {
+  room: string;
+  level: Level;
+}
+
 /** An invite as the library keeps it (since 0.9.1). */
 export interface InviteRecord {
   id: string;
@@ -95,7 +111,10 @@ export interface InviteRecord {
   person?: string;
   login?: string;
   name?: string;
-  role: InviteRole;
+  /** What it makes them: a Member or an Admin, or since 0.10.2 a Guest of `notebooks`. A link only ever makes Members. */
+  role: InviteAs;
+  /** The notebooks shared with them by username while they were outside it, with their levels (since 0.10.2). */
+  notebooks?: GuestNotebook[];
   made: number;
   /** Who made it, by GitHub number. */
   by: string;
@@ -172,6 +191,8 @@ export class Orgs {
     sql.exec('CREATE TABLE IF NOT EXISTS departures (org TEXT NOT NULL, person TEXT NOT NULL, at INTEGER NOT NULL, how TEXT NOT NULL, PRIMARY KEY (org, person))');
     // The Members' rules (0.10.0), as JSON; nothing for an organization that keeps the defaults.
     addColumns(sql, 'orgs', { rules: 'TEXT' });
+    // The notebooks a Guest's invite holds (0.10.2), as JSON: each room with the level it gives.
+    addColumns(sql, 'invites', { notebooks: 'TEXT' });
   }
 
   // Reading ------------------------------------------------------------------------------
@@ -245,6 +266,21 @@ export class Orgs {
   /** Whether the person is in any organization here, in any role. */
   inAny(person: string): boolean {
     return this.sql.exec('SELECT 1 FROM members WHERE person = ? LIMIT 1', person).toArray().length > 0;
+  }
+
+  /** Whether the person is in an organization here as more than a Guest (since 0.10.2): such a person has a space of their own. */
+  inAnyAsMore(person: string): boolean {
+    return this.sql.exec("SELECT 1 FROM members WHERE person = ? AND role != 'guest' LIMIT 1", person).toArray().length > 0;
+  }
+
+  /** The Guests' invites waiting in an organization that hold a notebook (since 0.10.2), the newest first, for its Share. */
+  guestInvitesFor(org: string, room: string): InviteRecord[] {
+    this.tidyInvites();
+    return this.sql
+      .exec("SELECT * FROM invites WHERE org = ? AND kind = 'person' AND notebooks IS NOT NULL ORDER BY made DESC, id", org)
+      .toArray()
+      .map(inviteOf)
+      .filter((invite) => invite.notebooks?.some((notebook) => notebook.room === room));
   }
 
   /** Why the person is no longer in an organization, for 90 days after they left or were removed. */
@@ -437,6 +473,13 @@ export class Orgs {
       .map(inviteOf);
   }
 
+  /** The invite waiting for a GitHub account in one organization, if any (since 0.10.2): joining with the link carries a Guest's notebooks over. */
+  personInvite(org: string, person: string): InviteRecord | undefined {
+    this.tidyInvites();
+    const row = this.sql.exec("SELECT * FROM invites WHERE org = ? AND kind = 'person' AND person = ?", org, person).toArray()[0];
+    return row ? inviteOf(row) : undefined;
+  }
+
   /** Whether an invite waits for this GitHub account. */
   invited(person: string): boolean {
     return this.waitingFor(person).length > 0;
@@ -456,7 +499,8 @@ export class Orgs {
     const already = invitees.find((invitee) => inside.has(invitee.id));
     if (already) throw new UserError(`@${already.login} is already in ${org.name}.`);
     this.tidyInvites();
-    const waiting = new Set(this.sql.exec("SELECT person FROM invites WHERE org = ? AND kind = 'person'", id).toArray().map((row) => String(row.person)));
+    // A Guest's invite holds a guest place, not a Member's (since 0.10.2), so inviting them as a Member takes one.
+    const waiting = new Set(this.sql.exec("SELECT person FROM invites WHERE org = ? AND kind = 'person' AND role != 'guest'", id).toArray().map((row) => String(row.person)));
     const fresh = new Set(invitees.filter((invitee) => !waiting.has(invitee.id)).map((invitee) => invitee.id));
     const places = org.plan.members - this.seats(id);
     if (fresh.size > places) {
@@ -487,6 +531,86 @@ export class Orgs {
       }
     });
     return made;
+  }
+
+  /**
+   * Invites someone from outside the organization as a Guest of one of its notebooks, by their GitHub
+   * account, at a level (since 0.10.2); the library has checked that the person sharing has Full
+   * access to it and may invite people. Sharing another notebook with them before they join adds it
+   * to the same invite, renewed for 7 more days; sharing one again changes its level. A new Guest's
+   * invite takes one of the plan's guest places. Each goes into the audit log.
+   */
+  inviteGuest(person: string, who: AuditWho, id: string, invitee: Invitee, notebook: GuestNotebook & { title: string }): InviteRecord {
+    const org = this.need(person, id);
+    if (!isLevel(notebook.level)) throw new UserError('Choose Can view, Can edit or Can review.');
+    if (this.role(invitee.id, id)) throw new UserError(`@${invitee.login} is already in ${org.name}.`);
+    this.tidyInvites();
+    const kept = this.sql.exec("SELECT * FROM invites WHERE org = ? AND kind = 'person' AND person = ?", id, invitee.id).toArray()[0];
+    const before = kept ? inviteOf(kept) : undefined;
+    if (before && before.role !== 'guest') throw new UserError(`@${invitee.login} is invited to ${org.name} as ${aRole(before.role)}. Share ${notebook.title} with them once they join.`);
+    if (!before) {
+      const used = this.guestPlaces(id);
+      if (used >= org.plan.guests) throw new UserError(`${org.name} has room for ${org.plan.guests} guests during early access, and ${used} are in it or invited. Remove a guest, or cancel a guest’s invite, first.`);
+    }
+    const now = this.now();
+    const notebooks = [...(before?.notebooks ?? []).filter((each) => each.room !== notebook.room), { room: notebook.room, level: notebook.level }];
+    const invite: InviteRecord = { id: before?.id ?? this.newInviteId(), org: id, kind: 'person', person: invitee.id, login: invitee.login, ...(invitee.name ? { name: invitee.name } : {}), role: 'guest', notebooks, made: now, by: person, ends: now + INVITE_DAYS * DAY_MS, version: 1, joined: 0 };
+    this.sql.transaction(() => {
+      this.sql.exec(
+        `INSERT INTO invites (id, org, kind, person, login, name, role, made, by, ends, version, joined, notebooks) VALUES (?, ?, 'person', ?, ?, ?, 'guest', ?, ?, ?, 1, 0, ?)
+         ON CONFLICT (id) DO UPDATE SET login = excluded.login, name = excluded.name, made = excluded.made, by = excluded.by, ends = excluded.ends, notebooks = excluded.notebooks`,
+        invite.id,
+        id,
+        invitee.id,
+        invitee.login,
+        invitee.name ?? null,
+        now,
+        person,
+        invite.ends,
+        JSON.stringify(notebooks),
+      );
+      this.log(id, who, { what: 'guest invited', name: notebook.title, about: { id: invitee.id, name: invitee.name ?? invitee.login, login: invitee.login }, now: notebook.level });
+    });
+    return invite;
+  }
+
+  /**
+   * Takes one notebook off a Guest's invite (since 0.10.2), from that notebook's Share; the invite
+   * goes when it holds no notebook any more. Both go into the audit log.
+   */
+  unshareInvite(person: string, who: AuditWho, id: string, inviteId: string, notebook: { room: string; title: string }): void {
+    const org = this.need(person, id);
+    const row = this.sql.exec("SELECT * FROM invites WHERE id = ? AND org = ? AND kind = 'person'", inviteId, id).toArray()[0];
+    const invite = row && inviteOf(row);
+    const held = invite?.notebooks?.find((each) => each.room === notebook.room);
+    if (!invite || !held || invite.ends <= this.now()) throw new UserError('That invite has already ended.');
+    const about = { id: invite.person!, name: invite.name ?? invite.login ?? invite.person!, ...(invite.login ? { login: invite.login } : {}) };
+    const left = invite.notebooks!.filter((each) => each.room !== notebook.room);
+    this.sql.transaction(() => {
+      this.log(id, who, { what: 'notebook unshared', name: notebook.title, about, was: held.level });
+      if (left.length || invite.role !== 'guest') {
+        this.sql.exec('UPDATE invites SET notebooks = ? WHERE id = ?', left.length ? JSON.stringify(left) : null, inviteId);
+        return;
+      }
+      this.sql.exec('DELETE FROM invites WHERE id = ?', inviteId);
+      this.log(id, who, { what: 'invite cancelled', name: org.name, about });
+    });
+  }
+
+  /**
+   * A Guest left with no notebook shared with them in the organization (since 0.10.2), as the library
+   * found: they are no longer in it, kept 90 days as removed so their AIs are told why, and the audit
+   * log names who left them so, by taking back the last one or moving it out.
+   */
+  guestOut(who: AuditWho, id: string, target: { id: string; name: string; login?: string }): boolean {
+    const org = this.record(id);
+    if (!org || this.role(target.id, id) !== 'guest') return false;
+    this.sql.transaction(() => {
+      this.sql.exec('DELETE FROM members WHERE org = ? AND person = ?', id, target.id);
+      this.depart(id, target.id, 'removed');
+      this.log(id, who, { what: 'guest out', name: org.name, about: target });
+    });
+    return true;
   }
 
   /** The organization's invite link, made now if it has none, or a new one for 7 days in place of one that ended: its Owners and Admins only. */
@@ -522,7 +646,7 @@ export class Orgs {
    * A person's invite goes once used; a link counts who joined with it. Someone already in it stays
    * as they are. `inviter` is who sent it, by name, for the audit log.
    */
-  accept(person: string, who: AuditWho, invite: InviteRecord, inviter: string): { org: OrgRecord; role: OrgRole; already: boolean } {
+  accept(person: string, who: AuditWho, invite: InviteRecord, inviter: string, also?: () => void): { org: OrgRecord; role: OrgRole; already: boolean } {
     const org = this.record(invite.org);
     if (!org) throw new UserError('This invite’s organization is gone.');
     if (invite.kind === 'person' && invite.person !== person) throw new UserError(`This invite is for @${invite.login ?? 'someone else'}.`);
@@ -531,13 +655,20 @@ export class Orgs {
       if (invite.kind === 'person') this.sql.exec('DELETE FROM invites WHERE id = ?', invite.id);
       return { org, role, already: true };
     }
-    const inside = this.memberRecords(org.id).filter((member) => member.role !== 'guest').length;
-    // A person's invite already holds its place; anyone joining with the link needs a free one.
-    if (inside >= org.plan.members || (invite.kind === 'link' && this.seats(org.id) >= org.plan.members)) {
-      throw new UserError(`${org.name} is full: early access covers ${org.plan.members} people. Ask ${inviter} to make room.`);
+    if (invite.role === 'guest') {
+      // A Guest's invite holds a guest place (since 0.10.2).
+      if (this.guestsIn(org.id) >= org.plan.guests) throw new UserError(`${org.name} is full: early access covers ${org.plan.guests} guests. Ask ${inviter} to make room.`);
+    } else {
+      const inside = this.memberRecords(org.id).filter((member) => member.role !== 'guest').length;
+      // A person's invite already holds its place; anyone joining with the link needs a free one.
+      if (inside >= org.plan.members || (invite.kind === 'link' && this.seats(org.id) >= org.plan.members)) {
+        throw new UserError(`${org.name} is full: early access covers ${org.plan.members} people. Ask ${inviter} to make room.`);
+      }
     }
     this.sql.transaction(() => {
       this.sql.exec('INSERT INTO members (org, person, role, joined, by) VALUES (?, ?, ?, ?, ?)', org.id, person, invite.role, this.now(), invite.by);
+      // The library's own part, such as a Guest's levels in the notebooks shared with them, in the same transaction.
+      also?.();
       if (invite.kind === 'person') this.sql.exec('DELETE FROM invites WHERE id = ?', invite.id);
       else this.sql.exec('UPDATE invites SET joined = joined + 1 WHERE id = ?', invite.id);
       this.sql.exec("DELETE FROM invites WHERE org = ? AND kind = 'person' AND person = ?", org.id, person);
@@ -560,19 +691,32 @@ export class Orgs {
 
   /**
    * Gives someone in the organization another role: its Owners and Admins, but only Owners change
-   * who its Owners are, and the last Owner stays one. Guests come with T3's sharing.
+   * who its Owners are, and the last Owner stays one. Since 0.10.2 a Guest can be made a Member (or
+   * more) while a Member's place is free, and someone made a Guest while a guest place is; the
+   * library first checks that a new Guest keeps a notebook shared with them, and `also` runs its own
+   * part (their levels) in the same transaction.
    */
-  setRole(person: string, who: AuditWho, id: string, target: { id: string; name: string; login?: string }, role: OrgRole): boolean {
+  setRole(person: string, who: AuditWho, id: string, target: { id: string; name: string; login?: string }, role: OrgRole, also?: () => void): boolean {
     const org = this.manage(person, id);
     const theirs = this.role(target.id, id);
     if (!theirs) throw new UserError(`${target.name} isn’t in ${org.name} any more.`);
-    if (!isRole(role) || role === 'guest') throw new UserError('Choose Owner, Admin or Member. Guests come with sharing notebooks, in a later step.');
+    if (!isRole(role)) throw new UserError('Choose Owner, Admin, Member or Guest.');
     if (role === theirs) return false;
     if ((theirs === 'owner' || role === 'owner') && this.role(person, id) !== 'owner') throw new UserError(`Only an Owner of ${org.name} can change who its Owners are.`);
     if (theirs === 'owner' && this.owners(id) <= 1) throw new UserError(`${target.id === person ? 'You are' : `${target.name} is`} ${org.name}’s only Owner. Make someone else an Owner first.`);
+    if (target.id === person && role === 'guest') throw new UserError('You can’t make yourself a Guest. Ask another Owner or Admin.');
+    if (theirs === 'guest') {
+      const used = this.seats(id);
+      if (used >= org.plan.members) throw new UserError(`${org.name} has room for ${org.plan.members} people during early access, and ${used} are in it or invited. Remove someone or cancel an invite first.`);
+    }
+    if (role === 'guest') {
+      const used = this.guestPlaces(id);
+      if (used >= org.plan.guests) throw new UserError(`${org.name} has room for ${org.plan.guests} guests during early access, and ${used} are in it or invited. Remove a guest, or cancel a guest’s invite, first.`);
+    }
     this.sql.transaction(() => {
       this.sql.exec('UPDATE members SET role = ? WHERE org = ? AND person = ?', role, id, target.id);
       this.log(id, who, { what: 'role changed', name: org.name, about: target, was: theirs, now: role });
+      also?.();
     });
     return true;
   }
@@ -635,11 +779,25 @@ export class Orgs {
     return link;
   }
 
-  /** Everyone in the organization but its guests, and every person's invite waiting: the places its plan counts. */
+  /**
+   * Everyone in the organization but its Guests, and every Member's and Admin's invite waiting: the
+   * places its plan counts for people. Before 0.10.2 every person's invite counted, when none was a Guest's.
+   */
   private seats(id: string): number {
     const inside = Number(this.sql.exec("SELECT COUNT(*) AS n FROM members WHERE org = ? AND role != 'guest'", id).toArray()[0]?.n ?? 0);
-    const waiting = Number(this.sql.exec("SELECT COUNT(*) AS n FROM invites WHERE org = ? AND kind = 'person' AND ends > ?", id, this.now()).toArray()[0]?.n ?? 0);
+    const waiting = Number(this.sql.exec("SELECT COUNT(*) AS n FROM invites WHERE org = ? AND kind = 'person' AND role != 'guest' AND ends > ?", id, this.now()).toArray()[0]?.n ?? 0);
     return inside + waiting;
+  }
+
+  /** The Guests in the organization (since 0.10.2). */
+  private guestsIn(id: string): number {
+    return Number(this.sql.exec("SELECT COUNT(*) AS n FROM members WHERE org = ? AND role = 'guest'", id).toArray()[0]?.n ?? 0);
+  }
+
+  /** Its Guests and the Guests' invites waiting: the guest places its plan counts (since 0.10.2). */
+  private guestPlaces(id: string): number {
+    const waiting = Number(this.sql.exec("SELECT COUNT(*) AS n FROM invites WHERE org = ? AND kind = 'person' AND role = 'guest' AND ends > ?", id, this.now()).toArray()[0]?.n ?? 0);
+    return this.guestsIn(id) + waiting;
   }
 
   private owners(id: string): number {
@@ -708,9 +866,10 @@ export class Orgs {
     return { org, manager: role === 'owner' || role === 'admin' };
   }
 
+  /** One organization as someone with `role` sees it: its people counted apart from its Guests (since 0.10.2). */
   view(org: OrgRecord, role: OrgRole): Org {
-    const members = Number(this.sql.exec('SELECT COUNT(*) AS n FROM members WHERE org = ?', org.id).toArray()[0]?.n ?? 0);
-    return { id: org.id, slug: org.slug, name: org.name, colour: org.colour, role, members, plan: org.plan, made: org.made, rules: org.rules };
+    const counts = this.sql.exec("SELECT SUM(role != 'guest') AS members, SUM(role = 'guest') AS guests FROM members WHERE org = ?", org.id).toArray()[0];
+    return { id: org.id, slug: org.slug, name: org.name, colour: org.colour, role, members: Number(counts?.members ?? 0), guests: Number(counts?.guests ?? 0), plan: org.plan, made: org.made, rules: org.rules };
   }
 
   private name(text: string): string {
@@ -746,6 +905,7 @@ export function aRole(role: OrgRole): string {
 
 function inviteOf(row: Record<string, unknown>): InviteRecord {
   const kind = row.kind === 'link' ? 'link' : 'person';
+  const notebooks = kind === 'person' && typeof row.notebooks === 'string' ? guestNotebooksOf(row.notebooks) : [];
   return {
     id: String(row.id),
     org: String(row.org),
@@ -753,7 +913,9 @@ function inviteOf(row: Record<string, unknown>): InviteRecord {
     ...(row.person !== null && row.person !== undefined ? { person: String(row.person) } : {}),
     ...(row.login !== null && row.login !== undefined ? { login: String(row.login) } : {}),
     ...(row.name !== null && row.name !== undefined ? { name: String(row.name) } : {}),
-    role: isInviteRole(row.role) && kind === 'person' ? row.role : 'member',
+    // A link only ever makes Members; a Guest's invite stays a Guest's, and joining with one that holds no notebook is refused (library.ts).
+    role: kind === 'person' && isInviteAs(row.role) ? row.role : 'member',
+    ...(notebooks.length ? { notebooks } : {}),
     made: Number(row.made),
     by: String(row.by),
     ends: Number(row.ends),
@@ -773,6 +935,16 @@ function recordOf(row: Record<string, unknown>): OrgRecord {
     plan: JSON.parse(String(row.plan)) as OrgPlan,
     rules: rulesOf(typeof row.rules === 'string' ? safeJson(row.rules) : undefined),
   };
+}
+
+/** A Guest's invite's notebooks as kept: each a room and a level; anything else is left out. */
+function guestNotebooksOf(text: string): GuestNotebook[] {
+  const list = safeJson(text);
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((each: unknown) => {
+    const { room, level } = (each && typeof each === 'object' ? each : {}) as Partial<Record<'room' | 'level', unknown>>;
+    return typeof room === 'string' && room && isLevel(level) ? [{ room, level }] : [];
+  });
 }
 
 /** Kept JSON, or nothing when it doesn't parse, so a damaged rule reads as the default. */
