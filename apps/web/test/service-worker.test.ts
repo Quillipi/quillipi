@@ -19,7 +19,7 @@ const resource = (path: string) => ({ method: 'GET', url: ORIGIN + path, mode: '
 
 describe('which requests the worker takes over', () => {
   it('opens the app’s pages, network first', () => {
-    for (const path of ['/', '/agents', '/n/inklog', '/n/inklog/s/start-here', '/n/inklog/f/plans/later']) expect(planFor(navigation(path), ORIGIN, kept)).toBe('page');
+    for (const path of ['/', '/agents', '/n/inklog', '/n/inklog/s/start-here', '/n/inklog/f/plans/later', '/deleted', '/o/acme/deleted']) expect(planFor(navigation(path), ORIGIN, kept)).toBe('page');
   });
 
   it('serves the app’s files from its copy, even when one is opened as a page', () => {
@@ -42,6 +42,8 @@ describe('which requests the worker takes over', () => {
     const paths = ['/', '/agents', '/agents/', '/agents/x', '/n', '/n/', '/n/a', '/n/a/', '/n/a/s', '/n/a/s/b', '/n/a/s/b/c', '/n/a/f', '/n/a/f/x', '/n/a/f/x/y', '/n/a/x', '/x', '/signin', '/assets/a.js'];
     // An organization's Home, its settings and its notebooks (since 0.9.0).
     paths.push('/o', '/o/', '/o/acme', '/o/acme/', '/o/acme/settings', '/o/acme/settings/x', '/o/acme/x', '/o/acme/n', '/o/acme/n/roadmap', '/o/acme/n/roadmap/s/plan', '/o/acme/n/roadmap/f/a/b', '/o/acme/n/roadmap/s', '/o/acme/n/roadmap/x');
+    // A space's Recently deleted (since 0.10.3).
+    paths.push('/deleted', '/deleted/', '/deleted/x', '/o/acme/deleted', '/o/acme/deleted/', '/o/acme/deleted/x');
     for (const path of paths) expect(isAppPage(path), path).toBe(parseRoute(path).page !== 'unknown');
   });
 

@@ -81,6 +81,8 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
   levels.ts         what the app offers at each level (since 0.10.0): Share's choices, the line
                     above a notebook you can only view, who can be added, who manages a notebook
   audit.ts          an organization's audit log in sentences
+  deleting.ts       what each space's Recently deleted lists, and the Delete dialogs' sentences
+                    (since 0.10.3)
   index.css         the look: colours and type as tokens for Tailwind, and a few base rules
   editor/editor.css the document's own styles: the page, figures, the margin, the drawing editor
   frame/            the rail, the space switcher (SpaceSwitcher, since 0.9.0), the panel, the
@@ -101,10 +103,12 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
   dialogs/          New notebook, naming, moving and deleting, the AI instructions editor, New
                     key, what an AI may do (Rights), Make an organization (MakeOrg), Move to…
                     (MoveNotebook), an organization's address as it is typed (address.tsx),
-                    Invite with the invite link (Invite, since 0.9.1), and Share (since 0.10.0)
+                    Invite with the invite link (Invite, since 0.9.1), Share (since 0.10.0), and
+                    deleting a notebook (DeleteNotebook, since 0.10.3)
   pages/            Home (yours or an organization's), a notebook's overview, a section, Agents,
                     an organization's Settings (OrgSettings, with People since 0.9.1 and Notebooks
-                    since 0.10.0) and a notebook's Settings (NotebookSettings, since 0.10.0)
+                    since 0.10.0), a notebook's Settings (NotebookSettings, since 0.10.0) and a
+                    space's Recently deleted (Deleted, since 0.10.3)
   components/       the tabs, the toolbar, the line above a notebook you can only view (ViewOnly),
                     the breadcrumb and the views
 
@@ -127,15 +131,19 @@ apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner'
                          lives and who may see it: every answer holds only a person's own; since
                          0.9.1 who may come in, sessions that end at once, and each person's own
                          instructions, default and log; since 0.10.0 who may do what in each
-                         notebook; since 0.10.2 sharing by GitHub username, which invites Guests
+                         notebook; since 0.10.2 sharing by GitHub username, which invites Guests;
+                         since 0.10.3 deleting, Recently deleted, Restore and erasing
   src/orgs.ts            organizations, their members and roles, the addresses they gave up, and
                          their audit logs (since 0.9.0); invites, joining, leaving and removal
                          (since 0.9.1); Guests' invites with their notebooks, and guest places
-                         (since 0.10.2)
+                         (since 0.10.2); taking an organization's rows out and back (since 0.10.3)
+  src/trash.ts           Recently deleted (since 0.10.3): what was deleted, whole, until Restore or
+                         erasing, and the rooms never to be used again
   src/library-object.ts  the library's Durable Object, one in the cloud, with Home's live news
   src/notebook-object.ts the Durable Object that owns one notebook, one instance per notebook
   src/notebook-host.ts   the notebook's store, engine and mirror, opened on first use, and its
-                         report to the library
+                         report to the library; since 0.10.3 whether its room may be erased, and
+                         the mark an erased room keeps
   src/durable-store.ts   NotebookStore on the object's SQLite: chunked files, commits, Git IDs
   src/mirror.ts          the GitHub mirror: imports a notebook's history, pushes every commit
   src/github.ts          the GitHub App's sign-in and the Git Data API calls the mirror makes
@@ -1066,6 +1074,84 @@ the last grant taken back, or its notebook moved out ──► dropIdleGuests �
   every notebook open to Members, and it would show People to Guests. The upgrade adds the
   `invites.notebooks` column; nothing else changes. Rooms stay at 3.
 
+### Deleting (since 0.10.3)
+
+Step T3c of Design: Teams. A library's returns trolley: a book taken off the shelf waits there
+30 days, whole, with its borrowing cards, and anyone who may shelve it can put it back exactly
+where it was. When the 30 days are up, the library shreds its own copy, but only once the
+archive (GitHub) has every page; the archive's copy is never shredded, and the shelf mark is
+never given to another book.
+
+```
+Delete… (name typed) ──► library.deleteNotebook: Full access, nameTyped
+                     ──► one transaction: card + its grants ──► trash.put (deleted, deleted_rooms)
+                                          live rows (cards, grants) deleted; audit 'notebook deleted'
+                     ──► Home: 'removed' to who could see it, 'deleted' list to who may restore it
+                     ──► room.closeAll(4403, "X deleted Roadmap…")  ──► library alarm at +30 days
+Restore ──► trash entry back into the live tables (another name if its own was taken), audit
+alarm, day 30 ──► eraseDue: for each room, room.erase(force = 7 days past its day)
+                  ├─ a push on its way: { waiting } ──► again in an hour
+                  └─ GitHub has all of it, or never will: closeAll, deleteAlarm, deleteAll, one mark
+              every room erased ──► rooms_gone; old_names and defaults go; audit 'notebook erased'
+```
+
+- **The trash** (`trash.ts`, in the library's database): `deleted` holds each deleted notebook, or
+  organization with its notebooks, whole, as JSON (a notebook's card and its people's own levels;
+  an organization's own rows from `orgs`, `members` and `invites`, raw, as `Orgs.takeOut` took
+  them); `deleted_people` an organization's people and roles; `deleted_rooms` the rooms that wait;
+  `rooms_gone` the rooms erased. The live tables hold only what is live, so nothing that reads them,
+  from Home to the door, sees what is deleted, and a release before 0.10.3 doesn't either: the
+  library's storage stays at 5, and the rooms' at 3.
+- **Who**: a notebook is deleted and restored by people with Full access to it (its own person, in
+  their own space); an organization by its Owners, as before 0.10.3, now whatever it holds.
+  `nameTyped` compares the name typed as GitHub does a repo's, spaces and case aside. Recently
+  deleted (`deletedFor`) lists only what the person may restore. `levelThere` works out the level
+  someone would have in a deleted notebook now, from its kept card and grants and their role
+  today, so Restore and the notices follow the same rules as a live notebook.
+- **Telling people** (`deletedAt`, `deletedText`): someone who could see a deleted notebook, at
+  its address, its room or its title, is told who deleted it, when and until when it can come back,
+  and whether they may restore it: the app as a `410` with the notice (`SessionCheck.deleted`), an
+  AI as the error of its call; anyone else hears that no such notebook exists, as before. Everyone
+  in a deleted organization is told the same of it; someone it was the last organization of is
+  told so (`lastOrgDeleted`), unless they left another since: at the door (`access`), by the app's
+  `403` (`SessionCheck.lastOrg`) and on the sign-in page (`orgDeletedPage`), rather than that they
+  aren't in this Quillipi. A deleted notebook's page lists its space's notebooks in the side panel,
+  as one Quillipi closed on purpose does.
+- **Its people**: everyone loses it at once (`removed`, `org-removed`, `closeAll`). Someone in no
+  other organization can't come in until it is restored (`closeOut`), except an Owner of an
+  organization that waits, who may still come in to restore it (`standing`, `ownsWaitingOrg`). A
+  Guest whose only notebook waits stays a Guest (`dropIdleGuests` counts grants in the trash), and
+  is taken out, as Quillipi (`AuditWho` `quillipi`), once it is erased.
+- **Restore** (`restoreNotebook`, `restoreOrg`): a notebook takes `name-2` when another took its
+  name meanwhile, and the answer says so (`Restored.renamed`); levels come back only for people
+  still in its organization, a Guest's at most Can review (`putGrantsBack`). An organization
+  comes back with its rows, its invites that haven't ended, and its address, which was held for it
+  (`old_slugs`, until the end of time) while it waited.
+- **Erasing** (`eraseDue`, run by the library's alarm, `library-object.ts`): an entry is due 30
+  days after it was deleted; at most `ERASE_PER_RUN` (20) rooms a run, the next run 10 seconds
+  later. A room (`NotebookObject.erase`, `NotebookHost.eraseCheck`) goes once GitHub has every
+  commit, or at once when it never will (no backup, or a stopped one, which the Delete dialog
+  warned of in red); while a push or its repo is on its way it waits, an hour at a time, and is
+  forced `ERASE_WAIT_DAYS` (7) later. Then `deleteAll` takes its SQL and its alarm (compatibility
+  date 2026-02-24 or later), and one mark stays (`ERASED_KEY`): the room never starts, imports or
+  serves a notebook again, and says so. A room that can't be reached is tried again in an hour; an
+  alarm that fails sets the next one itself, since Cloudflare stops retrying after six.
+- **Rooms are never used again** (`create`, `add`): a room that waits or was erased is never given
+  to a new notebook, so its storage and its GitHub repo of the same name never meet another
+  notebook. Its repo is never deleted: to bring a history back, rename the repo on GitHub and add
+  it under its new name. A release before 0.10.3 knows no trash: under it, a new notebook may be
+  started in an erased room, whose backup then stops, as the repo holds another notebook. 0.10.3
+  serves that notebook: a mark counts only while its room holds no commit.
+- **The screens** were chosen from previews on 2026-12-16: Recently deleted as a row under Archived
+  in the side panel, leading to each space's page (`pages/Deleted.tsx`, `/deleted` and
+  `/o/<org>/deleted`); one Delete dialog with its name typed (`dialogs/DeleteNotebook.tsx`, and
+  `DeleteOrg` in `pages/OrgSettings.tsx`), its sentences in `deleting.ts`; erasing after 30 days
+  with a red warning first for what isn't backed up; and Home's Undo line after deleting, with no
+  pop-up. Settings → Backup has Try again (`POST /api/notebooks/<room>/backup/retry`), which the
+  warning points to.
+- **Under wrangler dev**, `POST /dev/erase {"days": 31}` runs erasing as if that many days had
+  passed.
+
 ### The editor's addresses
 
 `EditorApi` (`packages/engine/src/editor-api.ts`) answers everything the editor asks of a
@@ -1876,7 +1962,8 @@ notebooks, invites and per-person instructions, defaults and logs, which 0.9.0 w
 to the owner (People join). 0.10.0 raises the library to 4: notebooks with No access for everyone in
 their organization, and people's own levels, which 0.9.2 would ignore and so show every notebook to
 everyone in it (Who may do what in a notebook); rooms stay 3, as no level is kept in them. 0.10.2
-raises the library to 5: Guests' invites, which 0.10.1 would read as Members' (Guests). A change an older
+raises the library to 5: Guests' invites, which 0.10.1 would read as Members' (Guests). 0.10.3 raises
+neither: Recently deleted is in tables of its own, which 0.10.2 never reads (Deleting). A change an older
 release would simply not read doesn't raise them: 0.6.3 added the access keys' two columns
 to `connections` (`addColumns`, on every open, as new tables are made), which 0.6.2 never reads,
 so 0.6.2 still opens a library 0.6.3 saved, where keys don't work. 0.7.4 added two more columns
@@ -2189,6 +2276,27 @@ are remembered per notebook in local storage.
   levels.test.ts` Share's box (who matches, and when a username is a Guest's); `spaces.test.ts` the
   band's and switcher's lines, a Guest's spaces, moving out for Owners and Admins, and the audit
   log's sentences.
+- Deleting (0.10.3): `apps/cloud/test/deleting.test.ts` deletes a notebook (Full access only, its
+  name typed, everyone losing it at once, its pages closed with why, Home's messages, the audit log,
+  the alarm asked for its day), lists Recently deleted only for those who may restore, frees its
+  name but never its room, tells those who could see it what happened at its address, room and
+  title and nobody else, keeps a Guest whose only notebook waits, restores (levels back for those
+  still there, a Guest's capped, under another name when its own was taken, refused to anyone
+  else), erases on its day (its room never used again, and a Guest left with nothing taken out by
+  Quillipi), waits for a push an hour at a time and forces it a week later, retries a room that
+  can't be reached, erases at most 20 rooms a run, deletes and restores an organization (its
+  people out at once, its Owners still let in, who can't come in counted, its address held, then
+  freed once erased), keeps Recently deleted's backup up to date from the room's reports, erases
+  rooms as Cloudflare runs them (closing every page, `deleteAll` and the alarm, one mark, nothing
+  served or started after), serves a notebook a release before 0.10.3 started in an erased room,
+  and keeps both storage versions; through the Worker, deleting and restoring from the app with
+  its `410`, an AI's call naming a deleted notebook, `/dev/erase`, Try again, telling someone whose
+  last organization was deleted why, in the app and at sign-in, and an organization's delete and
+  restore. `orgs.test.ts` deletes an organization with what it holds;
+  `packages/core/test/deleting.test.ts` the name typed, days left and what GitHub has;
+  `apps/web/test/deleting.test.ts` Recently deleted's addresses and lists, the Delete dialogs' and
+  rows' sentences, and the audit log's; `service-worker.test.ts` Recently deleted's pages opened
+  offline.
 - Security fix (0.10.1): `apps/cloud/test/orgs.test.ts` finds an organization by an address with
   slashes round it, and reads one with 100,000 slashes in it in under half a second
   (`Library.spaceFor`, now with `trimEnds`).

@@ -4,6 +4,7 @@ export * from './ai.js';
 export * from './blocks.js';
 export * from './canvas.js';
 export * from './credit.js';
+export * from './deleting.js';
 export * from './diff.js';
 export * from './ids.js';
 export * from './inline.js';

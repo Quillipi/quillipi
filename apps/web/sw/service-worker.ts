@@ -49,19 +49,19 @@ export function planFor(request: { method: string; url: string; mode: string }, 
 
 /**
  * Whether an address is one of the app's pages, as the app's router reads addresses (router.ts):
- * Home, Agents, a notebook, a folder in it, a section. Only these are taken over, so a page the
- * Worker answers, such as sign-in, always comes from the Worker.
+ * Home, Agents, a notebook, a folder in it, a section, Recently deleted. Only these are taken over,
+ * so a page the Worker answers, such as sign-in, always comes from the Worker.
  */
 export function isAppPage(pathname: string): boolean {
   const [first, ...more] = pathname.split('/').filter(Boolean);
   if (!first) return true;
-  if (first === 'agents') return !more.length;
+  if (first === 'agents' || first === 'deleted') return !more.length;
   if (first === 'n') return isNotebookPage(more);
-  // An organization's Home, its settings, and its notebooks (since 0.9.0).
+  // An organization's Home, its settings, its Recently deleted (since 0.10.3) and its notebooks (since 0.9.0).
   if (first !== 'o' || !more[0]) return false;
   const [, what, ...rest] = more;
   if (!what) return true;
-  if (what === 'settings') return !rest.length;
+  if (what === 'settings' || what === 'deleted') return !rest.length;
   return what === 'n' && isNotebookPage(rest);
 }
 

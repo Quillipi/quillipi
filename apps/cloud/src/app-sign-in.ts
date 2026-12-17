@@ -18,8 +18,8 @@
 import { library } from './door.js';
 import type { Served } from './env.js';
 import { inviteLetsIn } from './invite.js';
-import { mayEnter } from './library.js';
-import { messagePage, pageHeaders, signInPage, wrongAccountPage } from './pages.js';
+import { lastOrgText, mayEnter } from './library.js';
+import { messagePage, orgDeletedPage, pageHeaders, signInPage, wrongAccountPage } from './pages.js';
 import { SIGN_IN_COOKIE, SIGN_IN_MINUTES, SESSION_COOKIE, clearCookie, cookie, readCookie, readSession, seal, sessionCookie, sessionStatus, unseal } from './session.js';
 import { isGitHubLogin } from '@inklog/core';
 import { type GitHubSignIn, SignInError, githubSignIn, githubWeb, loginHint, pkceChallenge, randomToken, whoSignedIn } from './sign-in.js';
@@ -108,6 +108,9 @@ async function finish(request: Request, env: Served, github: GitHubSignIn, now: 
   const letIn = mayEnter(standing) || standing === 'invited' || (await inviteLetsIn(env, pending.next, person));
   if (!letIn) {
     console.warn(`Browser sign-in refused: GitHub account ${user.login} isn't in this Quillipi.`);
+    // Their last organization was deleted and may come back (since 0.10.3): say so, rather than that they were never let in.
+    const lastOrg = await shelf.lastOrgDeleted(person);
+    if (lastOrg) return new Response(orgDeletedPage(user.login, lastOrgText(lastOrg)), { status: 403, headers });
     return new Response(wrongAccountPage(user.login, env.OWNER_NAME ?? github.login, githubWeb(env)), { status: 403, headers });
   }
   await shelf.keepPerson({ id: person, login: user.login, ...(user.name ? { name: user.name } : {}) });

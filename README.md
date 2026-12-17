@@ -103,6 +103,14 @@ notebooks, and have no notebooks of their own here. Send them the invite's link 
 works only for their GitHub account, for 7 days. Each organization has room for 10 Guests during
 early access, apart from its 10 people, and **Settings → People** lists them with their notebooks.
 
+**Deleting**: a notebook's Settings, its overview's ··· and its card's ··· on Home have
+**Delete…**, for people with Full access; an organization's Settings has **Delete this
+organization**, for its Owners. Type its name to confirm. Everyone loses it at once, and it waits
+30 days in **Recently deleted**, under Archived in the side panel, where those who may restore it
+as it was. Then Quillipi erases its copy here; its history stays in its GitHub repo, which
+Quillipi never deletes. A notebook whose backup to GitHub stopped is erased all the same, so its
+dialog warns you first: try its backup again in **Settings → Backup** before you delete it.
+
 ## Access keys, for scripts and agents
 
 Some AIs can't open a browser to sign in: an agent built on OpenAI's or Anthropic's API, n8n, a

@@ -196,7 +196,7 @@ describe('roles, removal and leaving', () => {
     expect(changes).toContainEqual({ type: 'closed', person: priya.id, code: CLOSE_NO_ACCESS, reason: 'You left Beta, your last organization here.' });
     expect(() => library.route('diary', false, priyasClaude)).toThrow('Priya Shah isn’t in this Quillipi any more, so Claude via claude.ai can’t use its notebooks.');
     // The last Owner stays; an Admin can't remove an Owner.
-    await expect(library.leave(OWNER, org.id)).rejects.toThrow('You are Acme’s only Owner. Make someone else an Owner first, or delete Acme once it is empty.');
+    await expect(library.leave(OWNER, org.id)).rejects.toThrow('You are Acme’s only Owner. Make someone else an Owner first, or delete Acme in its Settings.');
     joinWithLink(library, org.id, ravi, 'admin');
     await expect(library.removePerson(ravi.id, org.id, OWNER)).rejects.toThrow('Only an Owner can remove an Owner of Acme.');
     // Back with a new invite, nothing is held against her.

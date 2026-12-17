@@ -3,7 +3,7 @@
  * what is shown; it starts afresh whenever another notebook opens. `useShelf` is everything around
  * the notebooks: who is signed in and, in the cloud, the library's cards, kept live.
  */
-import { type Action, type HomeData, type Level, type Me, type NotebookCard, type Org, type PeopleNews, type RepoInfo, type RightsChange, type Updates, type WaitingInvite, can } from '@inklog/core';
+import { type Action, type DeletedItem, type HomeData, type Level, type Me, type NotebookCard, type Org, type PeopleNews, type RepoInfo, type RightsChange, type Updates, type WaitingInvite, can } from '@inklog/core';
 import type { Closed } from './api';
 import { create } from 'zustand';
 import { api } from './api';
@@ -16,7 +16,7 @@ interface AppState {
   /** The notebook open now, and its info once it has loaded. */
   notebook?: string;
   info?: RepoInfo;
-  /** Quillipi closed the notebook open now on purpose (since 0.10.2): its info is gone, and the side panel lists its space's notebooks. */
+  /** Quillipi closed the notebook open now on purpose (since 0.10.2), or it was deleted (since 0.10.3): its info is gone, and the side panel lists its space's notebooks. */
   ended?: boolean;
   /** When `info` arrived, by this device's clock: its times in milliseconds, such as an AI's time still at work, count from then. */
   infoAt: number;
@@ -237,6 +237,12 @@ interface ShelfState {
   inviting?: Org;
   /** Quillipi closed Home's connection on purpose: you signed out everywhere, or may not come in any more (since 0.9.1). */
   closed?: Closed;
+  /** What you may restore from Recently deleted, in every space, kept live by the library's connection (since 0.10.3). */
+  deleted: DeletedItem[];
+  /** The notebook whose Delete dialog is open, from its Settings, its overview's ··· or its card's on Home (since 0.10.3). */
+  deleting?: NotebookCard;
+  /** What you deleted just now, for the Undo line on the Home it leads to, by that Home's address (since 0.10.3). */
+  justDeleted?: { item: DeletedItem; home: string };
   setHome(home: HomeData): void;
   setCards(cards: NotebookCard[]): void;
   putCard(card: NotebookCard): void;
@@ -251,6 +257,12 @@ interface ShelfState {
   setMoving(card?: NotebookCard): void;
   setInviting(org?: Org): void;
   setClosed(closed?: Closed): void;
+  setDeleted(items: DeletedItem[]): void;
+  /** One item gone from Recently deleted, restored or erased, or one more come into it. */
+  dropDeleted(id: string): void;
+  addDeleted(item: DeletedItem): void;
+  setDeleting(card?: NotebookCard): void;
+  setJustDeleted(just?: { item: DeletedItem; home: string }): void;
 }
 
 export const useShelf = create<ShelfState>()((set) => ({
@@ -264,7 +276,8 @@ export const useShelf = create<ShelfState>()((set) => ({
   makingOrg: false,
   invites: [],
   people: [],
-  setHome: ({ me, cards, lastVisit, default: fallback, aiConnected, firstAi, updates, rights, orgs, invites, people, ais }) =>
+  deleted: [],
+  setHome: ({ me, cards, lastVisit, default: fallback, aiConnected, firstAi, updates, rights, orgs, invites, people, ais, deleted }) =>
     set({
       me,
       cards: sortCards(cards),
@@ -280,6 +293,7 @@ export const useShelf = create<ShelfState>()((set) => ({
       invites: invites ?? [],
       people: people ?? [],
       ais,
+      deleted: deleted ?? [],
     }),
   setCards: (cards) => set({ cards: sortCards(cards), loaded: true }),
   putCard: (card) => set((state) => ({ cards: sortCards([card, ...state.cards.filter((other) => other.id !== card.id)]) })),
@@ -295,6 +309,11 @@ export const useShelf = create<ShelfState>()((set) => ({
   setMoving: (moving) => set({ moving }),
   setInviting: (inviting) => set({ inviting }),
   setClosed: (closed) => set({ closed }),
+  setDeleted: (deleted) => set({ deleted }),
+  dropDeleted: (id) => set((state) => ({ deleted: state.deleted.filter((item) => item.id !== id) })),
+  addDeleted: (item) => set((state) => ({ deleted: [item, ...state.deleted.filter((other) => other.id !== item.id)] })),
+  setDeleting: (deleting) => set({ deleting }),
+  setJustDeleted: (justDeleted) => set({ justDeleted }),
 }));
 
 /** Organizations by name, as the library lists them. */

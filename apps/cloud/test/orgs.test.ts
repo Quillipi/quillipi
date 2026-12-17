@@ -1,7 +1,8 @@
 /**
  * Organizations (0.9.0, step T2a of Design: Teams): making them, their addresses, notebooks made in
- * them and moved between spaces, who sees what, the audit log, deleting an empty one, and the
- * upgrade of cards from before; in the library, through the app's calls and through the door.
+ * them and moved between spaces, who sees what, the audit log, deleting one (since 0.10.3 with
+ * everything in it, to Recently deleted: deleting.test.ts), and the upgrade of cards from before; in
+ * the library, through the app's calls and through the door.
  *
  * In T2a only the owner signs in, so every organization has one member. The tests that need a second
  * person put them in an organization's members table themselves, as T2b's invites will, to show that
@@ -265,30 +266,29 @@ describe('moving a notebook', () => {
 });
 
 describe('deleting an organization', () => {
-  it('is for its Owners, with its name typed, once it holds no notebooks; everything of it goes', async () => {
+  it('is for its Owners, with its name typed, and takes everything in it to Recently deleted, its address held for it (since 0.10.3)', async () => {
     const { library, sql, changes, join } = shelf();
     const org = library.makeOrg(OWNER, acme);
     await library.create({ title: 'Roadmap', by: 'The Octocat', person: OWNER, space: { kind: 'org', id: org.id } });
     library.archive('acme-roadmap', true, OWNER);
-    expect(() => library.deleteOrg(OWNER, org.id, 'Acme')).toThrow('Acme holds 1 notebook, archived ones included. Move it out first, with Move to… on its menu.');
-    await library.move(OWNER, 'acme-roadmap', { kind: 'person', id: OWNER });
-    expect(() => library.deleteOrg(OWNER, org.id, 'Acne')).toThrow('Type its name, Acme, to delete it.');
+    await expect(library.deleteOrg(OWNER, org.id, 'Acne')).rejects.toThrow('Type its name, Acme, to delete it.');
     join(org.id, PRIYA, 'admin');
-    expect(() => library.deleteOrg(PRIYA, org.id, 'Acme')).toThrow('Only an Owner of Acme can delete it.');
-    // With someone else in it, it stays until they are out (since 0.9.1; deleting with people in it comes with T3).
-    expect(() => library.deleteOrg(OWNER, org.id, 'Acme')).toThrow('Acme has 1 other person in it. Remove them from People first');
-    await library.removePerson(OWNER, org.id, PRIYA);
+    await expect(library.deleteOrg(PRIYA, org.id, 'Acme')).rejects.toThrow('Only an Owner of Acme can delete it.');
     library.inviteLink(OWNER, org.id);
     library.changeOrg(OWNER, org.id, { slug: 'acme-co' });
     changes.length = 0;
-    library.deleteOrg(OWNER, org.id, ' acme ');
-    expect(changes).toEqual([{ type: 'org-removed', id: org.id, members: [OWNER] }]);
+    // Before 0.10.3 only an empty one could go, at once and for good; now everything in it goes with it, for 30 days.
+    const item = await library.deleteOrg(OWNER, org.id, ' acme ');
+    expect(item).toMatchObject({ id: `org:${org.id}`, kind: 'org', title: 'Acme', notebooks: 1, people: 2, guests: 0, until: Date.UTC(2026, 11, 12) + 30 * DAY });
+    expect(changes[0]).toEqual({ type: 'org-removed', id: org.id, members: [OWNER, PRIYA] });
     expect(library.orgsOf(OWNER)).toEqual([]);
-    for (const table of ['orgs', 'members', 'old_slugs', 'audit', 'invites', 'departures']) expect(sql.exec(`SELECT COUNT(*) AS n FROM ${table}`).toArray()[0]?.n).toBe(0);
-    // Its address, and the one it gave up, are free again; the notebook it held is the owner's.
-    expect(library.slugCheck('acme')).toEqual({ free: true });
-    expect(library.slugCheck('acme-co')).toEqual({ free: true });
-    expect(library.cardsFor(OWNER).map((card) => card.address)).toEqual(['roadmap']);
+    expect(library.orgsOf(PRIYA)).toEqual([]);
+    expect(library.cardsFor(OWNER)).toEqual([]);
+    for (const table of ['orgs', 'members', 'invites', 'cards', 'grants']) expect(sql.exec(`SELECT COUNT(*) AS n FROM ${table}`).toArray()[0]?.n).toBe(0);
+    // Its address is held while it waits, and the one it gave up stays its own; its audit log waits with it.
+    expect(library.slugCheck('acme-co').free).toBe(false);
+    expect(library.slugCheck('acme').free).toBe(false);
+    expect(Number(sql.exec("SELECT COUNT(*) AS n FROM audit WHERE space = ?", `org:${org.id}`).toArray()[0]?.n)).toBeGreaterThan(0);
   });
 });
 
@@ -343,9 +343,13 @@ describe('through the app’s calls', () => {
     expect(renamed).toMatchObject({ name: 'Acme Inc', slug: 'acme' });
     const { entries } = await (await browser.open(new URL(`/api/orgs/${org.id}/audit`, ORIGIN))).json();
     expect(entries.map((entry: { what: string }) => entry.what)).toEqual(['org renamed', 'notebook moved in', 'notebook moved out', 'notebook made', 'org made']);
-    const refused = await post(browser, `/api/orgs/${org.id}/delete`, { name: 'Acme Inc' });
+    // Deleting it now takes its notebook with it, to Recently deleted (since 0.10.3; deleting.test.ts).
+    const refused = await post(browser, `/api/orgs/${org.id}/delete`, { name: 'Acme' });
     expect(refused.status).toBe(400);
-    expect((await refused.json()).error).toMatch(/^Acme Inc holds 1 notebook/);
+    expect((await refused.json()).error).toBe('Type its name, Acme Inc, to delete it.');
+    const deleted = await post(browser, `/api/orgs/${org.id}/delete`, { name: 'acme inc' });
+    expect(await deleted.json()).toMatchObject({ id: `org:${org.id}`, kind: 'org', title: 'Acme Inc', notebooks: 1 });
+    expect((await browser.open(new URL('/api/o/acme/n/roadmap/repo', ORIGIN))).status).toBe(410);
   });
 
   it('find the notebook in a call’s path, its own or an organization’s', () => {

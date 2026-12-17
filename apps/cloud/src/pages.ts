@@ -125,6 +125,11 @@ export function wrongAccountPage(login: string, owner: string, github: string): 
   );
 }
 
+/** For someone whose last organization here was deleted, and waits in Recently deleted (since 0.10.3): what happened, and that it may come back. */
+export function orgDeletedPage(login: string, why: string): string {
+  return messagePage('Your organization here was deleted', `You’re signed in to GitHub as ${login}. ${why}`, [{ label: 'Try again', href: '/signin', primary: true }]);
+}
+
 // Invites (since 0.9.1) ---------------------------------------------------------------------------
 
 /** What the invite page shows (invite.ts works it out). */

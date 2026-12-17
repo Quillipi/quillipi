@@ -11,6 +11,10 @@
  *
  * It also keeps Quillipi's settings (settings.ts). It sees the same variables and secrets as the
  * Worker, so whenever it opens it keeps a copy of the non-secret ones.
+ *
+ * Since 0.10.3 (step T3c) its alarm erases what waited 30 days in Recently deleted (library.ts,
+ * eraseDue), asking each room to erase itself, and asks for the next run itself; nothing else needs
+ * setting up, so a copy has it from its next Update Quillipi.
  */
 import type {
   AccessKey,
@@ -18,6 +22,10 @@ import type {
   AgentConnection,
   AiMode,
   AuditEntry,
+  DeletePreview,
+  DeletedItem,
+  OrgDeletePreview,
+  Restored,
   InviteRole,
   KvUsage,
   Level,
@@ -44,8 +52,10 @@ import {
   type Caller,
   type Connection,
   type Directory,
+  ERASE_RETRY_MS,
   type InviteView,
   type KeyCaller,
+  type LastOrgDeleted,
   Library,
   type LibraryChange,
   closeReason,
@@ -182,8 +192,38 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().changeOrg(person, id, change);
   }
 
-  deleteOrg(person: string, id: string, typed: string): void {
-    this.open().deleteOrg(person, id, typed);
+  /** Deleting (since 0.10.3, library.ts): what the Delete dialogs say, deleting a notebook or an organization, Recently deleted and Restore. */
+  deletePreview(person: string, room: string): DeletePreview {
+    return this.open().deletePreview(person, room);
+  }
+
+  deleteNotebook(person: string, room: string, typed: string): Promise<DeletedItem> {
+    return this.open().deleteNotebook(person, room, typed);
+  }
+
+  orgDeletePreview(person: string, id: string): OrgDeletePreview {
+    return this.open().orgDeletePreview(person, id);
+  }
+
+  deleteOrg(person: string, id: string, typed: string): Promise<DeletedItem> {
+    return this.open().deleteOrg(person, id, typed);
+  }
+
+  deletedFor(person: string): DeletedItem[] {
+    return this.open().deletedFor(person);
+  }
+
+  restore(person: string, id: string): Promise<Restored> {
+    return this.open().restore(person, id);
+  }
+
+  mayManage(person: string, room: string): void {
+    this.open().mayManage(person, room);
+  }
+
+  /** Erases what is past its 30 days, as the alarm does; with `at`, as of that time, which only wrangler dev's /dev/erase gives. */
+  eraseDue(at?: number): Promise<void> {
+    return this.open().eraseDue(at);
   }
 
   auditLog(person: string, id: string, limit?: number): AuditEntry[] {
@@ -266,6 +306,10 @@ export class LibraryObject extends DurableObject<Env> {
 
   standing(person: string): Standing {
     return this.open().standing(person);
+  }
+
+  lastOrgDeleted(person: string): LastOrgDeleted | undefined {
+    return this.open().lastOrgDeleted(person);
   }
 
   /** One request's check of a browser's session: whether it stands, who it is, and the notebook at `address`. */
@@ -408,6 +452,20 @@ export class LibraryObject extends DurableObject<Env> {
   }
 
   /**
+   * Erasing's run (since 0.10.3): whatever waited 30 days in Recently deleted, as far as one run goes;
+   * it asks for the next itself. A run that fails is tried again an hour later, rather than left to
+   * Cloudflare's six retries, after which an alarm would never run again.
+   */
+  override async alarm(): Promise<void> {
+    try {
+      await this.open().eraseDue();
+    } catch (error) {
+      console.error('Erasing what waited in Recently deleted failed; trying again in an hour:', error);
+      await this.wakeAt(Date.now() + ERASE_RETRY_MS);
+    }
+  }
+
+  /**
    * A live connection for Home: every card the person may see and their organizations now, then each
    * change that is theirs to see. The Worker checks who it is first and says so, as it does to a
    * notebook's room (editor-door.ts); the connection keeps its person through a nap.
@@ -445,12 +503,23 @@ export class LibraryObject extends DurableObject<Env> {
           adopt: (id) => this.room(id).adopt(id),
           close: (id, person, code, reason) => this.room(id).closeFor(person, code, reason),
           access: (id, person, level, reason) => this.room(id).accessFor(person, level, reason),
+          closeAll: (id, code, reason) => this.room(id).closeAll(code, reason),
+          erase: (id, force) => this.room(id).erase(id, force),
         },
         onChange: (change) => this.broadcast(change),
+        schedule: (time) => this.wakeAt(time),
       });
       this.library.keepSettings(this.env);
+      // An alarm lost along the way is asked for again whenever the library wakes.
+      void this.library.scheduleErase();
     }
     return this.library;
+  }
+
+  /** The object has one alarm: keep whichever time comes first. */
+  private async wakeAt(time: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > time) await this.ctx.storage.setAlarm(time);
   }
 
   private room(id: string) {

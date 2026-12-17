@@ -19,6 +19,11 @@
  * their own (10 during early access, their invites included), apart from the Members' 10; a Guest
  * left with no notebook shared with them is no longer in the organization (`guestOut`).
  *
+ * Since 0.10.3 (step T3c) an Owner deletes an organization, with its name typed, whatever it holds:
+ * its rows leave these tables whole (`takeOut`), to wait 30 days in Recently deleted (trash.ts) with
+ * its notebooks, and its address stays held for it, so Restore puts everything back (`putBack`);
+ * once it is erased, what is left of it here goes (`forget`).
+ *
  * The library (library.ts) is the one place that reaches these, and it asks here who may do what
  * before it changes a card.
  */
@@ -55,7 +60,7 @@ import {
   slugProblem,
 } from '@inklog/core';
 import { UserError } from '@inklog/engine';
-import { type SqlDatabase, addColumns } from './durable-store.js';
+import { type SqlDatabase, type SqlValue, addColumns } from './durable-store.js';
 
 const DAY_MS = 24 * 60 * 60_000;
 /** The audit entries one organization keeps at most, besides the 90 days, so a runaway client can't fill the library. */
@@ -137,6 +142,16 @@ export interface MemberRecord {
   person: string;
   role: OrgRole;
   joined: number;
+}
+
+/**
+ * An organization's rows as they were in the live tables (since 0.10.3): its own, its members' and
+ * its invites', as takeOut took them out for Recently deleted and putBack puts them back.
+ */
+export interface OrgRows {
+  org: Record<string, SqlValue>;
+  members: Record<string, SqlValue>[];
+  invites: Record<string, SqlValue>[];
 }
 
 /** Someone who left an organization or was removed, kept 90 days, so their AIs are told why. */
@@ -289,6 +304,11 @@ export class Orgs {
     return row ? { at: Number(row.at), how: row.how === 'removed' ? 'removed' : 'left' } : undefined;
   }
 
+  /** When the person last left or was removed from an organization, in the last 90 days; 0 when they didn't. */
+  lastLeft(person: string): number {
+    return Number(this.sql.exec('SELECT MAX(at) AS at FROM departures WHERE person = ? AND at > ?', person, this.now() - OLD_SLUG_DAYS * DAY_MS).toArray()[0]?.at ?? 0);
+  }
+
   /** Whether an address can be had now: well formed, and neither an organization's nor one given up in the last 90 days. */
   check(slug: string): SlugCheck {
     const wanted = slug.trim().toLowerCase();
@@ -407,32 +427,56 @@ export class Orgs {
   }
 
   /**
-   * Deletes an organization, its Owners only, with its name typed. `notebooks` is how many it holds,
-   * archived ones included: only one with no notebooks and nobody else in it can go, with its
-   * members, its invites, its old addresses and its audit log. Deleting one that holds notebooks or
-   * people, with 30 days to undo it, is T3's.
+   * The organization, if the person may delete it (since 0.10.3; before, only an empty one): its
+   * Owners, with its name typed, as GitHub asks for a repo's. Whatever it holds goes with it, to wait
+   * 30 days in Recently deleted.
    */
-  delete(person: string, id: string, typed: string, notebooks: number): { org: OrgRecord; members: string[] } {
+  mayDelete(person: string, id: string, typed: string): OrgRecord {
     const org = this.need(person, id);
     if (this.role(person, id) !== 'owner') throw new UserError(`Only an Owner of ${org.name} can delete it.`);
     if (orgName(typed).toLowerCase() !== org.name.toLowerCase()) throw new UserError(`Type its name, ${org.name}, to delete it.`);
-    if (notebooks > 0) {
-      throw new UserError(`${org.name} holds ${notebooks === 1 ? '1 notebook' : `${notebooks} notebooks`}, archived ones included. Move ${notebooks === 1 ? 'it' : 'them'} out first, with Move to… on ${notebooks === 1 ? 'its' : 'each'} menu.`);
-    }
-    const members = this.members(id);
-    const others = members.filter((member) => member !== person).length;
-    if (others > 0) {
-      throw new UserError(`${org.name} has ${others === 1 ? '1 other person' : `${others} other people`} in it. Remove them from People first; deleting an organization with people in it comes later, with 30 days to undo it.`);
-    }
-    this.sql.transaction(() => {
-      this.sql.exec('DELETE FROM members WHERE org = ?', id);
-      this.sql.exec('DELETE FROM invites WHERE org = ?', id);
-      this.sql.exec('DELETE FROM departures WHERE org = ?', id);
-      this.sql.exec('DELETE FROM old_slugs WHERE org = ?', id);
-      this.sql.exec('DELETE FROM audit WHERE space = ?', `org:${id}`);
-      this.sql.exec('DELETE FROM orgs WHERE id = ?', id);
-    });
-    return { org, members };
+    return org;
+  }
+
+  /**
+   * Takes an organization out of the live tables, for Recently deleted (since 0.10.3): its row, its
+   * members and its invites, as they were. Its address stays held for it, so nobody takes it while it
+   * waits and Restore always gets it back; its audit log, who left it and its old addresses stay
+   * where they are, unread while it is gone. The library runs this in its own transaction.
+   */
+  takeOut(id: string): OrgRows {
+    const org = this.sql.exec('SELECT * FROM orgs WHERE id = ?', id).toArray()[0];
+    if (!org) throw new UserError('No such organization.');
+    const rows: OrgRows = {
+      org,
+      members: this.sql.exec('SELECT * FROM members WHERE org = ?', id).toArray(),
+      invites: this.sql.exec('SELECT * FROM invites WHERE org = ?', id).toArray(),
+    };
+    this.sql.exec('DELETE FROM members WHERE org = ?', id);
+    this.sql.exec('DELETE FROM invites WHERE org = ?', id);
+    this.sql.exec('DELETE FROM orgs WHERE id = ?', id);
+    // Held until it is restored or erased, whichever comes first, rather than for a time.
+    this.sql.exec('INSERT INTO old_slugs (slug, org, until) VALUES (?, ?, ?) ON CONFLICT (slug) DO UPDATE SET org = excluded.org, until = excluded.until', String(org.slug), id, Number.MAX_SAFE_INTEGER);
+    return rows;
+  }
+
+  /**
+   * Puts an organization back as takeOut took it out: its row, its members in their roles, and its
+   * invites that haven't ended. Its address is its own again. The library runs this in its own
+   * transaction.
+   */
+  putBack({ org, members, invites }: OrgRows): void {
+    insertRow(this.sql, 'orgs', org);
+    for (const member of members) insertRow(this.sql, 'members', member);
+    for (const invite of invites) if (Number(invite.ends) > this.now()) insertRow(this.sql, 'invites', invite);
+    this.sql.exec('DELETE FROM old_slugs WHERE slug = ? AND org = ?', String(org.slug), String(org.id));
+  }
+
+  /** What is left of an organization once it is erased: its audit log, who left it and its old addresses (since 0.10.3). */
+  forget(id: string): void {
+    this.sql.exec('DELETE FROM audit WHERE space = ?', `org:${id}`);
+    this.sql.exec('DELETE FROM departures WHERE org = ?', id);
+    this.sql.exec('DELETE FROM old_slugs WHERE org = ?', id);
   }
 
   // People joining, leaving and their roles (since 0.9.1) ------------------------------------
@@ -742,7 +786,7 @@ export class Orgs {
   leave(person: string, who: AuditWho, id: string): void {
     const org = this.need(person, id);
     if (this.role(person, id) === 'owner' && this.owners(id) <= 1) {
-      throw new UserError(`You are ${org.name}’s only Owner. Make someone else an Owner first, or delete ${org.name} once it is empty.`);
+      throw new UserError(`You are ${org.name}’s only Owner. Make someone else an Owner first, or delete ${org.name} in its Settings.`);
     }
     this.sql.transaction(() => {
       this.sql.exec('DELETE FROM members WHERE org = ? AND person = ?', id, person);
@@ -892,6 +936,12 @@ export class Orgs {
     this.sql.exec('DELETE FROM old_slugs WHERE until <= ?', this.now());
     return this.sql.exec('SELECT 1 FROM old_slugs WHERE slug = ?', slug).toArray().length > 0;
   }
+}
+
+/** A row as it was read, written back as it was, its columns named by the row itself. */
+function insertRow(sql: SqlDatabase, table: 'orgs' | 'members' | 'invites', row: Record<string, SqlValue>): void {
+  const columns = Object.keys(row);
+  sql.exec(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`, ...columns.map((column) => row[column] ?? null));
 }
 
 export function isRole(value: unknown): value is OrgRole {

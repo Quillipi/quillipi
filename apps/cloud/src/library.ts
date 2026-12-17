@@ -47,8 +47,25 @@
  *   their own there, at most Can review, and sees nothing else in it: no People, no other notebook,
  *   no space of their own. A Guest left with no notebook shared with them is no longer in it. And
  *   moving a notebook out of an organization is for its Owners and Admins.
+ * - And, since 0.10.3 (step T3c), deleting: a notebook, by anyone with Full access to it, or an
+ *   organization, by its Owners, with its name typed. It leaves the live tables whole, to wait 30
+ *   days in Recently deleted (trash.ts), and everyone who could see it loses it at once; the people
+ *   who may restore it bring it back as it was. Then the library's alarm erases each room's storage,
+ *   once GitHub has every commit on its way there; its GitHub repo is never deleted, and its room is
+ *   never given to another notebook.
  */
 import {
+  type DeletePreview,
+  type DeletedItem,
+  type DeletedNotice,
+  ERASE_WAIT_DAYS,
+  type OrgDeletePreview,
+  RECENTLY_DELETED_DAYS,
+  type Restored,
+  isoDay,
+  nameTyped,
+  onGitHub,
+  spaceFromKey,
   type AccessKey,
   type AccessPerson,
   type AgentActor,
@@ -112,6 +129,7 @@ import { type GuestNotebook, type InviteRecord, type Invitee, type NewOrg, type 
 import { SECRETS, SETTINGS, type SettingName, type SettingView, type Settings, isSetting, newSecret, own } from './settings.js';
 import type { SetupRecord } from './setup.js';
 import { type Admission, SignInLimits } from './sign-in-limits.js';
+import { type DeletedNotebook, type GrantRow, Trash, type TrashEntry, roomsOf } from './trash.js';
 
 /** The library's Durable Object has this name; there is one. */
 export const LIBRARY_NAME = 'library';
@@ -189,6 +207,17 @@ const OLD_NAME_MS = 90 * DAY_MS;
 const MAX_PERSON_NAME = 100;
 /** Someone with no level here: their pages there close, saying why. */
 type LevelChange = { room: string; person: string; level: Level | undefined };
+/** How long something deleted waits in Recently deleted, and how much longer erasing waits for a push on its way (since 0.10.3). */
+const DELETED_MS = RECENTLY_DELETED_DAYS * DAY_MS;
+const ERASE_WAIT_MS = ERASE_WAIT_DAYS * DAY_MS;
+/**
+ * Rooms erased in one run of the library's alarm, at most: each is a request to another object, and
+ * the free plan allows 50 a run. The rest wait for the next run, ERASE_AGAIN_MS later.
+ */
+export const ERASE_PER_RUN = 20;
+const ERASE_AGAIN_MS = 10_000;
+/** A room that waits for GitHub, or couldn't be reached, is asked again this much later. */
+export const ERASE_RETRY_MS = 60 * 60_000;
 
 /**
  * Who may come in (since 0.9.1): the Quillipi's owner; anyone in one of its organizations, in any
@@ -209,6 +238,16 @@ export function closeReason(text: string): string {
     kept += char;
   }
   return kept;
+}
+
+/** What an AI is told of something deleted that it named (since 0.10.3): what, who by and when, and until when it can be restored. */
+function deletedText(notice: DeletedNotice & { address: string }): string {
+  const until = `from Recently deleted until ${isoDay(notice.until)} (UTC)`;
+  if (notice.org) {
+    const which = notice.title === notice.org ? '' : `, ${notice.title} (${notice.address}) among them`;
+    return `${notice.org} was deleted by ${notice.by} on ${isoDay(notice.at)}, with its notebooks${which}. Its Owners can restore it ${until}.`;
+  }
+  return `${notice.title} (${notice.address}) was deleted by ${notice.by} on ${isoDay(notice.at)}. People with Full access to it can restore it ${until}; after that Quillipi erases its copy here.`;
 }
 
 /** Whether someone with this standing may use the notebooks: the owner, and the people in an organization. */
@@ -232,6 +271,31 @@ export interface SessionCheck {
   gone?: { org: string; how: 'left' | 'removed' };
   /** They are only a Guest here (since 0.10.2): no space of their own, so the app takes them to what is shared with them. */
   guest?: boolean;
+  /** The notebook at the address was deleted, and this person could see it (since 0.10.3): what, who by, and until when. */
+  deleted?: DeletedNotice;
+  /** They can't come in because their last organization here was deleted, and waits in Recently deleted (since 0.10.3). */
+  lastOrg?: LastOrgDeleted;
+}
+
+/** Someone's last organization here, deleted and waiting in Recently deleted (since 0.10.3): its name, who deleted it, when, and until when. */
+export interface LastOrgDeleted {
+  org: string;
+  by: string;
+  at: number;
+  until: number;
+}
+
+/** The titles of the notebooks among these that aren't backed up to GitHub, by title, as their rooms last told. */
+function notBackedUpTitles(cards: NotebookCard[]): string[] {
+  return cards
+    .filter((card) => onGitHub(card.summary?.backup) === 'no')
+    .map((card) => card.title)
+    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+}
+
+/** Why someone whose last organization was deleted can't come in, for the app and the sign-in page. */
+export function lastOrgText({ org, by, at, until }: LastOrgDeleted): string {
+  return `${org}, your last organization in this Quillipi, was deleted by ${by} on ${isoDay(at)}. Its Owners can restore it from Recently deleted until ${isoDay(until)} (UTC); then you can come in again.`;
 }
 
 /** An invite and what its page says: the organization it is to, and who sent it, by name. */
@@ -267,7 +331,17 @@ export interface Rooms {
    * there turn read-only or gain editing at once; with none, closes them, saying why.
    */
   access?(id: string, person: string, level: Level | undefined, reason: string): Promise<void>;
+  /** Closes every live connection in a room, saying why (since 0.10.3): its notebook was deleted. */
+  closeAll?(id: string, code: number, reason: string): Promise<void>;
+  /**
+   * Erases a deleted notebook's room (since 0.10.3): its storage goes, once GitHub has every commit
+   * on its way there, or with `force` whatever its backup; else it says what it waits for.
+   */
+  erase?(id: string, force: boolean): Promise<EraseResult>;
 }
+
+/** What a room answers when asked to erase itself: erased, with whether GitHub had all of it; or what it waits for. */
+export type EraseResult = { erased: true; onGitHub: boolean } | { waiting: string };
 
 /**
  * A change Home's live connections hear of, each person only what they may see (messageFor): a
@@ -284,7 +358,11 @@ export type LibraryChange =
   /** Someone joined, left or was removed, or got another role (since 0.9.1). */
   | { type: 'member'; org: string; person: string; how: 'joined' | 'left' | 'removed' | 'role' }
   /** One person's Home connections are to close, saying why: they signed out everywhere, or can't come in any more (since 0.9.1). */
-  | { type: 'closed'; person: string; code: number; reason: string };
+  | { type: 'closed'; person: string; code: number; reason: string }
+  /** What these people may restore from Recently deleted changed: each hears all of theirs again (since 0.10.3). */
+  | { type: 'trash'; people: string[] }
+  /** A deleted organization came back: its people hear their organizations and cards again (since 0.10.3). */
+  | { type: 'org-restored'; id: string; members: string[] };
 
 /**
  * What the door needs: the notebooks, each by its room (`id`) and the address AIs use (`name`,
@@ -411,6 +489,8 @@ export interface LibraryOptions {
   rooms: Rooms;
   now?: () => number;
   onChange?: (change: LibraryChange) => void;
+  /** Asks for eraseDue() to run no later than `time`: the library's Durable Object alarm (since 0.10.3). */
+  schedule?: (time: number) => Promise<void>;
 }
 
 export class Library {
@@ -418,6 +498,8 @@ export class Library {
   private readonly signIns: SignInLimits;
   /** The organizations, their members, old addresses and audit log (since 0.9.0). */
   readonly orgs: Orgs;
+  /** Recently deleted, and the rooms never to be used again (since 0.10.3). */
+  readonly trash: Trash;
   /** The Worker's own settings, as keepSettings got them, which win over those kept here (settings.ts). */
   private worker: Settings = {};
 
@@ -474,6 +556,7 @@ export class Library {
     sql.exec('CREATE INDEX IF NOT EXISTS grants_person ON grants (person)');
     this.signIns = new SignInLimits(sql, this.now);
     this.orgs = new Orgs(sql, this.now);
+    this.trash = new Trash(sql);
   }
 
   // Reading ---------------------------------------------------------------------
@@ -543,6 +626,9 @@ export class Library {
       const gone = this.goneFrom(person, name);
       const here = list.length ? `The notebooks here are: ${list.join(', ')}.` : 'There are no notebooks yet. Make one with create_notebook.';
       if (gone) throw new UserError(`${this.person(person)?.name ?? 'Your person'} ${gone.how === 'left' ? 'left' : 'was removed from'} ${gone.org}, so its notebooks are out of reach. ${here}`);
+      // Deleted, and theirs to have seen (since 0.10.3): what, who by, and until when it can come back.
+      const deleted = this.deletedAt(person, name);
+      if (deleted) throw new UserError(`${deletedText(deleted)} ${here}`);
       throw new UserError(`No notebook "${name}". ${here}`);
     }
     const address = this.addressOf(card);
@@ -611,7 +697,8 @@ export class Library {
     const maker = this.person(who);
     const occupied = new Set<string>();
     for (let tries = 0; tries < ROOMS_TRIED; tries++) {
-      const id = notebookId(base, (candidate) => occupied.has(candidate) || this.card(candidate) !== undefined);
+      // A room that waits in Recently deleted, or was erased, is never given to another notebook (since 0.10.3).
+      const id = notebookId(base, (candidate) => occupied.has(candidate) || this.card(candidate) !== undefined || this.trash.roomTaken(candidate));
       const now = this.now();
       const card: NotebookCard = {
         id,
@@ -671,6 +758,11 @@ export class Library {
       throw new UserError(`"${id}" can't be a notebook's ID: use a repo whose name has only lowercase letters, digits and hyphens (rename it on GitHub if needed), at most 60 characters.`);
     }
     if (this.card(id)) throw new UserError(`The notebook ${id} is already here.`);
+    // Its room waits in Recently deleted, or was erased, and is never used again (since 0.10.3).
+    if (this.trash.holding(id)) throw new UserError(`The notebook ${id} was deleted and waits in Recently deleted: restore it there instead.`);
+    if (this.trash.gone(id)) {
+      throw new UserError(`A notebook here called ${id} was deleted, and its copy erased; its room is never used again. To bring its history back from GitHub, rename the repo there, then add it by its new name.`);
+    }
     const now = this.now();
     const card: NotebookCard = { id, title: id, colour: colourFor(id), createdBy: by, byAgent, createdAt: now, from: 'github', archived: false, updatedAt: now, ...(owner ? { space: { kind: 'person', id: owner }, name: id } : {}) };
     if (owner && this.namesIn({ kind: 'person', id: owner }).has(id)) throw new UserError(`You already have a notebook called ${id}. Rename that one's repo on GitHub, or this one's, then add it.`);
@@ -692,7 +784,7 @@ export class Library {
   /** A room's report: its card takes the title, line and colour the notebook itself keeps. */
   update(id: string, summary: NotebookSummary): void {
     const card = this.card(id);
-    if (!card) return; // a room the library no longer lists
+    if (!card) return this.reportDeleted(id, summary);
     const next: NotebookCard = {
       ...card,
       title: summary.title || card.title,
@@ -836,7 +928,7 @@ export class Library {
       else this.orgs.log(org.id, who, { what: 'notebook unshared', name: card.title, about, was: was! });
       await this.accessChanged(card, before, `${this.person(person)?.name ?? 'Someone'} changed who can see ${card.title}, so you can’t open it any more.`);
       // A Guest whose last notebook this was is no longer in the organization (since 0.10.2).
-      if (!level && role === 'guest') await this.dropIdleGuests(org.id, person);
+      if (!level && role === 'guest') await this.dropIdleGuests(org.id, this.auditWho(person));
     }
     return this.canSee(person, card) ? this.accessList(person, room) : undefined;
   }
@@ -1203,6 +1295,8 @@ export class Library {
     const owner = this.ownerId();
     if (!owner || person === owner) return 'owner';
     if (this.orgs.inAny(person)) return 'member';
+    // An Owner of an organization waiting in Recently deleted may still come in, to restore it (since 0.10.3).
+    if (this.trash.ownsWaitingOrg(person)) return 'member';
     if (this.orgs.invited(person)) return 'invited';
     return 'none';
   }
@@ -1218,13 +1312,17 @@ export class Library {
     const ended = signedOut !== undefined && issued <= signedOut;
     const standing = this.standing(person);
     const who = this.person(person);
-    if (ended || !mayEnter(standing)) return { standing, ended, ...(who ? { person: who } : {}) };
+    if (ended || !mayEnter(standing)) {
+      const lastOrg = ended ? undefined : this.lastOrgDeleted(person);
+      return { standing, ended, ...(who ? { person: who } : {}), ...(lastOrg ? { lastOrg } : {}) };
+    }
     this.markActive(person, row?.active);
     const guest = this.guestOnly(person) ? { guest: true } : {};
     if (address === undefined) return { standing, ended, ...(who ? { person: who } : {}), ...guest };
     const opened = this.openFor(person, address);
     const gone = opened ? undefined : this.goneFrom(person, address);
-    return { standing, ended, ...(who ? { person: who } : {}), ...guest, ...(opened ? { opened } : {}), ...(gone ? { gone } : {}) };
+    const deleted = opened || gone ? undefined : this.deletedAt(person, address);
+    return { standing, ended, ...(who ? { person: who } : {}), ...guest, ...(opened ? { opened } : {}), ...(gone ? { gone } : {}), ...(deleted ? { deleted } : {}) };
   }
 
   /**
@@ -1645,7 +1743,7 @@ export class Library {
         this.orgs
           .comings(org.id, since)
           .filter((entry) => !(entry.who.kind === 'person' && entry.who.id === person))
-          .map((entry) => ({ id: entry.id, at: entry.at, org: org.name, what: entry.what === 'left' ? ('left' as const) : ('joined' as const), name: entry.who.name })),
+          .map((entry) => ({ id: entry.id, at: entry.at, org: org.name, what: entry.what === 'left' ? ('left' as const) : ('joined' as const), name: entry.who.kind === 'quillipi' ? 'Quillipi' : entry.who.name })),
       )
       .sort((a, b) => b.at - a.at || b.id - a.id)
       .slice(0, 20);
@@ -1669,17 +1767,22 @@ export class Library {
   }
 
   /**
-   * The Guests of an organization left with no notebook shared with them, after `person` took back
-   * the last one or moved it out (since 0.10.2): each is no longer in it, as if removed, at once for
-   * their pages and their AIs, and the audit log says who left them so.
+   * The Guests of an organization left with no notebook shared with them, after `who` took back the
+   * last one or moved it out (since 0.10.2), or Quillipi erased it (since 0.10.3): each is no longer
+   * in it, as if removed, at once for their pages and their AIs, and the audit log says who left them
+   * so. A notebook shared with them that waits in Recently deleted still counts, since it can come
+   * back with their level.
    */
-  private async dropIdleGuests(id: string, person: string): Promise<void> {
+  private async dropIdleGuests(id: string, who: AuditWho): Promise<void> {
     const rooms = new Set(this.cardsIn({ kind: 'org', id }).map((card) => card.id));
+    const waiting = this.trash.notebooksIn(`org:${id}`);
     const name = this.orgs.record(id)?.name ?? 'the organization';
     for (const member of this.orgs.memberRecords(id)) {
       if (member.role !== 'guest') continue;
-      const kept = this.sql.exec('SELECT room FROM grants WHERE person = ?', member.person).toArray().some((row) => rooms.has(String(row.room)));
-      if (kept || !this.orgs.guestOut(this.auditWho(person), id, this.aboutPerson(member.person))) continue;
+      const kept =
+        this.sql.exec('SELECT room FROM grants WHERE person = ?', member.person).toArray().some((row) => rooms.has(String(row.room))) ||
+        waiting.some((entry) => entry.notebook!.grants.some((grant) => grant.person === member.person));
+      if (kept || !this.orgs.guestOut(who, id, this.aboutPerson(member.person))) continue;
       await this.afterLeaving(id, member.person, 'removed', `No notebook in ${name} is shared with you any more.`, `No notebook in ${name} is shared with you any more, and it was your last organization here.`);
     }
   }
@@ -1707,11 +1810,6 @@ export class Library {
     return this.orgs.viewFor(person, id)!;
   }
 
-  /** Deletes an organization that holds no notebooks, archived ones included (its Owners, with its name typed). */
-  deleteOrg(person: string, id: string, typed: string): void {
-    const { members } = this.orgs.delete(person, id, typed, this.cardsIn({ kind: 'org', id }).length);
-    this.options.onChange?.({ type: 'org-removed', id, members });
-  }
 
   /** An organization's audit log, newest first, for its Owners and Admins. */
   auditLog(person: string, id: string, limit?: number): AuditEntry[] {
@@ -1779,8 +1877,429 @@ export class Library {
       if (to.kind === 'org') this.orgs.log(to.id, who, { what: 'notebook moved in', name: card.title, was: this.spaceName(from) });
     });
     await this.accessChanged(next, before, `${card.title} moved to ${this.spaceName(to)}, so you can’t open it any more.`);
-    if (from.kind === 'org') await this.dropIdleGuests(from.id, person);
+    if (from.kind === 'org') await this.dropIdleGuests(from.id, this.auditWho(person));
     return this.present(next, this.levelOf(person, next)!);
+  }
+
+  // Deleting (since 0.10.3, step T3c) ---------------------------------------------------------------
+
+  /** What the Delete dialog says of a notebook: everyone who can see it now, its uncommitted work and its backup. For Full access. */
+  deletePreview(person: string, room: string): DeletePreview {
+    const card = this.mayDeleteNotebook(person, room);
+    const backup = card.summary?.backup;
+    return { people: this.levelsIn(card).size, uncommitted: card.summary?.uncommitted ?? 0, ...(backup ? { backup } : {}) };
+  }
+
+  /**
+   * Deletes a notebook (TD6), by someone with Full access to it, with its title typed. Its card and
+   * its people's own levels leave the live tables whole, to wait 30 days in Recently deleted.
+   * Everyone who could see it loses it at once: Home hears it went, its room closes every page open
+   * there saying why, and an AI naming it is told what happened and until when. Its name in its space
+   * is free at once; its room is never given to another notebook. A Guest whose only notebook it was
+   * stays a Guest while it waits, and has it back with Restore.
+   */
+  async deleteNotebook(person: string, room: string, typed: string): Promise<DeletedItem> {
+    const card = this.mayDeleteNotebook(person, room);
+    if (!nameTyped(typed, card.title)) throw new UserError(`Type its name, ${card.title}, to delete it.`);
+    const before = this.levelsIn(card);
+    const space = this.spaceOf(card);
+    const at = this.now();
+    const entry: TrashEntry = { id: card.id, kind: 'notebook', space: spaceKey(space), at, by: person, until: at + DELETED_MS, notebook: this.deletedNotebook(card) };
+    this.sql.transaction(() => {
+      this.trash.put(entry);
+      this.sql.exec('DELETE FROM cards WHERE id = ?', card.id);
+      this.sql.exec('DELETE FROM grants WHERE room = ?', card.id);
+      if (space.kind === 'org') this.orgs.log(space.id, this.auditWho(person), { what: 'notebook deleted', name: card.title });
+    });
+    this.options.onChange?.({ type: 'removed', id: card.id, lost: [...before.keys()] });
+    this.options.onChange?.({ type: 'trash', people: this.restorers(entry) });
+    const by = this.person(person)?.name ?? 'Someone';
+    await this.closeEveryone([card.id], `${by} deleted ${card.title}. People with Full access to it can restore it within ${RECENTLY_DELETED_DAYS} days.`);
+    await this.scheduleErase();
+    return this.itemFor(person, entry)!;
+  }
+
+  /** What the Delete dialog says of an organization: what goes with it, who can't come in until it is restored, and what isn't backed up. For its Owners. */
+  orgDeletePreview(person: string, id: string): OrgDeletePreview {
+    const org = this.orgs.need(person, id);
+    if (this.orgs.role(person, id) !== 'owner') throw new UserError(`Only an Owner of ${org.name} can delete it.`);
+    const cards = this.cardsIn({ kind: 'org', id });
+    const members = this.orgs.memberRecords(id);
+    return {
+      notebooks: cards.length,
+      people: members.filter((member) => member.role !== 'guest').length,
+      guests: members.filter((member) => member.role === 'guest').length,
+      // Its Owners may still come in while it waits, to restore it.
+      alone: members.filter((member) => member.role !== 'owner' && this.onlyIn(member.person, id)).length,
+      uncommitted: cards.reduce((sum, card) => sum + (card.summary?.uncommitted ?? 0), 0),
+      notBackedUp: notBackedUpTitles(cards),
+    };
+  }
+
+  /**
+   * Deletes an organization (before 0.10.3, only an empty one), by its Owners, with its name typed,
+   * whatever it holds: its rows, its people in their roles, its invites and its notebooks wait
+   * together 30 days in Recently deleted, and its address is held for it. Everyone in it loses it at
+   * once, their pages and AIs as for a notebook; anyone in no other organization here can't come in
+   * until it is restored, save its Owners, who may come in to restore it. Its audit log says who
+   * deleted it, and comes back with it.
+   */
+  async deleteOrg(person: string, id: string, typed: string): Promise<DeletedItem> {
+    const org = this.orgs.mayDelete(person, id, typed);
+    const cards = this.cardsIn({ kind: 'org', id });
+    const members = this.orgs.memberRecords(id);
+    const at = this.now();
+    const entry = this.sql.transaction(() => {
+      this.orgs.log(id, this.auditWho(person), { what: 'org deleted', name: org.name });
+      const notebooks = cards.map((card) => this.deletedNotebook(card));
+      const deleted: TrashEntry = { id: `org:${id}`, kind: 'org', space: `org:${id}`, at, by: person, until: at + DELETED_MS, org: { rows: this.orgs.takeOut(id), notebooks } };
+      this.trash.put(deleted, members);
+      for (const card of cards) {
+        this.sql.exec('DELETE FROM cards WHERE id = ?', card.id);
+        this.sql.exec('DELETE FROM grants WHERE room = ?', card.id);
+      }
+      return deleted;
+    });
+    const people = members.map((member) => member.person);
+    this.options.onChange?.({ type: 'org-removed', id, members: people });
+    this.options.onChange?.({ type: 'trash', people: this.restorers(entry) });
+    const by = this.person(person)?.name ?? 'Someone';
+    await this.closeEveryone(
+      cards.map((card) => card.id),
+      `${by} deleted ${org.name}. Its Owners can restore it within ${RECENTLY_DELETED_DAYS} days.`,
+    );
+    await this.closeOut(people, `${by} deleted ${org.name}, your last organization here. Its Owners can restore it within ${RECENTLY_DELETED_DAYS} days.`);
+    await this.scheduleErase();
+    return this.itemFor(person, entry)!;
+  }
+
+  /** What the person may restore from Recently deleted, in every space, the latest deleted first. */
+  deletedFor(person: string): DeletedItem[] {
+    return this.trash.all().flatMap((entry) => {
+      const item = this.itemFor(person, entry);
+      return item ? [item] : [];
+    });
+  }
+
+  /**
+   * Brings something back from Recently deleted, for someone who may: a notebook as it was, with the
+   * own levels of its people still in its organization, under another name when a notebook took its
+   * own while it waited, which the answer gives; an organization with its people in their roles, its
+   * invites that haven't ended, its rules and its notebooks.
+   */
+  async restore(person: string, id: string): Promise<Restored> {
+    const entry = this.trash.get(id);
+    if (!entry || !this.mayRestore(person, entry)) throw new UserError('That isn’t in your Recently deleted any more.');
+    const restorers = this.restorers(entry);
+    const restored = entry.kind === 'notebook' ? this.restoreNotebook(person, entry) : this.restoreOrg(person, entry);
+    this.options.onChange?.({ type: 'trash', people: restorers });
+    await this.scheduleErase();
+    return restored;
+  }
+
+  /**
+   * Erasing, run by the library's alarm: everything past its 30 days goes, room by room, each once
+   * GitHub has every commit on its way there, or ERASE_WAIT_DAYS later whatever its backup, and at
+   * most ERASE_PER_RUN rooms a run. Something with every room erased goes for good, its rooms kept
+   * as never to be used again. `at` is the time to erase as of: now, or under wrangler dev a later
+   * one, to try it without waiting 30 days (index.ts, /dev/erase).
+   */
+  async eraseDue(at = this.now()): Promise<void> {
+    const erase = this.options.rooms.erase;
+    let left = ERASE_PER_RUN;
+    for (const entry of this.trash.due(at)) {
+      if (!erase || left <= 0) break;
+      const done = [...(entry.erasing?.done ?? [])];
+      const github = { ...(entry.erasing?.onGitHub ?? {}) };
+      const force = at - entry.until >= ERASE_WAIT_MS;
+      let waiting: string | undefined;
+      for (const room of roomsOf(entry)) {
+        if (done.includes(room)) continue;
+        if (left <= 0) break;
+        left--;
+        try {
+          const result = await erase(room, force);
+          if ('waiting' in result) {
+            waiting = result.waiting;
+          } else {
+            done.push(room);
+            github[room] = result.onGitHub;
+          }
+        } catch (error) {
+          console.error(`Could not erase the room ${room}:`, error);
+          waiting = 'Its room couldn’t be reached. Quillipi tries again in an hour.';
+        }
+      }
+      if (roomsOf(entry).every((room) => done.includes(room))) {
+        await this.finishErasing(entry, github);
+        continue;
+      }
+      // Waiting for GitHub, or for a room that couldn't be reached: an hour later. Out of this run's share: soon.
+      this.trash.saveErasing(entry.id, { done, onGitHub: github, ...(waiting ? { waiting } : {}), next: this.now() + (waiting ? ERASE_RETRY_MS : ERASE_AGAIN_MS) });
+      if (waiting !== entry.erasing?.waiting) this.options.onChange?.({ type: 'trash', people: this.restorers(entry) });
+    }
+    await this.scheduleErase();
+  }
+
+  /** Asks the alarm for erasing's next run, when anything waits in Recently deleted. */
+  async scheduleErase(): Promise<void> {
+    const next = this.trash.next();
+    if (next !== undefined) await this.options.schedule?.(next);
+  }
+
+  /** Refuses anyone without Full access to a notebook, before the Worker tries its backup to GitHub again. */
+  mayManage(person: string, room: string): void {
+    const card = this.need(room, person);
+    if (!this.canManage(person, card)) throw new UserError(`Only people with Full access to ${card.title} try its backup again.`);
+  }
+
+  /** A notebook the person may delete: Full access to it. */
+  private mayDeleteNotebook(person: string, room: string): NotebookCard {
+    const card = this.need(room, person);
+    if (!this.canManage(person, card)) throw new UserError(`Only people with Full access to ${card.title} can delete it.`);
+    return card;
+  }
+
+  /** A notebook as Recently deleted keeps it: its card as kept, with its space and name; its people's own levels; its address then. */
+  private deletedNotebook(card: NotebookCard): DeletedNotebook {
+    const { address: _address, access: _access, ...kept } = card;
+    const grants: GrantRow[] = this.sql
+      .exec('SELECT person, level, by, at FROM grants WHERE room = ?', card.id)
+      .toArray()
+      .flatMap((row) => (isLevel(row.level) ? [{ person: String(row.person), level: row.level, by: String(row.by), at: Number(row.at) }] : []));
+    return { card: { ...kept, space: this.spaceOf(card), name: this.nameOf(card) }, grants, address: this.addressOf(card) };
+  }
+
+  private restoreNotebook(person: string, entry: TrashEntry): Restored {
+    const { card, grants } = entry.notebook!;
+    const space = this.spaceOf(card);
+    const was = this.nameOf(card);
+    const names = this.namesIn(space);
+    const name = names.has(was) ? notebookId(was, (candidate) => names.has(candidate)) : was;
+    const back: NotebookCard = { ...card, name, updatedAt: this.now() };
+    this.sql.transaction(() => {
+      this.save(back);
+      this.putGrantsBack(back.id, space, grants);
+      // Its name is a notebook's again, not an old address of another.
+      this.sql.exec('DELETE FROM old_names WHERE space = ? AND name = ?', spaceKey(space), name);
+      this.trash.take(entry.id);
+      if (space.kind === 'org') this.orgs.log(space.id, this.auditWho(person), { what: 'notebook restored', name: card.title, ...(name !== was ? { now: name } : {}) });
+    });
+    this.options.onChange?.({ type: 'card', card: back });
+    return { card: this.present(back, this.levelOf(person, back)!), ...(name !== was ? { renamed: this.addressOf(back) } : {}) };
+  }
+
+  private restoreOrg(person: string, entry: TrashEntry): Restored {
+    const { rows, notebooks } = entry.org!;
+    const id = String(rows.org.id);
+    this.sql.transaction(() => {
+      this.orgs.putBack(rows);
+      for (const notebook of notebooks) {
+        this.save(notebook.card);
+        this.putGrantsBack(notebook.card.id, { kind: 'org', id }, notebook.grants);
+      }
+      this.trash.take(entry.id);
+      this.orgs.log(id, this.auditWho(person), { what: 'org restored', name: String(rows.org.name) });
+    });
+    this.options.onChange?.({ type: 'org-restored', id, members: this.orgs.members(id) });
+    return { org: this.orgs.viewFor(person, id)! };
+  }
+
+  /** A notebook's people's own levels, back for those still in its organization: a Guest's at most Can review. */
+  private putGrantsBack(room: string, space: Space, grants: readonly GrantRow[]): void {
+    for (const grant of grants) {
+      const role = space.kind === 'org' ? this.orgs.role(grant.person, space.id) : undefined;
+      if (!role) continue;
+      const level = role === 'guest' ? lower(grant.level, GUEST_MOST)! : grant.level;
+      this.sql.exec(
+        'INSERT INTO grants (room, person, level, by, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (room, person) DO UPDATE SET level = excluded.level, by = excluded.by, at = excluded.at',
+        room,
+        grant.person,
+        level,
+        grant.by,
+        grant.at,
+      );
+    }
+  }
+
+  /** Something whose every room is erased goes for good: its rooms are never used again, and what pointed at them goes too. */
+  private async finishErasing(entry: TrashEntry, github: Record<string, boolean>): Promise<void> {
+    const restorers = this.restorers(entry);
+    const space = spaceFromKey(entry.space);
+    // A notebook deleted on its own, from an organization still here: its audit log says so, and a Guest left with nothing leaves.
+    const org = entry.kind === 'notebook' && space?.kind === 'org' && this.orgs.record(space.id) ? space.id : undefined;
+    this.sql.transaction(() => {
+      this.trash.erased(entry, this.now());
+      for (const room of roomsOf(entry)) {
+        this.sql.exec('DELETE FROM defaults WHERE room = ?', room);
+        this.sql.exec('DELETE FROM old_names WHERE room = ?', room);
+      }
+      if (entry.kind === 'org') this.orgs.forget(entry.id.slice('org:'.length));
+      if (org) this.orgs.log(org, { kind: 'quillipi' }, { what: 'notebook erased', name: entry.notebook!.card.title, now: github[entry.id] ? 'backed up' : 'not backed up' });
+    });
+    if (org) await this.dropIdleGuests(org, { kind: 'quillipi' });
+    // Its Owners, who could come in to restore it, can't any more unless they are in another organization.
+    if (entry.org) {
+      const name = String(entry.org.rows.org.name);
+      await this.closeOut(
+        entry.org.rows.members.map((row) => String(row.person)),
+        `${name} was erased after ${RECENTLY_DELETED_DAYS} days in Recently deleted, and it was your last organization here.`,
+      );
+    }
+    this.options.onChange?.({ type: 'trash', people: restorers });
+  }
+
+  /** Whether the person may restore something: their own notebook; an organization's as someone with Full access to it; an organization as its Owner. */
+  private mayRestore(person: string, entry: TrashEntry): boolean {
+    if (entry.kind === 'org') return entry.org!.rows.members.some((row) => String(row.person) === person && row.role === 'owner');
+    return this.levelThere(person, entry) === 'full';
+  }
+
+  /** Everyone who may restore something, who hear when what they may restore changes. */
+  private restorers(entry: TrashEntry): string[] {
+    if (entry.kind === 'org') return entry.org!.rows.members.filter((row) => row.role === 'owner').map((row) => String(row.person));
+    const space = spaceFromKey(entry.space);
+    if (!space) return [];
+    if (space.kind === 'person') return [space.id];
+    return this.orgs.members(space.id).filter((member) => this.mayRestore(member, entry));
+  }
+
+  /** Whether the person could see a deleted notebook there: their own, or one of an organization they are in, at any level. */
+  private couldSee(person: string, entry: TrashEntry): boolean {
+    return this.levelThere(person, entry) !== undefined;
+  }
+
+  /** The level the person would have in a deleted notebook were it back now, in their role in its organization today. */
+  private levelThere(person: string, entry: TrashEntry): Level | undefined {
+    const space = spaceFromKey(entry.space);
+    if (!space || !entry.notebook) return undefined;
+    if (space.kind === 'person') return space.id === person ? 'full' : undefined;
+    const { card, grants } = entry.notebook;
+    return levelIn({ role: this.orgs.role(person, space.id), members: card.members, grant: grants.find((grant) => grant.person === person)?.level });
+  }
+
+  /** Something in Recently deleted as one person sees it there, or undefined when they may not restore it. */
+  private itemFor(person: string, entry: TrashEntry): DeletedItem | undefined {
+    if (!this.mayRestore(person, entry)) return undefined;
+    const base = {
+      id: entry.id,
+      at: entry.at,
+      by: { id: entry.by, name: this.person(entry.by)?.name ?? 'Someone' },
+      until: entry.until,
+      ...(entry.erasing?.waiting ? { waiting: entry.erasing.waiting } : {}),
+    };
+    if (entry.kind === 'org') {
+      const { rows, notebooks } = entry.org!;
+      const notBackedUp = notBackedUpTitles(notebooks.map((notebook) => notebook.card));
+      return {
+        ...base,
+        kind: 'org',
+        title: String(rows.org.name),
+        colour: String(rows.org.colour),
+        notebooks: notebooks.length,
+        people: rows.members.filter((row) => row.role !== 'guest').length,
+        guests: rows.members.filter((row) => row.role === 'guest').length,
+        ...(notBackedUp.length ? { notBackedUp } : {}),
+      };
+    }
+    const { card, address } = entry.notebook!;
+    const space = this.spaceOf(card);
+    const org = space.kind === 'org' ? this.orgs.record(space.id) : undefined;
+    const summary = card.summary;
+    return {
+      ...base,
+      kind: 'notebook',
+      title: card.title,
+      colour: card.colour,
+      space,
+      ...(org ? { org: { id: org.id, slug: org.slug, name: org.name, colour: org.colour } } : {}),
+      address,
+      ...(summary ? { sections: summary.sections, commits: summary.commits, uncommitted: summary.uncommitted, backup: summary.backup } : {}),
+    };
+  }
+
+  /**
+   * What was deleted at a name, for someone who could see it there, so the app and AIs say what
+   * happened rather than that nothing is there; nobody else learns it existed. A notebook's address,
+   * room or title when it was deleted, in their own space or an organization they are in; or one of
+   * the notebooks they could see in an organization they were in when it was deleted, or its address.
+   */
+  private deletedAt(person: string, raw: string): (DeletedNotice & { address: string }) | undefined {
+    const text = raw.trim();
+    if (!text) return undefined;
+    const lowered = text.toLowerCase();
+    const named = ({ card, address }: DeletedNotebook) => address.toLowerCase() === lowered || card.id === text || card.title.toLowerCase() === lowered;
+    const notice = (entry: TrashEntry, title: string, address: string, restore: boolean, org?: string) => ({
+      kind: entry.kind,
+      title,
+      ...(org ? { org } : {}),
+      by: this.person(entry.by)?.name ?? 'Someone',
+      at: entry.at,
+      until: entry.until,
+      restore,
+      address,
+    });
+    for (const space of [`person:${person}`, ...[...this.orgs.rolesOf(person).keys()].map((org) => `org:${org}`)]) {
+      for (const entry of this.trash.notebooksIn(space)) {
+        if (named(entry.notebook!) && this.couldSee(person, entry)) return notice(entry, entry.notebook!.card.title, entry.notebook!.address, this.mayRestore(person, entry));
+      }
+    }
+    const slug = splitAddress(text).org?.toLowerCase();
+    for (const { entry, role } of this.trash.orgsOf(person)) {
+      const { rows, notebooks } = entry.org!;
+      const theirs = notebooks.find((notebook) => named(notebook) && levelIn({ role, members: notebook.card.members, grant: notebook.grants.find((grant) => grant.person === person)?.level }) !== undefined);
+      if (theirs || slug === String(rows.org.slug)) return notice(entry, theirs?.card.title ?? String(rows.org.name), theirs?.address ?? String(rows.org.slug), role === 'owner', String(rows.org.name));
+    }
+    return undefined;
+  }
+
+  /** A report from the room of a notebook waiting in Recently deleted: its card there takes it, and those who may restore it hear when its backup changed. */
+  private reportDeleted(id: string, summary: NotebookSummary): void {
+    const entry = this.trash.holding(id);
+    const notebook = entry && (entry.kind === 'notebook' ? entry.notebook : entry.org?.notebooks.find((each) => each.card.id === id));
+    if (!entry || !notebook) return; // a room the library no longer lists
+    const was = notebook.card.summary?.backup.state;
+    this.trash.report(entry, { ...notebook.card, title: summary.title || notebook.card.title, colour: summary.colour ?? notebook.card.colour, summary });
+    if (was !== summary.backup.state) this.options.onChange?.({ type: 'trash', people: this.restorers(entry) });
+  }
+
+  /**
+   * The organization that let the person in here, when it was deleted and waits in Recently deleted
+   * (since 0.10.3): the latest deleted they were in, unless they left or were removed from another
+   * since, which is then why they can't come in.
+   */
+  lastOrgDeleted(person: string): LastOrgDeleted | undefined {
+    const entry = this.trash.orgsOf(person)[0]?.entry;
+    if (!entry?.org || entry.at < this.orgs.lastLeft(person)) return undefined;
+    return { org: String(entry.org.rows.org.name), by: this.person(entry.by)?.name ?? 'someone', at: entry.at, until: entry.until };
+  }
+
+  /** Whether an organization is all that lets the person come in here: not the owner, in no other organization, owning none that waits in Recently deleted. */
+  private onlyIn(person: string, id: string): boolean {
+    if (person === this.ownerId()) return false;
+    if ([...this.orgs.rolesOf(person).keys()].some((org) => org !== id)) return false;
+    return !this.trash.ownsWaitingOrg(person);
+  }
+
+  /** Closes every page open in these rooms, saying why, each on its own, so one that fails stops none of the others. */
+  private async closeEveryone(rooms: readonly string[], reason: string): Promise<void> {
+    const closeAll = this.options.rooms.closeAll;
+    if (!closeAll) return;
+    await Promise.allSettled(rooms.map((room) => closeAll(room, CLOSE_NO_ACCESS, reason)));
+  }
+
+  /** Of these people, those who can't come in any more: their Home and their own notebooks close, saying why. */
+  private async closeOut(people: readonly string[], reason: string): Promise<void> {
+    for (const person of people) {
+      if (mayEnter(this.standing(person))) continue;
+      this.options.onChange?.({ type: 'closed', person, code: CLOSE_NO_ACCESS, reason });
+      await this.closeRooms(
+        this.cardsIn({ kind: 'person', id: person }).map((card) => card.id),
+        person,
+        CLOSE_NO_ACCESS,
+        reason,
+      );
+    }
   }
 
   /**
@@ -1812,7 +2331,10 @@ export class Library {
         return org ? { type: 'org', org } : undefined;
       }
       case 'closed':
+      case 'org-restored':
         return undefined;
+      case 'trash':
+        return change.people.includes(person) ? { type: 'deleted', items: this.deletedFor(person) } : undefined;
     }
   }
 
@@ -1822,7 +2344,9 @@ export class Library {
    * their organizations and cards again, which now hold its notebooks at their levels.
    */
   messagesFor(person: string, change: LibraryChange): LibraryMessage[] {
-    if (change.type === 'member' && (change.how === 'joined' || change.how === 'role') && person === change.person) {
+    // Someone who just joined an organization, got another role there, or saw it restored (since 0.10.3).
+    const refresh = (change.type === 'member' && (change.how === 'joined' || change.how === 'role') && person === change.person) || (change.type === 'org-restored' && change.members.includes(person));
+    if (refresh) {
       return [
         { type: 'orgs', orgs: this.orgsOf(person) },
         { type: 'cards', cards: this.cardsFor(person) },
@@ -1997,6 +2521,13 @@ export class Library {
     // nothing, whatever token or key their AI still holds (since 0.9.1).
     if (!mayEnter(this.standing(caller.person))) {
       const who = this.person(caller.person)?.name ?? 'The person it works for';
+      // Their last organization here was deleted, and waits in Recently deleted (since 0.10.3).
+      const deleted = this.lastOrgDeleted(caller.person);
+      if (deleted) {
+        throw new UserError(
+          `${deleted.org}, ${who}’s last organization here, was deleted by ${deleted.by} on ${isoDay(deleted.at)}, so ${caller.app} can’t use its notebooks. Its Owners can restore it from Recently deleted until ${isoDay(deleted.until)} (UTC).`,
+        );
+      }
       throw new UserError(`${who} isn’t in this Quillipi any more, so ${caller.app} can’t use its notebooks. Someone in it can invite them again.`);
     }
     const connection = caller.client.startsWith(KEY_CLIENT) ? this.liveKey(caller) : this.connect(caller);
@@ -2305,7 +2836,7 @@ export class Library {
     return chosen.sort();
   }
 
-  /** A connection's notebooks that are still here: a notebook is never deleted, but a list is checked anyway. */
+  /** A connection's notebooks that are still here: one deleted (since 0.10.3) leaves the list until it is restored. */
   private stillHere(ids: readonly string[]): string[] {
     return ids.filter((id) => this.card(id) !== undefined);
   }

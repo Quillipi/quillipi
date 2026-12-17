@@ -5,11 +5,13 @@
  * and a card at the foot with a 3D picture: when an
  * AI last worked here, or how to connect one. Inside a notebook: the switcher, the notebook's tree
  * (NotebookTree), and the card says how its backup stands; once Quillipi closed the notebook on
- * purpose, its space's notebooks, as on its Home (since 0.10.2).
+ * purpose, its space's notebooks, as on its Home (since 0.10.2). Under the notebooks and Archived,
+ * Recently deleted, while it holds anything you may restore (since 0.10.3), leads to its page.
  */
 import { type BackupState, type NotebookCard, canInOrg, formatAgo } from '@inklog/core';
-import { Archive, ArrowRight, ChevronRight, ChevronsLeft, FileText, House, Plus, Search as SearchIcon } from 'lucide-react';
+import { Archive, ArrowRight, ChevronRight, ChevronsLeft, FileText, House, Plus, Search as SearchIcon, Trash2 } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
+import { deletedIn } from '../deleting';
 import { cn } from '../lib/cn';
 import { backupDetail } from '../news';
 import { href, useRoute } from '../router';
@@ -36,6 +38,7 @@ export function HomePanel({ onHide }: { onHide(): void }) {
   const home = href(homeOf(here));
   const [query, setQuery] = useState('');
   const [showArchived, setShowArchived] = useState(false);
+  const deleted = deletedIn(useShelf((state) => state.deleted), here);
   const words = query.trim().toLowerCase();
   const matches = (text: string) => !words || text.toLowerCase().includes(words);
   const live = cards.filter((card) => !card.archived);
@@ -115,6 +118,14 @@ export function HomePanel({ onHide }: { onHide(): void }) {
               </button>
               {showArchived && archived.map((card) => <NotebookRow key={card.id} card={card} />)}
             </>
+          )}
+          {!words && deleted.length > 0 && (
+            <a className={PANEL_ROW} href={href({ page: 'deleted', ...(here.kind === 'org' ? { org: here.org.slug } : {}) })} aria-current={route.page === 'deleted' ? 'page' : undefined} onClick={follow}>
+              <Trash2 className="size-4 shrink-0" aria-hidden="true" />
+              <span className="flex-1 truncate">Recently deleted</span>
+              <span className="text-[12px] opacity-60">{deleted.length}</span>
+              <ChevronRight className="size-3.5 opacity-60" aria-hidden="true" />
+            </a>
           )}
           {!words && makes && <DashedAdd onClick={() => useShelf.getState().setCreating(true)}>New notebook</DashedAdd>}
         </nav>

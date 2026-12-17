@@ -28,6 +28,9 @@
  *   the person's level there to its room, which does nothing above it.
  * - Guests (since 0.10.2): Share takes a GitHub username, which invites someone outside the
  *   organization as a Guest of the notebook, and changes or takes back a Guest's invite there.
+ * - Deleting (since 0.10.3): what the Delete dialogs say, deleting a notebook or an organization with
+ *   its name typed, Recently deleted and Restore, and retrying a notebook's backup to GitHub. A
+ *   deleted notebook's calls answer 410, saying what happened, to those who could see it.
  *
  * Since 0.9.1 many people sign in, so every request first asks the library, in one call, whether
  * its session still stands and what its person may reach (library.ts, session): someone who signed
@@ -41,6 +44,7 @@ import {
   type AccessKey,
   type AgentConnection,
   type AgentsData,
+  type DeletedNotice,
   type HomeData,
   type Level,
   MAX_INVITES_AT_ONCE,
@@ -54,6 +58,7 @@ import {
   type Updates,
   type WaitingInvite,
   canInOrg,
+  daysLeft,
   estimateTokens,
   isAiMode,
   isGitHubLogin,
@@ -67,7 +72,7 @@ import type { Env, Served } from './env.js';
 import { type Account, Budget, GitHubApp, appSettingsUrl, findAccount } from './github.js';
 import { inviteLink } from './invite.js';
 import { fingerprint, newKey } from './keys.js';
-import { type AccessView, type InviteView, type SessionCheck, mayEnter } from './library.js';
+import { type AccessView, type InviteView, type SessionCheck, lastOrgText, mayEnter } from './library.js';
 import type { InviteRecord, Invitee } from './orgs.js';
 import type { SharedNotebook } from '@inklog/core';
 import { SESSION_COOKIE, type Session, clearCookie, readSession } from './session.js';
@@ -86,7 +91,9 @@ export async function appApi(request: Request, env: Served): Promise<Response> {
   if (check.ended) return signedOut(json({ error: 'You signed out everywhere. Sign in again.', signIn: '/signin' }, 401));
   if (check.standing === 'invited') return json({ error: 'Join the organization that invited you first.', invite: '/invite' }, 403);
   if (!mayEnter(check.standing)) {
-    return signedOut(json({ error: `This GitHub account isn’t in this Quillipi any more. Ask ${env.OWNER_NAME ?? 'its owner'} or an Admin of your organization to invite you again.`, gone: true }, 403));
+    // Their last organization was deleted (since 0.10.3): it may come back, and with it they do.
+    const why = check.lastOrg ? lastOrgText(check.lastOrg) : `This GitHub account isn’t in this Quillipi any more. Ask ${env.OWNER_NAME ?? 'its owner'} or an Admin of your organization to invite you again.`;
+    return signedOut(json({ error: why, gone: true }, 403));
   }
 
   let response: Response;
@@ -140,7 +147,7 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
       const shelf = library(env);
       // Opening Home is a visit; its answer says when the one before was, for "since your last visit".
       // Get started, with its updates and first AI, is the owner's: it is about the Quillipi itself.
-      const [cards, orgs, lastVisit, directory, aiConnected, firstAi, waiting, ais] = await Promise.all([
+      const [cards, orgs, lastVisit, directory, aiConnected, firstAi, waiting, ais, deleted] = await Promise.all([
         shelf.cardsFor(user),
         shelf.orgsOf(user),
         shelf.visit(user),
@@ -149,6 +156,7 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
         owner ? shelf.firstAi() : undefined,
         shelf.waiting(user),
         shelf.aisOf(user),
+        shelf.deletedFor(user),
       ]);
       const turnOn = owner ? updates(env) : undefined;
       // An AI of yours connected or a key made while you were away rings the bell (since 0.7.4), and
@@ -168,6 +176,7 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
         ...(invites.length ? { invites } : {}),
         ...(people.length ? { people } : {}),
         ais,
+        ...(deleted.length ? { deleted } : {}),
       } satisfies HomeData);
     }
     // Not a visit, so asking it again and again leaves "since your last visit" alone.
@@ -269,7 +278,13 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     case 'GET /api/settings':
       if (!owner) return json({ error: 'Only the owner of this Quillipi sees its settings.' }, 403);
       return json({ settings: await library(env).settingsView() });
+    // Recently deleted (since 0.10.3): what you may restore, in every space.
+    case 'GET /api/deleted':
+      return json({ items: await library(env).deletedFor(user) });
   }
+  // Restore (since 0.10.3): a notebook's room, or `org:<id>`.
+  const restore = /^\/api\/deleted\/([^/]+)\/restore$/.exec(path);
+  if (restore && method === 'POST') return json(await library(env).restore(user, decodeURIComponent(restore[1]!)));
   // Who may do what in a notebook (since 0.10.0): its Share list, for anyone who can see it; what
   // everyone in its organization gets, or one person's own level (null takes it back), for Full access.
   // Since 0.10.2 a GitHub username outside its organization invites a Guest of it, and `invite`
@@ -299,6 +314,20 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     if (typeof target !== 'string' || !target) throw new Error('Say whose access to change.');
     const list = await library(env).grant(user, room, target, level);
     return json(list ? await shareList(env, check, list) : { gone: true });
+  }
+  // Deleting a notebook (since 0.10.3): what its dialog says, then deleting it with its name typed.
+  const remove = /^\/api\/notebooks\/([^/]+)\/delete$/.exec(path);
+  if (remove && method === 'GET') return json(await library(env).deletePreview(user, decodeURIComponent(remove[1]!)));
+  if (remove && method === 'POST') {
+    const { name } = await body<{ name?: unknown }>(request);
+    return json(await library(env).deleteNotebook(user, decodeURIComponent(remove[1]!), String(name ?? '')));
+  }
+  // Its backup to GitHub tried again at once, for Full access (since 0.10.3), as the Delete dialog suggests for one that stopped.
+  const retry = /^\/api\/notebooks\/([^/]+)\/backup\/retry$/.exec(path);
+  if (retry && method === 'POST') {
+    const room = decodeURIComponent(retry[1]!);
+    await library(env).mayManage(user, room);
+    return json({ text: await env.NOTEBOOK.get(env.NOTEBOOK.idFromName(room)).retryMirror(room) });
   }
   const archive = /^\/api\/notebooks\/([^/]+)\/archive$/.exec(path);
   if (archive && method === 'POST') {
@@ -381,10 +410,11 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
       await library(env).leave(user, id);
       return json({ ok: true });
     }
+    // Deleting it, whatever it holds (since 0.10.3): what its dialog says, then deleting it with its name typed.
+    if (method === 'GET' && org[2] === '/delete') return json(await library(env).orgDeletePreview(user, id));
     if (method === 'POST' && org[2] === '/delete') {
       const { name } = await body<{ name?: unknown }>(request);
-      await library(env).deleteOrg(user, id, String(name ?? ''));
-      return json({ ok: true });
+      return json(await library(env).deleteOrg(user, id, String(name ?? '')));
     }
     if (method === 'POST' && org[2] === undefined) {
       const { name, slug, colour } = await body<{ name?: unknown; slug?: unknown; colour?: unknown }>(request);
@@ -408,11 +438,13 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
  * (since 0.9.0): /api/n/<name>/… for the person's own, /api/o/<org>/n/<name>/… for an
  * organization's, or by its room, as links from before it moved do. The room hears its own name.
  */
-async function notebookCall(request: Request, path: string, env: Env, { opened, gone }: SessionCheck): Promise<Response> {
+async function notebookCall(request: Request, path: string, env: Env, { opened, gone, deleted }: SessionCheck): Promise<Response> {
   const parsed = notebookPath(path);
   if (!parsed) return json({ error: 'Not found.' }, 404);
   // Someone who left the organization, or was removed, is told so (since 0.9.1); anyone else, of a notebook they can't see, nothing.
   if (!opened && gone) return json({ error: gone.how === 'left' ? `You left ${gone.org}, so its notebooks are out of reach.` : `You’re no longer in ${gone.org}: an Owner or Admin removed you.`, gone: true }, 403);
+  // Deleted, for someone who could see it (since 0.10.3): what happened, and until when it can come back.
+  if (!opened && deleted) return json({ error: deletedError(deleted), deleted }, 410);
   if (!opened) return json({ error: `No notebook "${parsed.address}".` }, 404);
   const url = new URL(request.url);
   url.pathname = `/api/n/${encodeURIComponent(opened.room)}${parsed.rest}`;
@@ -427,6 +459,14 @@ async function notebookCall(request: Request, path: string, env: Env, { opened, 
 
 /** The header that names a notebook's address now, on the answer to a call made by an older one. */
 export const ADDRESS_HEADER = 'quillipi-address';
+
+/** What a deleted notebook's address says, in a sentence, beside the notice the app words itself (since 0.10.3). */
+function deletedError({ kind, title, org, by, until, restore }: DeletedNotice): string {
+  const days = daysLeft(until, Date.now());
+  const time = `from Recently deleted for ${days === 1 ? '1 more day' : `${days} more days`}`;
+  if (kind === 'org') return `${by} deleted ${org ?? title}, with its notebooks. ${restore ? 'You can restore it' : 'Its Owners can restore it'} ${time}.`;
+  return `${by} deleted ${title}. ${restore ? 'You can restore it' : 'People with Full access to it can restore it'} ${time}.`;
+}
 
 /**
  * A notebook's Share list as the app gets it (since 0.10.2): each Guest's invite with its signed

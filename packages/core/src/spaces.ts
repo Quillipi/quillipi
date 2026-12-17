@@ -121,8 +121,11 @@ export const OLD_SLUG_DAYS = 90;
 /** How long the audit log keeps an entry (TD15). */
 export const AUDIT_DAYS = 90;
 
-/** Who did something the audit log records: a person, or an AI working for one. */
-export type AuditWho = { kind: 'person'; id: string; name: string } | { kind: 'ai'; name: string; person?: string };
+/**
+ * Who did something the audit log records: a person, or an AI working for one; or since 0.10.3
+ * Quillipi itself, which erases what waited 30 days in Recently deleted.
+ */
+export type AuditWho = { kind: 'person'; id: string; name: string } | { kind: 'ai'; name: string; person?: string } | { kind: 'quillipi' };
 
 /**
  * One entry of an organization's audit log (TD15): who did what, to what, and when. Changes to text
@@ -162,13 +165,24 @@ export interface AuditEntry {
      * there; and a Guest left with no notebook shared with them, who is then no longer in it.
      */
     | 'guest invited'
-    | 'guest out';
+    | 'guest out'
+    /**
+     * Since 0.10.3 (T3c): a notebook or the organization deleted, to wait 30 days in Recently deleted,
+     * and restored; and a deleted notebook's copy erased by Quillipi after its 30 days, `now` saying
+     * whether GitHub had all of it (`backed up` or `not backed up`).
+     */
+    | 'notebook deleted'
+    | 'notebook restored'
+    | 'notebook erased'
+    | 'org deleted'
+    | 'org restored';
   /** The organization's name, or a notebook's title, as it was then. */
   name?: string;
   /**
    * Before and after, for a rename, an address, a colour or a role; for a move, the space it came from
    * or went to; for an invite, its role; for a notebook's access, what everyone or the person gets
-   * (a level, or `none`); for a rule, its value (`on`, `off`, or what new notebooks give).
+   * (a level, or `none`); for a rule, its value (`on`, `off`, or what new notebooks give); for a
+   * notebook restored under another name, that name; for one erased, whether GitHub had all of it.
    */
   was?: string;
   now?: string;

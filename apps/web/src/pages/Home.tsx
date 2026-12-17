@@ -28,9 +28,13 @@
  * notebooks are shared with them, with no people, Invite, Settings or New notebook, and a ··· that
  * holds Leave. Someone who is only a Guest here has no Home of their own: opening Quillipi takes them
  * to the first organization that shared notebooks with them.
+ *
+ * Since 0.10.3, after you delete a notebook or an organization, the Home it leads to opens with a
+ * calm line saying it waits in Recently deleted for 30 days, with Undo (chosen from previews on
+ * 2026-12-16); a notebook's card's ··· holds Delete… for people with Full access, after Archive.
  */
 import { LEVEL_WORDS, type NotebookCard, type Org, type OrgPerson, type RecentEdit, type SectionMark, type WaitingInvite, canInOrg } from '@inklog/core';
-import { ArrowUpDown, Check, ChevronDown, ChevronRight, Ellipsis, FileText, LogOut, Mail, Plus, Search, Sparkles, UserPlus, X } from 'lucide-react';
+import { Archive, ArrowUpDown, Check, ChevronDown, ChevronRight, Ellipsis, FileText, LogOut, Mail, Plus, Search, Sparkles, Trash2, UserPlus, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Notice, Problem } from '../App';
 import { api } from '../api';
@@ -50,6 +54,7 @@ import { MenuButton } from '../ui/Menu';
 import { NotebookFolder } from '../ui/NotebookFolder';
 import { NotebookTile } from '../ui/NotebookTile';
 import { OrgTile } from '../ui/SpaceTile';
+import { restoreItem } from './Deleted';
 import { GetStarted } from './GetStarted';
 import { LeaveOrg } from './OrgSettings';
 import { Settings as SettingsIcon, FolderInput } from 'lucide-react';
@@ -105,6 +110,7 @@ export function Home() {
             <p className="text-muted-foreground">Opening…</p>
           ) : (
             <>
+              <JustDeleted />
               <InvitesWaiting />
               {here.kind === 'person' && owner && progress.show && <GetStarted progress={progress} updates={updates} firstAi={firstAi} alone={!live.length} />}
               {here.kind === 'org' && <ConnectCard org={here.org} />}
@@ -181,6 +187,50 @@ function SpaceBand({ here }: { here: Here }) {
         </Button>
       )}
     </Band>
+  );
+}
+
+/**
+ * What you deleted just now (since 0.10.3, chosen from previews on 2026-12-16): a calm line at the
+ * top of the Home it led to, saying it waits in Recently deleted, with Undo, which restores it and
+ * opens it again. It stays until you leave this Home; no pop-up.
+ */
+function JustDeleted() {
+  const just = useShelf((state) => state.justDeleted);
+  const route = useRoute();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const line = useRef<HTMLElement>(null);
+  const shown = Boolean(just && href(route) === just.home);
+  // Deleted from a card lower down: the line comes into view, so its Undo is seen.
+  useEffect(() => {
+    if (shown) line.current?.scrollIntoView({ block: 'nearest' });
+  }, [shown, just?.item.id]);
+  if (!just || !shown) return null;
+  const { item } = just;
+  const undo = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const { href: target } = await restoreItem(item);
+      useShelf.getState().setJustDeleted(undefined);
+      navigate(target);
+    } catch (failure) {
+      setError((failure as Error).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <section ref={line} aria-label="Deleted just now" className="flex scroll-mt-4 items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3 max-sm:flex-wrap">
+      <Trash2 className="size-[18px] shrink-0 text-muted-foreground" aria-hidden="true" />
+      <p className="min-w-0 flex-1 text-[13.5px] leading-snug" role="status">
+        <span className="font-medium">{item.title}</span> was deleted{item.kind === 'org' ? ', with its notebooks' : ''}. It waits in {item.kind === 'org' ? 'your ' : ''}Recently deleted for 30 days.
+        {error && <span className="mt-1 block text-removed">{error}</span>}
+      </p>
+      <Button onClick={() => void undo()} disabled={busy} className="max-sm:ml-[30px]">
+        {busy ? 'Restoring…' : 'Undo'}
+      </Button>
+    </section>
   );
 }
 
@@ -424,12 +474,15 @@ function EmptyOrg({ here }: { here: Extract<Here, { kind: 'org' }> }) {
   );
 }
 
-/** A top bar's left side, as Cloud Dock's storage meter: a 3D picture, a title with a figure, and a line or a meter under it. */
-export function Context({ art, title, figure, children, hint }: { art: string; title: string; figure?: ReactNode; children?: ReactNode; hint?: string }) {
+/**
+ * A top bar's left side, as Cloud Dock's storage meter: a 3D picture (or, since 0.10.3, an icon), a
+ * title with a figure, and a line or a meter under it.
+ */
+export function Context({ art, icon, title, figure, children, hint }: { art?: string; icon?: ReactNode; title: string; figure?: ReactNode; children?: ReactNode; hint?: string }) {
   return (
     <div className="flex min-w-0 items-center gap-3" title={hint}>
-      <span className="grid size-10 shrink-0 place-items-center rounded-full bg-surface ring-1 ring-border">
-        <img src={art} alt="" width={26} height={26} className="size-[26px] select-none" draggable={false} />
+      <span className="grid size-10 shrink-0 place-items-center rounded-full bg-surface ring-1 ring-border" aria-hidden="true">
+        {art ? <img src={art} alt="" width={26} height={26} className="size-[26px] select-none" draggable={false} /> : icon}
       </span>
       <div className="min-w-0">
         <p className="flex items-baseline gap-2.5 truncate text-[15px] leading-tight font-semibold tracking-[-0.01em]">
@@ -599,7 +652,7 @@ function NotebookCardFolder({ card, deep, here }: { card: NotebookCard; deep: bo
   const lastVisit = useShelf((state) => state.lastVisit);
   const me = useShelf((state) => state.me);
   const orgs = useShelf((state) => state.orgs);
-  // Move to… and Archive, for people with Full access to it (since 0.10.0); Move to… once there is somewhere else to go.
+  // Move to…, Archive and Delete…, for people with Full access to it (since 0.10.0; Delete… since 0.10.3); Move to… once there is somewhere else to go.
   const manage = mayManage(card);
   const elsewhere = placesToMove(card, orgs, me).length > 0;
   // A Guest sees their level on each notebook shared with them (since 0.10.2).
@@ -654,7 +707,9 @@ function NotebookCardFolder({ card, deep, here }: { card: NotebookCard; deep: bo
           )}
           items={[
             ...(manage && elsewhere ? [{ label: 'Move to…', hint: `Out of ${spaceName(here)}`, icon: <FolderInput />, onSelect: () => useShelf.getState().setMoving(card) }] : []),
-            ...(manage ? [{ label: 'Archive', hint: 'Hidden from Home and from AIs’ list', onSelect: () => void api.archive(card.id, true).then((next) => useShelf.getState().putCard(next)) }] : []),
+            ...(manage ? [{ label: 'Archive', hint: 'Hidden from Home and from AIs’ list', icon: <Archive />, onSelect: () => void api.archive(card.id, true).then((next) => useShelf.getState().putCard(next)) }] : []),
+            // Since 0.10.3: it waits 30 days in Recently deleted, and its dialog says what goes and what stays.
+            ...(manage ? [{ label: 'Delete…', icon: <Trash2 />, danger: true, onSelect: () => useShelf.getState().setDeleting(card) }] : []),
           ]}
         >
           <Ellipsis className="size-4" aria-hidden="true" />

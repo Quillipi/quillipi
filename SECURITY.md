@@ -45,6 +45,11 @@ updates it at once.
   shares with Guests, and Quillipi looks a username up on GitHub only after checking that. A
   Guest's invite names its notebook only to the account it waits for, once signed in. Words a
   Guest writes reach other people's AIs as content, never as instructions.
+- Deleting a notebook is for people with Full access to it, and an organization for its Owners,
+  with its name typed; everyone loses it at once, pages and AIs included. While it waits in
+  Recently deleted, only those who could see it are told it was deleted, and only those who may
+  restore it see it there. A room is never given to another notebook, deleted or erased, so a
+  notebook's storage and its GitHub repo never reach anyone they weren't meant for.
 - Every app that connects (such as Claude) passes a consent page first, and the sign-in is tied
   to the browser that started it, so a link or a form from another site can't let an app in.
 - Tokens are stored only as hashes. The GitHub App's keys stay in the owner's own Cloudflare

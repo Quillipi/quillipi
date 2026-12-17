@@ -4,7 +4,8 @@
  */
 import { Check, Copy } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
-import { AnswerError, type Closed, InviteNeeded, LibraryLive, Live, NoAccess, SetupNeeded, SignInNeeded, api, setNotebook, untilAnswered, whenMoved, whichHost } from './api';
+import { daysLeft } from '@inklog/core';
+import { AnswerError, type Closed, Deleted, InviteNeeded, LibraryLive, Live, NoAccess, SetupNeeded, SignInNeeded, api, setNotebook, untilAnswered, whenMoved, whichHost } from './api';
 import { TabBar } from './components/Tabs';
 import { moveDrafts, unsavedWords } from './editor/drafts';
 import { Frame } from './frame/Frame';
@@ -13,6 +14,7 @@ import { startServiceWorker } from './installable';
 import { signOut } from './sign-out';
 import { LiveContext } from './live-context';
 import { Agents } from './pages/Agents';
+import { Deleted as RecentlyDeleted } from './pages/Deleted';
 import { Home } from './pages/Home';
 import { NotebookSettings } from './pages/NotebookSettings';
 import { OrgSettings } from './pages/OrgSettings';
@@ -22,6 +24,7 @@ import { href, navigate, notebookOf, orgOf, parseRoute, useRoute } from './route
 import { rememberSpace } from './spaces';
 import { rememberNotebook, useApp, useShelf } from './store';
 import { Button } from './ui/Button';
+import { Ago } from './ui/Marks';
 
 export function App() {
   const [error, setError] = useState<Error>();
@@ -49,6 +52,8 @@ export function App() {
         else if (message.type === 'orgs') shelf.setOrgs(message.orgs);
         else if (message.type === 'org') shelf.putOrg(message.org);
         else if (message.type === 'org-removed') shelf.removeOrg(message.id);
+        // What you may restore from Recently deleted, all of it, after any change there (since 0.10.3).
+        else if (message.type === 'deleted') shelf.setDeleted(message.items);
         // Quillipi closed it on purpose (since 0.9.1): you signed out everywhere, or may not come in any more.
       }, shelf.setClosed);
     }, setError);
@@ -78,8 +83,14 @@ function Page() {
   useEffect(() => {
     if (route.page !== 'agents' && route.page !== 'unknown') rememberSpace(slug);
   }, [route.page, slug]);
+  // Home's Undo line, after deleting something, lasts until you leave that Home (since 0.10.3).
+  useEffect(() => {
+    const just = useShelf.getState().justDeleted;
+    if (just && href(route) !== just.home) useShelf.getState().setJustDeleted(undefined);
+  }, [route]);
   if (route.page === 'home' && host === 'cloud') return <Home key={route.org ?? ''} />;
   if (route.page === 'settings' && host === 'cloud') return <OrgSettings slug={route.org} />;
+  if (route.page === 'deleted' && host === 'cloud') return <RecentlyDeleted key={route.org ?? ''} />;
   if (route.page === 'agents' && host === 'cloud') return <Agents />;
   if (!id) return <NotFound />;
   return (
@@ -130,6 +141,8 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
     setLive(connection);
     api.repo().then(setInfo, (failure: Error) => {
       connection.close();
+      // Deleted (since 0.10.3): as when Quillipi closes a notebook on purpose, the side panel lists its space's notebooks.
+      if (failure instanceof Deleted) useApp.setState({ ended: true });
       setError(failure);
     });
     // Opening the notebook is a visit; the answer says when the one before was, for the bell.
@@ -331,6 +344,7 @@ export function Unsaved({ notebook }: { notebook: string }) {
 /** Why a page couldn't open; `full` when it stands for the whole app, before the frame is drawn. */
 export function Problem({ error, full = false, notebook }: { error: Error; full?: boolean; notebook?: string }) {
   if (error instanceof SignInNeeded || error instanceof SetupNeeded || error instanceof InviteNeeded) return <Notice full>{error.message}</Notice>;
+  if (error instanceof Deleted) return <DeletedHere error={error} full={full} />;
   // Out of an organization, or of this Quillipi (since 0.9.1): why, and where to go.
   if (error instanceof NoAccess) {
     return (
@@ -349,6 +363,34 @@ export function Problem({ error, full = false, notebook }: { error: Error; full?
     );
   }
   return <Unreachable full={full} />;
+}
+
+/**
+ * A notebook that was deleted (since 0.10.3), to someone who could see it: who deleted it and when,
+ * for how much longer it can be restored and by whom, and for those who may, the way to Recently
+ * deleted.
+ */
+function DeletedHere({ error, full }: { error: Deleted; full: boolean }) {
+  const route = useRoute();
+  const slug = orgOf(route);
+  const org = useShelf((state) => (slug ? state.orgs.find((each) => each.slug === slug) : undefined));
+  const { kind, title, org: orgName, by, at, until, restore } = error.notice;
+  const days = daysLeft(until, Date.now());
+  const time = `for ${days === 1 ? '1 more day' : `${days} more days`}`;
+  // A notebook of an organization you are still in waits in its Recently deleted; anything else in your own.
+  const there = href({ page: 'deleted', ...(kind === 'notebook' && org ? { org: org.slug } : {}) });
+  return (
+    <Notice title={kind === 'org' ? `${orgName ?? title} was deleted` : `${title} was deleted`} full={full}>
+      <p>
+        {by} deleted {kind === 'org' ? `${orgName ?? title}, with its notebooks,` : 'it'} <Ago at={at} />.{' '}
+        {restore ? `You can restore it from Recently deleted ${time}.` : kind === 'org' ? `Its Owners can restore it ${time}.` : `People with Full access to it can restore it ${time}.`}
+      </p>
+      <p className="flex flex-wrap justify-center gap-x-4 gap-y-1">
+        {restore && <a href={there}>Go to Recently deleted</a>}
+        <HomeLink />
+      </p>
+    </Notice>
+  );
 }
 
 /** How often a page that couldn't reach Quillipi quietly asks again. */

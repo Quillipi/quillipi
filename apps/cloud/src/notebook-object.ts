@@ -16,6 +16,10 @@
  *
  * Its settings (who its commits are made as, and the GitHub App for its mirror) are read when it
  * wakes: the Worker's own variables, and from the library what they don't hold (settings.ts).
+ *
+ * Since 0.10.3 (step T3c) a deleted notebook's open pages all close when it is deleted, and after its
+ * 30 days in Recently deleted the library's alarm asks the room to erase itself: every byte of its
+ * storage goes, its alarm too, and one mark stays, so it never holds a notebook again.
  */
 import { type AgentRef, CLOSE_NO_ACCESS, type Level, type Person, type ServerMessage, isLevel, parseMeta } from '@inklog/core';
 import { LAYOUT, type Update } from '@inklog/engine';
@@ -24,13 +28,15 @@ import { DurableStore, durableSql } from './durable-store.js';
 import { answerEditor, asPerson, levelFrom, personFrom } from './editor-door.js';
 import type { Env } from './env.js';
 import { GitHubApp } from './github.js';
-import { LIBRARY_NAME, closeReason } from './library.js';
+import { type EraseResult, LIBRARY_NAME, closeReason } from './library.js';
 import { Mirror } from './mirror.js';
-import { type NewNotebookDetails, NotebookHost, type NotebookStatus, type RoomContext } from './notebook-host.js';
+import { ERASED_KEY, type NewNotebookDetails, NotebookHost, type NotebookStatus, type RoomContext } from './notebook-host.js';
 import { withSettings } from './settings.js';
 
 /** The object remembers which notebook it holds, so its alarm knows. */
 const NAME_KEY = 'notebook';
+/** Who an erased room's store would commit as: nobody, since it never commits again. */
+const ERASED_PERSON: Person = { name: 'Quillipi', email: 'noreply@quillipi.app' };
 
 export class NotebookObject extends DurableObject<Env> {
   /** The room's store and settings, and the notebook's host, each made once while the room is awake. */
@@ -120,6 +126,42 @@ export class NotebookObject extends DurableObject<Env> {
         // already closed
       }
     }
+  }
+
+  /** Closes every live connection here, saying why (since 0.10.3): its notebook was deleted. Their editors keep unsaved words on the device. */
+  async closeAll(code: number, reason: string): Promise<void> {
+    for (const socket of this.ctx.getWebSockets()) {
+      try {
+        socket.close(code, closeReason(reason));
+      } catch {
+        // already closed
+      }
+    }
+  }
+
+  /**
+   * Erases this deleted notebook's room (since 0.10.3), when the library's alarm asks, after its 30
+   * days in Recently deleted: once GitHub has every commit on its way there, or with `force`, a week
+   * later, whatever its backup; else it says what it waits for. Its storage goes whole, its alarm
+   * with it, and one mark stays, so the room never starts, imports or serves a notebook again. Asked
+   * again, it answers as it did the first time.
+   */
+  async erase(notebook: string, force: boolean): Promise<EraseResult> {
+    const host = await this.hostFor(notebook);
+    const done = host.erased();
+    if (done) return { erased: true, onGitHub: done.onGitHub };
+    const check = host.eraseCheck(force);
+    if ('waiting' in check) return check;
+    await this.closeAll(CLOSE_NO_ACCESS, 'This notebook was deleted.');
+    await host.settleBeforeErase();
+    this.hosted = undefined;
+    this.opened = undefined;
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    const store = new DurableStore(durableSql(this.ctx.storage), ERASED_PERSON);
+    store.setMeta(NAME_KEY, notebook);
+    store.setMeta(ERASED_KEY, JSON.stringify({ at: Date.now(), onGitHub: check.onGitHub }));
+    return { erased: true, onGitHub: check.onGitHub };
   }
 
   /**

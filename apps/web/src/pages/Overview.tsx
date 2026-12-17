@@ -8,12 +8,13 @@
  * is in the bell.
  *
  * What it offers follows your level (since 0.10.0): New for anyone who can edit; the title, line,
- * colour, Settings, Move to… and Archive for people with Full access; View on GitHub for the owner
- * of this Quillipi, whose organization holds the repos. Someone who can view only reads it all.
+ * colour, Settings, Move to…, Archive and (since 0.10.3) Delete… for people with Full access; View on
+ * GitHub for the owner of this Quillipi, whose organization holds the repos. Someone who can view
+ * only reads it all.
  */
 import { type CommitSummary, NOTEBOOK_COLOURS, type NotebookOverview, type RepoInfo, type SectionData, type TreeItem, can, folderItems } from '@inklog/core';
 import { EditorContent, useEditor } from '@tiptap/react';
-import { Archive, ArrowRight, Check, ChevronDown, ChevronRight, Copy, Ellipsis, ExternalLink, FilePlus2, FileText, Folder, FolderPlus, Palette, PencilLine, Plus, Settings, Sparkles, FolderInput } from 'lucide-react';
+import { Archive, ArrowRight, Check, ChevronDown, ChevronRight, Copy, Ellipsis, ExternalLink, FilePlus2, FileText, Folder, FolderPlus, Palette, PencilLine, Plus, Settings, Sparkles, FolderInput, Trash2 } from 'lucide-react';
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Notice } from '../App';
 import { api } from '../api';
@@ -106,6 +107,8 @@ export function Overview({ folder }: { folder: string }) {
             hint: card.archived ? undefined : 'Hidden from Home and from AIs’ list',
             onSelect: () => void api.archive(notebook, !card.archived).then((next) => useShelf.getState().putCard(next)),
           },
+          // Since 0.10.3: it waits 30 days in Recently deleted, and its dialog says what goes and what stays.
+          { label: 'Delete…', icon: <Trash2 />, danger: true, onSelect: () => useShelf.getState().setDeleting(card) },
         ]
       : []),
   ];

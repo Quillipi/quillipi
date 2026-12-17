@@ -10,6 +10,7 @@
  *   /o/<org>                     an organization's Home (since 0.9.0)
  *   /o/<org>/settings            its settings
  *   /o/<org>/n/<name>…           one of its notebooks, its folders and sections, as above
+ *   /deleted, /o/<org>/deleted   a space's Recently deleted (since 0.10.3)
  *
  * A notebook's `id` in a route is its address (spaces.ts in core): `inklog` among your own, or
  * `acme/roadmap` in an organization, the same name AIs use.
@@ -20,6 +21,8 @@ export type Route =
   | { page: 'home'; org?: string }
   | { page: 'agents' }
   | { page: 'settings'; org: string }
+  /** A space's Recently deleted (since 0.10.3): an organization's, or your own. */
+  | { page: 'deleted'; org?: string }
   | { page: 'notebook'; id: string; folder: string }
   | { page: 'section'; id: string; section: string }
   /** A notebook's settings; `tab` only goes into the address, as its hash. */
@@ -32,11 +35,13 @@ export function parseRoute(pathname: string): Route {
   const [first, ...more] = parts as string[];
   if (!first) return { page: 'home' };
   if (first === 'agents' && !more.length) return { page: 'agents' };
+  if (first === 'deleted' && !more.length) return { page: 'deleted' };
   if (first === 'n') return notebookRoute(more);
   if (first !== 'o' || !more[0]) return { page: 'unknown' };
   const [org, what, ...rest] = more as [string, ...string[]];
   if (!what) return { page: 'home', org };
   if (what === 'settings' && !rest.length) return { page: 'settings', org };
+  if (what === 'deleted' && !rest.length) return { page: 'deleted', org };
   if (what !== 'n') return { page: 'unknown' };
   const route = notebookRoute(rest);
   return route.page === 'notebook' || route.page === 'section' || route.page === 'notebook-settings' ? { ...route, id: `${org}/${route.id}` } : route;
@@ -62,6 +67,8 @@ export function href(route: Route): string {
       return '/agents';
     case 'settings':
       return `/o/${encodeURIComponent(route.org)}/settings`;
+    case 'deleted':
+      return route.org ? `/o/${encodeURIComponent(route.org)}/deleted` : '/deleted';
     case 'notebook':
       return `${notebookPath(route.id)}${route.folder ? `/f/${route.folder.split('/').map(encodeURIComponent).join('/')}` : ''}`;
     case 'section':
@@ -85,7 +92,7 @@ export function notebookOf(route: Route): string | undefined {
 
 /** The organization a route is in, by its address: its Home, its settings or one of its notebooks; undefined for your own. */
 export function orgOf(route: Route): string | undefined {
-  if (route.page === 'home' || route.page === 'settings') return route.org;
+  if (route.page === 'home' || route.page === 'settings' || route.page === 'deleted') return route.org;
   const notebook = notebookOf(route);
   const at = notebook?.indexOf('/') ?? -1;
   return notebook && at > 0 ? notebook.slice(0, at) : undefined;

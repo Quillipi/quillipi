@@ -10,6 +10,9 @@ import {
   type CommitDetails,
   type CommitSummary,
   type ConflictDetails,
+  type DeletePreview,
+  type DeletedItem,
+  type DeletedNotice,
   type HomeData,
   type InviteRole,
   type Level,
@@ -23,8 +26,10 @@ import {
   type OrgInvite,
   type OrgPeople,
   type OrgRole,
+  type OrgDeletePreview,
   type OrgRules,
   type RepoInfo,
+  type Restored,
   type SectionData,
   type ServerMessage,
   type UndoPlan,
@@ -78,6 +83,19 @@ export class NoAccess extends AnswerError {
  */
 export class Denied extends AnswerError {}
 
+/**
+ * The notebook at this address was deleted (since 0.10.3): who deleted it and when, until when it can
+ * be restored, and whether you may. Quillipi says so only to people who could see it.
+ */
+export class Deleted extends AnswerError {
+  constructor(
+    message: string,
+    readonly notice: DeletedNotice,
+  ) {
+    super(message);
+  }
+}
+
 /** The header that names a notebook's address now, when a call came by an older one (app-api.ts in the cloud). */
 const ADDRESS_HEADER = 'quillipi-address';
 let whenMovedHandler: ((address: string) => void) | undefined;
@@ -110,6 +128,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (response.status === 403 && body.gone) throw new NoAccess(body.error ?? 'Quillipi doesn’t let you in here any more.', !path.startsWith('/api/n/') && !path.startsWith('/api/o/'));
   if (response.status === 403 && body.denied) throw new Denied(body.error ?? 'You can’t do that in this notebook.');
+  if (response.status === 410 && body.deleted) throw new Deleted(body.error ?? 'This notebook was deleted.', body.deleted as DeletedNotice);
   if (!response.ok) throw new AnswerError(body.error ?? `Quillipi answered with an error (${response.status}).`);
   const moved = response.headers.get(ADDRESS_HEADER);
   if (moved) {
@@ -202,6 +221,15 @@ export const api = {
   createNotebook: (details: { title: string; about?: string; colour?: string; org?: string }) => post<NotebookCard>('/api/notebooks', details),
   addNotebook: (github: string) => post<NotebookCard>('/api/notebooks', { github }),
   archive: (id: string, archived: boolean) => post<NotebookCard>(`/api/notebooks/${encodeURIComponent(id)}/archive`, { archived }),
+  // Deleting (since 0.10.3), a notebook by its room
+  /** What its Delete dialog says: who can see it now, its uncommitted work and its backup. */
+  deletePreview: (id: string) => request<DeletePreview>(`/api/notebooks/${encodeURIComponent(id)}/delete`),
+  deleteNotebook: (id: string, name: string) => post<DeletedItem>(`/api/notebooks/${encodeURIComponent(id)}/delete`, { name }),
+  /** What you may restore, in every space; and restoring one, by its ID: a notebook's room, or `org:<id>`. */
+  deleted: () => request<{ items: DeletedItem[] }>('/api/deleted'),
+  restore: (id: string) => post<Restored>(`/api/deleted/${encodeURIComponent(id)}/restore`, {}),
+  /** Its backup to GitHub, tried again at once, for Full access. */
+  retryBackup: (id: string) => post<{ text: string }>(`/api/notebooks/${encodeURIComponent(id)}/backup/retry`, {}),
   /** Moves a notebook, by its room, into an organization by its ID, or back to your own notebooks (null). */
   move: (id: string, to: string | null) => post<NotebookCard>(`/api/notebooks/${encodeURIComponent(id)}/move`, { to }),
   // Who may do what in a notebook, by its room (since 0.10.0)
@@ -220,7 +248,9 @@ export const api = {
   orgAddress: (slug: string, signal?: AbortSignal) => request<{ free: boolean; problem?: string; suggestion?: string }>(`/api/orgs/address?slug=${encodeURIComponent(slug)}`, { signal }),
   makeOrg: (details: { name: string; slug: string; colour?: string }) => post<Org>('/api/orgs', details),
   changeOrg: (id: string, change: { name?: string; slug?: string; colour?: string }) => post<Org>(`/api/orgs/${encodeURIComponent(id)}`, change),
-  deleteOrg: (id: string, name: string) => post(`/api/orgs/${encodeURIComponent(id)}/delete`, { name }),
+  /** What an organization's Delete dialog says, and deleting it with its name typed, whatever it holds (since 0.10.3). */
+  orgDeletePreview: (id: string) => request<OrgDeletePreview>(`/api/orgs/${encodeURIComponent(id)}/delete`),
+  deleteOrg: (id: string, name: string) => post<DeletedItem>(`/api/orgs/${encodeURIComponent(id)}/delete`, { name }),
   audit: (id: string) => request<{ entries: AuditEntry[] }>(`/api/orgs/${encodeURIComponent(id)}/audit`),
   // People (since 0.9.1)
   /** Who is in an organization, and for its Owners and Admins the invites waiting, each with its link. */

@@ -7,9 +7,9 @@ import { type AgentActor, type AgentRef, type Level, type NotebookSummary, type 
 import { DurableStore } from '../src/durable-store.js';
 import { answerEditor, levelFrom, personFrom } from '../src/editor-door.js';
 import { GitHubApp } from '../src/github.js';
-import { Library } from '../src/library.js';
+import { type EraseResult, Library } from '../src/library.js';
 import { Mirror } from '../src/mirror.js';
-import { type NewNotebookDetails, NotebookHost, type RoomContext } from '../src/notebook-host.js';
+import { ERASED_KEY, type NewNotebookDetails, NotebookHost, type RoomContext } from '../src/notebook-host.js';
 import type { Settings } from '../src/settings.js';
 import type { FakeGitHub } from './fake-github.js';
 import { nodeSql } from './node-sql.js';
@@ -50,6 +50,11 @@ export class FakeCloud {
   readonly closed: { room: string; person: string; code: number; reason: string }[] = [];
   /** One person's new level the library told a room, or none, with why (since 0.10.0). */
   readonly levels: { room: string; person: string; level: Level | undefined; reason: string }[] = [];
+  /** Rooms whose every live connection the library closed, saying why (since 0.10.3): their notebook was deleted. */
+  readonly closedAll: { room: string; code: number; reason: string }[] = [];
+  /** Rooms erased, in order, and the times the library asked its alarm for (since 0.10.3). */
+  readonly erased: string[] = [];
+  readonly libraryAlarms: number[] = [];
   private readonly app?: GitHubApp;
 
   constructor(private readonly options: FakeCloudOptions = {}) {
@@ -62,8 +67,11 @@ export class FakeCloud {
         adopt: (id) => this.room(id).host.adopt(),
         close: async (room, person, code, reason) => void this.closed.push({ room, person, code, reason }),
         access: async (room, person, level, reason) => void this.levels.push({ room, person, level, reason }),
+        closeAll: async (room, code, reason) => void this.closedAll.push({ room, code, reason }),
+        erase: (room, force) => this.eraseRoom(room, force),
       },
       now: this.now,
+      schedule: async (time) => void this.libraryAlarms.push(time),
     });
     // As the library's Durable Object does when it opens (library-object.ts).
     this.library.keepSettings(options.worker ?? {});
@@ -139,6 +147,25 @@ export class FakeCloud {
     throw new Error('The alarms kept asking for more.');
   }
 
+  /**
+   * Erases a room as its Durable Object does (notebook-object.ts, erase): once GitHub has every
+   * commit, or with `force`; the room is then a fresh store holding only the mark, as Cloudflare's is
+   * after deleteAll.
+   */
+  async eraseRoom(id: string, force: boolean): Promise<EraseResult> {
+    const room = this.rooms.get(id);
+    const done = room?.host.erased();
+    if (done) return { erased: true, onGitHub: done.onGitHub };
+    const check = room ? room.host.eraseCheck(force) : { erase: true as const, onGitHub: false };
+    if ('waiting' in check) return check;
+    await room?.host.settleBeforeErase();
+    const store = new DurableStore(nodeSql(), OWNER);
+    store.setMeta(ERASED_KEY, JSON.stringify({ at: this.now(), onGitHub: check.onGitHub }));
+    this.rooms.set(id, { host: new NotebookHost(store, id, this.owner, undefined, { now: this.now }), alarms: [], broadcasts: [] });
+    this.erased.push(id);
+    return { erased: true, onGitHub: check.onGitHub };
+  }
+
   private stub(id: string) {
     return {
       runTool: async (notebook: string, agent: AgentRef, tool: string, args: unknown, context: RoomContext = {}) => {
@@ -152,6 +179,8 @@ export class FakeCloud {
       adopt: (notebook: string) => this.room(notebook).host.adopt(),
       status: (notebook: string) => this.room(notebook).host.status(),
       retryMirror: async (notebook: string) => this.room(notebook).host.mirror?.retry() ?? 'No mirror.',
+      closeAll: async (code: number, reason: string) => void this.closedAll.push({ room: id, code, reason }),
+      erase: (notebook: string, force: boolean) => this.eraseRoom(notebook, force),
       ping: async () => 'ok',
       /** The editor's calls, as the room's Durable Object answers them (editor-door.ts), as the person the Worker names, at the level it says. */
       fetch: async (request: Request) => {
@@ -214,7 +243,15 @@ function libraryStub(library: Library) {
     slugCheck: async (slug: string) => library.slugCheck(slug),
     makeOrg: async (...args: Parameters<Library['makeOrg']>) => library.makeOrg(...args),
     changeOrg: async (...args: Parameters<Library['changeOrg']>) => library.changeOrg(...args),
-    deleteOrg: async (...args: Parameters<Library['deleteOrg']>) => library.deleteOrg(...args),
+    deleteOrg: (...args: Parameters<Library['deleteOrg']>) => library.deleteOrg(...args),
+    // Deleting (since 0.10.3)
+    deletePreview: async (...args: Parameters<Library['deletePreview']>) => library.deletePreview(...args),
+    deleteNotebook: (...args: Parameters<Library['deleteNotebook']>) => library.deleteNotebook(...args),
+    orgDeletePreview: async (...args: Parameters<Library['orgDeletePreview']>) => library.orgDeletePreview(...args),
+    deletedFor: async (person: string) => library.deletedFor(person),
+    restore: (...args: Parameters<Library['restore']>) => library.restore(...args),
+    eraseDue: (at?: number) => library.eraseDue(at),
+    mayManage: async (person: string, room: string) => library.mayManage(person, room),
     auditLog: async (...args: Parameters<Library['auditLog']>) => library.auditLog(...args),
     spaceFor: async (...args: Parameters<Library['spaceFor']>) => library.spaceFor(...args),
     move: (...args: Parameters<Library['move']>) => library.move(...args),
@@ -234,6 +271,7 @@ function libraryStub(library: Library) {
     setInstructions: async (text: string, person?: string) => library.setInstructions(text, person),
     // Who may come in, and the people joining (since 0.9.1)
     standing: async (person: string) => library.standing(person),
+    lastOrgDeleted: async (person: string) => library.lastOrgDeleted(person),
     session: async (...args: Parameters<Library['session']>) => library.session(...args),
     keepPerson: async (...args: Parameters<Library['keepPerson']>) => library.keepPerson(...args),
     signOutEverywhere: (person: string) => library.signOutEverywhere(person),

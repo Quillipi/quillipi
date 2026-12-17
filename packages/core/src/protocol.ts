@@ -4,6 +4,7 @@
  */
 import type { Level, MembersGet } from './access.js';
 import type { Block } from './blocks.js';
+import type { DeletedItem } from './deleting.js';
 import type { Change } from './diff.js';
 import type { TreeItem } from './layout.js';
 import type { Org, PeopleNews, Space, WaitingInvite } from './spaces.js';
@@ -550,6 +551,8 @@ export interface HomeData {
   people?: PeopleNews[];
   /** How many of this person's AI apps and access keys can use the notebooks now, for an organization's Connect your AI card (since 0.9.1). */
   ais?: number;
+  /** What this person may restore from Recently deleted, in every space, the newest first (since 0.10.3). */
+  deleted?: DeletedItem[];
 }
 
 /** A copy's update check: its GitHub repository, and whether its last build found the workflow there. */
@@ -695,4 +698,6 @@ export type LibraryMessage =
   /** The person's organizations when the connection opens, then each change (since 0.9.0). */
   | { type: 'orgs'; orgs: Org[] }
   | { type: 'org'; org: Org }
-  | { type: 'org-removed'; id: string };
+  | { type: 'org-removed'; id: string }
+  /** What the person may restore from Recently deleted, all of it, after any change there (since 0.10.3). */
+  | { type: 'deleted'; items: DeletedItem[] };

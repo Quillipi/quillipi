@@ -4,6 +4,52 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.10.3 (2026-12-16)
+
+**Deleting** (Teams, step T3c): delete a notebook, or a whole organization, with its name typed,
+and it waits 30 days in **Recently deleted**, where it can be restored as it was. Then Quillipi
+erases its copy here; its history stays in its GitHub repo, which Quillipi never deletes.
+Nothing to set up. Storage stays at version 5 for the library and 3 for each notebook.
+
+- **Deleting a notebook** is for people with Full access to it: Delete… in its card's ··· on
+  Home, in its overview's ···, or at the end of its Settings → General. One dialog says who loses
+  it now, where it waits and who can restore it, what stays on GitHub, and how many uncommitted
+  changes go with it; type its name to confirm. Everyone who could see it loses it at once: it
+  goes from their Home, every page open in it closes saying who deleted it, and their AIs are told
+  what happened and until when; opening it later says the same, by whom and until when. Its name
+  in its space is free again at once.
+- **Deleting an organization** is for its Owners, now whatever it holds (before, only an empty
+  one could go, at once and for good). Its notebooks, people, invites, rules and audit log wait
+  with it, and its address is kept for it. Everyone in it loses it at once; someone in no other
+  organization here can't come in until it is restored, and the dialog counts them; the app, and
+  signing in again, tell them what happened and until when. Its Owners still can come in, to
+  restore it.
+- **Recently deleted** sits under Archived in the side panel while it holds anything you may
+  restore, and opens each space's page: an organization's lists its deleted notebooks for people
+  with Full access, and yours lists your own and the organizations you deleted as their Owner.
+  Each row says who deleted it and when, how many days are left, and how its backup to GitHub
+  stands (an organization's, which of its notebooks aren't backed up), with **Restore**. A notebook comes back with its words, history, AI instructions and
+  who could see it; under another name if a notebook took its own meanwhile, which Restore says.
+  An organization comes back with its notebooks, its people in their roles, and its invites that
+  haven't ended.
+- **Undo.** After you delete something, Home says it waits in Recently deleted, with Undo, which
+  restores it and opens it again.
+- **Not backed up?** A notebook whose backup to GitHub stopped, or never ran, has no history
+  anywhere else, so its dialog and its row warn in red that after 30 days nothing of it is left.
+  Its Settings → Backup now has **Try again** for a backup that stopped or keeps failing.
+- **Erasing.** After 30 days, Quillipi erases each notebook's room once GitHub has every commit;
+  a push still on its way is waited for, an hour at a time, up to 7 more days. An erased room is
+  never given to another notebook, and its GitHub repo is never deleted: to bring its history
+  back, rename the repo on GitHub and add it by its new name. The organization's audit log says
+  what Quillipi erased, and whether GitHub had all of it.
+- **Going back to 0.10.2** is safe: what is deleted stays out of sight, and what waits in
+  Recently deleted keeps until you deploy 0.10.3 again, though 0.10.2 can't restore or erase it,
+  and its audit log shows deleting's entries without their words. A notebook made under 0.10.2 in
+  a room 0.10.3 had erased keeps working once you are back on 0.10.3; its backup stops, since the
+  repo of that name holds the older notebook, and says so.
+- **Under `wrangler dev`**, `POST /dev/erase {"days": 31}` erases as if that many days had passed,
+  to try Recently deleted without waiting a month.
+
 ## 0.10.2 (2026-12-16)
 
 **Guests** (Teams, step T3b): share a notebook with someone from outside your organization by

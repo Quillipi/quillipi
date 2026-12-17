@@ -3,19 +3,22 @@
  * of Design: Teams, chosen from previews on 2026-12-14), for people with Full access to it:
  *
  * - General: its title, line and colour, which the notebook itself keeps, so saving them is a commit
- *   of its own; then Move to… and Archive.
+ *   of its own; then Move to…, Archive, and (since 0.10.3) Delete, which opens its Delete dialog
+ *   (dialogs/DeleteNotebook.tsx).
  * - Access: who can see it and at what level, as its Share shows them (dialogs/Share.tsx).
  * - AI instructions: its own, which every AI gets before it reads or writes here.
- * - Backup: how its backup to GitHub stands, and for the owner of this Quillipi, its repo there.
+ * - Backup: how its backup to GitHub stands, and for the owner of this Quillipi, its repo there;
+ *   since 0.10.3, Try again for one that stopped or keeps failing, as the Delete dialog points to.
  *
  * Each tab opens by its hash, such as #access from Share's Notebook settings. Anyone else who comes
  * here is told who changes these. It sits inside the notebook, under its tab bar.
  */
 import { MAX_ABOUT, MAX_NOTEBOOK_TITLE, NOTEBOOK_COLOURS, type NotebookCard, type RepoInfo, aboutLine, notebookTitle } from '@inklog/core';
-import { Archive, Check, ExternalLink, FolderInput } from 'lucide-react';
+import { Archive, Check, ExternalLink, FolderInput, RefreshCw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { Notice } from '../App';
 import { api } from '../api';
+import { settingsDeleteText } from '../deleting';
 import { InstructionsEditor } from '../dialogs/Instructions';
 import { AccessPanel } from '../dialogs/Share';
 import { follow } from '../frame/Rail';
@@ -239,14 +242,40 @@ function General({ info, card }: { info: RepoInfo; card: NotebookCard }) {
           </Button>
         }
       />
+      <SettingsCard
+        title="Delete this notebook"
+        text={settingsDeleteText(info.backup, card.space?.kind === 'org' ? orgs.find((org) => org.id === card.space?.id)?.name : undefined)}
+        danger
+      >
+        <Button variant="outline" className="border-removed/40 text-removed hover:bg-removed/5" onClick={() => useShelf.getState().setDeleting(card)}>
+          <Trash2 className="size-4" aria-hidden="true" /> Delete {info.name}…
+        </Button>
+      </SettingsCard>
     </div>
   );
 }
 
-/** How its backup to GitHub stands; its repo there for the owner of this Quillipi, whose organization holds the repos. */
+/**
+ * How its backup to GitHub stands; its repo there for the owner of this Quillipi, whose organization
+ * holds the repos; and since 0.10.3, for a backup that stopped or keeps failing, Try again, which
+ * carries on at once, as the Delete dialog points to before a notebook not backed up is deleted.
+ */
 function Backup({ info, card }: { info: RepoInfo; card: NotebookCard }) {
   const me = useShelf((state) => state.me);
   const repo = me?.owner && me.github ? `https://github.com/${me.github}/${card.id}` : undefined;
+  const [trying, setTrying] = useState(false);
+  const [said, setSaid] = useState<string>();
+  const stuck = info.backup?.state === 'stopped' || info.backup?.state === 'retrying';
+  const retry = async () => {
+    setTrying(true);
+    try {
+      setSaid((await api.retryBackup(card.id)).text);
+    } catch (failure) {
+      setSaid((failure as Error).message);
+    } finally {
+      setTrying(false);
+    }
+  };
   return (
     <SettingsCard
       title="Backup"
@@ -260,6 +289,18 @@ function Backup({ info, card }: { info: RepoInfo; card: NotebookCard }) {
       }
     >
       {info.backup ? <BackupLine backup={info.backup} className="text-[13.5px]" /> : <p className="text-[13.5px] text-muted-foreground">This notebook isn’t backed up to GitHub.</p>}
+      {stuck && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Button onClick={() => void retry()} disabled={trying}>
+            <RefreshCw className="size-4" aria-hidden="true" /> {trying ? 'Trying…' : 'Try again'}
+          </Button>
+          {said && (
+            <p className="min-w-0 flex-1 text-[12.5px] text-muted-foreground" role="status">
+              {said}
+            </p>
+          )}
+        </div>
+      )}
     </SettingsCard>
   );
 }

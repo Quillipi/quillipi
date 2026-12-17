@@ -1,14 +1,15 @@
 /**
  * An organization's audit log as its Settings show it (since 0.9.0): each entry in a sentence, who
  * first; since 0.9.1 people's invites, joining, leaving, removal and roles too; since 0.10.0 who can
- * see each notebook, the Members' rules and archiving; since 0.10.2 Guests. Pure, so it is tested
- * without a browser.
+ * see each notebook, the Members' rules and archiving; since 0.10.2 Guests; since 0.10.3 deleting,
+ * restoring and, by Quillipi itself, erasing. Pure, so it is tested without a browser.
  */
 import { type AuditEntry, type AuditWho, LEVEL_WORDS, MEMBERS_WORDS, ROLE_WORDS, type OrgRole, isLevel, isMembersGet } from '@inklog/core';
 
-/** Who did it, as the log names them: you, a person by name, or an AI and whom it worked for. */
+/** Who did it, as the log names them: you, a person by name, an AI and whom it worked for, or Quillipi itself. */
 export function auditWho(who: AuditWho, me?: string): string {
   if (who.kind === 'person') return who.id === me ? 'You' : who.name;
+  if (who.kind === 'quillipi') return 'Quillipi';
   return who.person === me ? `${who.name}, for you,` : who.name;
 }
 
@@ -67,6 +68,19 @@ export function auditWhat(entry: AuditEntry, me?: string): string {
       return `invited ${aboutWho(entry, me)} as a Guest of ${name}, with ${levelWords(entry.now)}`;
     case 'guest out':
       return `left ${aboutWho(entry, me)} with no notebook here, so they are no longer a Guest`;
+    // Deleting (since 0.10.3)
+    case 'notebook deleted':
+      return `deleted ${name}; it waits in Recently deleted for 30 days`;
+    case 'notebook restored':
+      return `restored ${name}${entry.now ? `, as ${entry.now}, since another notebook had its name` : ''}`;
+    case 'notebook erased':
+      return entry.now === 'backed up'
+        ? `erased ${name}’s copy here, 30 days after it was deleted; its history stays on GitHub`
+        : `erased ${name}, 30 days after it was deleted; it wasn’t backed up to GitHub, so nothing of it is left`;
+    case 'org deleted':
+      return `deleted ${name}, with its notebooks`;
+    case 'org restored':
+      return `restored ${name}, with its notebooks and people`;
   }
 }
 

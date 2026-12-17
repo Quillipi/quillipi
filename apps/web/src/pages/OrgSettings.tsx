@@ -2,8 +2,8 @@
  * An organization's Settings (since 0.9.0, at /o/acme/settings):
  *
  * - General: its name, its address (checked as you type; the old one still reaches it for 90 days)
- *   and its colour; and the danger zone, deleting it, for its Owners, once it holds no notebooks and
- *   nobody else.
+ *   and its colour; and the danger zone, deleting it, for its Owners: since 0.10.3 whatever it holds,
+ *   its notebooks and people waiting with it 30 days in Recently deleted (before, only an empty one).
  * - People (since 0.9.1, at #people; Design: Teams, chosen from previews on 2026-12-12): everyone in
  *   it, with their role, when they were last active and how many AIs they have; for its Owners and
  *   Admins, Invite, the invite link, the invites waiting, roles and Remove. Every member sees People,
@@ -26,6 +26,8 @@
 import {
   type AuditEntry,
   LEVEL_WORDS,
+  type OrgDeletePreview,
+  nameTyped,
   MAX_ORG_NAME,
   MAX_ORG_SLUG,
   NOTEBOOK_COLOURS,
@@ -48,6 +50,7 @@ import { useEffect, useState } from 'react';
 import { Notice, Problem } from '../App';
 import { api } from '../api';
 import { auditText } from '../audit';
+import { aloneLine, orgEraseLine, orgLosesLine, orgNotBackedUp, orgWaitsLine } from '../deleting';
 import { CopyButton, InviteLink, PrivateApp } from '../dialogs/Invite';
 import { ShareDialog } from '../dialogs/Share';
 import { AddressNote, useAddressCheck } from '../dialogs/address';
@@ -141,7 +144,6 @@ export function OrgSettings({ slug }: { slug: string }) {
 
 /** Its name, address and colour, saved together; then the danger zone. */
 function General({ org }: { org: Org }) {
-  const cards = useShelf((state) => state.cards);
   const [name, setName] = useState(org.name);
   const [slug, setSlug] = useState(org.slug);
   const [colour, setColour] = useState(org.colour);
@@ -153,9 +155,6 @@ function General({ org }: { org: Org }) {
   const check = useAddressCheck(slug, problem, org.slug);
   const changed = orgName(name) !== org.name || slug !== org.slug || colour !== org.colour;
   const ready = changed && Boolean(orgName(name)) && !problem && (slug === org.slug || check.state === 'free');
-  const held = cards.filter((card) => inSpace(card, { kind: 'org', org })).length;
-  // Everyone else in it, its Guests included (since 0.10.2).
-  const others = org.members - 1 + org.guests;
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -262,16 +261,10 @@ function General({ org }: { org: Org }) {
       {org.role === 'owner' && (
         <Card
           title="Delete this organization"
-          text={
-            held
-              ? `It holds ${held === 1 ? '1 notebook' : `${held} notebooks`}, archived ones included. Move ${held === 1 ? 'it' : 'them'} out first, with Move to… on ${held === 1 ? 'its' : 'each'} menu on its Home. Deleting one that holds notebooks comes later, with 30 days to undo it.`
-              : others > 0
-                ? `${others === 1 ? '1 other person is' : `${others} other people are`} in it. Remove them from People first. Deleting one with people in it comes later, with 30 days to undo it.`
-                : 'It holds no notebooks and nobody else, so only its name, its settings, its invites and its audit log go. This can’t be undone.'
-          }
+          text="Everyone in it loses it at once. With its notebooks, people, invites and rules, it waits in Recently deleted for 30 days, where its Owners can restore it as it was. Then Quillipi erases its notebooks’ copies here; the histories of those backed up to GitHub stay there."
           danger
         >
-          <Button variant="outline" className="border-removed/40 text-removed hover:bg-removed/5" disabled={held > 0 || others > 0} onClick={() => setDeleting(true)}>
+          <Button variant="outline" className="border-removed/40 text-removed hover:bg-removed/5" onClick={() => setDeleting(true)}>
             <Trash2 className="size-4" aria-hidden="true" /> Delete {org.name}…
           </Button>
         </Card>
@@ -281,19 +274,30 @@ function General({ org }: { org: Org }) {
   );
 }
 
-/** Deleting, with its name typed, as GitHub asks. */
+/**
+ * Deleting, with its name typed, as GitHub asks (since 0.10.3 whatever it holds, chosen from previews
+ * on 2026-12-16): one dialog that says who loses it now, who can't come in until it is restored, that
+ * it waits 30 days in your Recently deleted with its notebooks and people, that Quillipi then erases
+ * its notebooks' copies while their histories stay on GitHub, and in red which aren't backed up.
+ */
 function DeleteOrg({ org, onClose }: { org: Org; onClose(): void }) {
+  const [preview, setPreview] = useState<OrgDeletePreview>();
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const matches = orgName(typed).toLowerCase() === org.name.toLowerCase();
+  useEffect(() => {
+    api.orgDeletePreview(org.id).then(setPreview, (failure: Error) => setError(failure.message));
+  }, [org.id]);
   const remove = async (event: React.FormEvent) => {
     event.preventDefault();
     setBusy(true);
     setError(undefined);
     try {
-      await api.deleteOrg(org.id, typed);
-      useShelf.getState().removeOrg(org.id);
+      const item = await api.deleteOrg(org.id, typed);
+      const shelf = useShelf.getState();
+      shelf.removeOrg(org.id);
+      shelf.addDeleted(item);
+      shelf.setJustDeleted({ item, home: '/' });
       rememberSpace(undefined);
       onClose();
       navigate('/', { replace: true });
@@ -302,12 +306,31 @@ function DeleteOrg({ org, onClose }: { org: Org; onClose(): void }) {
       setBusy(false);
     }
   };
+  const warning = preview ? orgNotBackedUp(preview) : '';
   return (
-    <Dialog title={`Delete ${org.name}?`} description="Its name, its settings and its audit log go. It holds no notebooks." onClose={onClose}>
+    <Dialog title={`Delete ${org.name}?`} onClose={onClose}>
       <form onSubmit={(event) => void remove(event)}>
-        <Field label={`Type ${org.name} to confirm`}>
-          <input autoFocus value={typed} onChange={(event) => setTyped(event.target.value)} className={inputStyles} autoComplete="off" />
-        </Field>
+        {preview ? (
+          <div className="flex flex-col gap-3 text-[13.5px] leading-relaxed">
+            <p>
+              {orgLosesLine(preview, org.name)} {aloneLine(preview)}
+            </p>
+            <p>{orgWaitsLine(preview)}</p>
+            <p>{orgEraseLine(preview)}</p>
+            {warning && (
+              <p className="rounded-xl bg-removed/8 px-3 py-2.5 text-removed" role="alert">
+                ⚠ {warning}
+              </p>
+            )}
+          </div>
+        ) : (
+          !error && <p className="text-[13.5px] text-muted-foreground">Counting what goes with it…</p>
+        )}
+        <div className="mt-5">
+          <Field label={`Type ${org.name} to confirm`}>
+            <input autoFocus value={typed} onChange={(event) => setTyped(event.target.value)} className={inputStyles} autoComplete="off" spellCheck={false} />
+          </Field>
+        </div>
         {error && (
           <p className="mt-3 text-[13px] text-removed" role="alert">
             {error}
@@ -315,7 +338,7 @@ function DeleteOrg({ org, onClose }: { org: Org; onClose(): void }) {
         )}
         <DialogActions>
           <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" className="bg-removed hover:bg-removed/90" disabled={!matches || busy}>
+          <Button type="submit" variant="danger" disabled={!preview || !nameTyped(typed, org.name) || busy}>
             {busy ? 'Deleting…' : 'Delete'}
           </Button>
         </DialogActions>

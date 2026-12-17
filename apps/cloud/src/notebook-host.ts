@@ -5,8 +5,14 @@
  *
  * After every change the room tells the library (library.ts) how it stands: a short summary for
  * the notebook's card on Home, sent at most every few seconds.
+ *
+ * Since 0.10.3 (step T3c) a deleted notebook's room is erased after its 30 days in Recently deleted
+ * (notebook-object.ts, erase): once GitHub has every commit on its way there, or when it never will.
+ * The room then keeps one mark, ERASED_KEY, and never starts, imports or serves a notebook again;
+ * unless a release from before 0.10.3, rolled back to, has since started one there, which knows
+ * nothing of marks: then the room is that notebook's, and the mark no longer counts.
  */
-import type { Actor, AgentRef, AiMode, BackupState, Level, NotebookSummary, PendingChange, Person, RecentEdit, RepoInfo, SectionMark, ServerMessage, TreeItem } from '@inklog/core';
+import { type Actor, type AgentRef, type AiMode, type BackupState, type Level, type NotebookSummary, type PendingChange, type Person, type RecentEdit, type RepoInfo, type SectionMark, type ServerMessage, type TreeItem, onGitHub } from '@inklog/core';
 import { EditorApi, type EditorCall, type EditorReply, Engine, LAYOUT, type Update, UserError, initNotebook, runTool } from '@inklog/engine';
 import type { DurableStore } from './durable-store.js';
 import type { Directory } from './library.js';
@@ -19,6 +25,8 @@ export interface NotebookStatus {
   uncommitted?: number;
   /** How the GitHub mirror stands, when it is set up. */
   mirror?: string;
+  /** Its notebook was deleted, and its storage erased (since 0.10.3). */
+  erased?: boolean;
 }
 
 /**
@@ -69,6 +77,14 @@ const AGENT_COMMITS_SHOWN = 10;
 const MARKED_SHOWN = 20;
 const RECENT_KEY = 'recent-edits';
 const REPORT_DUE_KEY = 'report-due';
+/**
+ * The mark an erased room keeps (since 0.10.3): when it was erased and whether GitHub had all of its
+ * notebook, as JSON. Its storage held nothing else after that.
+ */
+export const ERASED_KEY = 'erased';
+
+/** What erasing a room needs to know first: whether it may go now, and whether GitHub has all of it; or what it waits for. */
+export type EraseCheck = { erase: true; onGitHub: boolean } | { waiting: string };
 
 export class NotebookHost {
   private engine?: Promise<Engine>;
@@ -91,6 +107,37 @@ export class NotebookHost {
     private readonly options: NotebookHostOptions = {},
   ) {}
 
+  /** Whether this room's notebook was deleted and its storage erased (since 0.10.3): it never holds a notebook again. */
+  erased(): { at: number; onGitHub: boolean } | undefined {
+    const mark = this.store.getMeta(ERASED_KEY);
+    // A release from before 0.10.3, rolled back to, may have started a notebook here since, unaware of the mark.
+    if (mark === undefined || this.store.commitCount() > 0) return undefined;
+    const { at, onGitHub: github } = JSON.parse(mark) as { at?: unknown; onGitHub?: unknown };
+    return { at: Number(at), onGitHub: github === true };
+  }
+
+  /**
+   * Whether this deleted notebook's room may be erased now (since 0.10.3): once GitHub has every
+   * commit, and when it never will, as with no backup or a stopped one, which the Delete dialog
+   * warned of; while a push or its repo is on its way it waits, unless `force`, a week later.
+   */
+  eraseCheck(force: boolean): EraseCheck {
+    const backup = this.backup();
+    const github = this.store.commitCount() === 0 ? 'yes' : onGitHub(backup);
+    if (github === 'coming' && !force) return { waiting: backup.text };
+    return { erase: true, onGitHub: github === 'yes' };
+  }
+
+  /** Waits for the engine to finish writing, before the room's storage goes. */
+  async settleBeforeErase(): Promise<void> {
+    if (this.engine) await (await this.engine).flush();
+  }
+
+  /** An erased room serves nothing: it says what happened rather than start an empty notebook or import it again from GitHub. */
+  private live(): void {
+    if (this.erased()) throw new UserError(`${this.name} was deleted, and its copy here erased. Its history stays in its GitHub repo.`);
+  }
+
   /** The notebook's engine. Without a mirror, a notebook that doesn't exist yet is started, empty. */
   open(): Promise<Engine> {
     this.engine ??= this.load().catch((error: unknown) => {
@@ -105,7 +152,7 @@ export class NotebookHost {
    * once; its GitHub repo is made in the background. 'taken' if this room already holds one.
    */
   async create(details: NewNotebookDetails): Promise<'made' | 'taken'> {
-    if ((await this.store.read(LAYOUT.meta)) !== undefined || this.store.commitCount() > 0 || this.engine) return 'taken';
+    if (this.erased() || (await this.store.read(LAYOUT.meta)) !== undefined || this.store.commitCount() > 0 || this.engine) return 'taken';
     await initNotebook(this.store, { name: details.title, person: details.by ?? this.person, starter: 'about', about: details.about, colour: details.colour });
     await this.mirror?.begin();
     await this.reportSoon();
@@ -114,6 +161,7 @@ export class NotebookHost {
 
   /** Links this room to the notebook's repo already on GitHub, which is imported in the background. */
   async adopt(): Promise<string> {
+    this.live();
     if (!this.mirror) throw new UserError('Adding a notebook from GitHub needs the GitHub App: GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY.');
     const text = await this.mirror.adopt();
     await this.reportSoon();
@@ -125,6 +173,7 @@ export class NotebookHost {
    * new commit is then pushed to GitHub. With a mirror, the first call imports the notebook.
    */
   async runTool(agent: AgentRef, tool: string, args: unknown, { shared, directory, mode, limit, name }: RoomContext = {}): Promise<string> {
+    this.live();
     await this.mirror?.ready();
     const engine = await this.open();
     // map names the notebooks by their addresses, this one among them.
@@ -158,6 +207,7 @@ export class NotebookHost {
    * everything it changed is saved before the reply goes back, and a commit is then pushed.
    */
   async editorCall(call: EditorCall, by: Person, level: Level, sharedInstructions?: string): Promise<EditorReply> {
+    if (this.erased()) return { status: 410, json: { error: `${this.name} was deleted, and its copy here erased.` } };
     await this.mirror?.ready();
     const editor = await this.editor();
     this.shared = sharedInstructions;
@@ -184,6 +234,7 @@ export class NotebookHost {
    * and changes nothing to report.
    */
   async editorMessage(text: string, from: unknown, by: Person, level: Level, send?: (reply: ServerMessage) => void): Promise<ServerMessage | undefined> {
+    this.live();
     await this.mirror?.ready();
     const reply = (await this.editor()).receive(text, from, by, level);
     if (!reply) return undefined;
@@ -194,6 +245,7 @@ export class NotebookHost {
 
   /** The alarm: the mirror's next step, then a report if one is due. Open editors hear how the backup stands. */
   async alarm(): Promise<void> {
+    if (this.erased()) return;
     try {
       await this.mirror?.step();
     } finally {
@@ -205,6 +257,7 @@ export class NotebookHost {
 
   /** A short summary, without starting or importing a notebook that doesn't exist. */
   async status(): Promise<NotebookStatus> {
+    if (this.erased()) return { exists: false, erased: true };
     const mirror = this.mirror ? { mirror: this.mirror.status() } : {};
     if ((await this.store.read(LAYOUT.meta)) === undefined) return { exists: false, ...mirror };
     const info = (await this.open()).info();
@@ -284,6 +337,7 @@ export class NotebookHost {
   }
 
   private async load(): Promise<Engine> {
+    this.live();
     if ((await this.store.read(LAYOUT.meta)) === undefined) {
       await initNotebook(this.store, { name: this.name, person: this.person });
     }

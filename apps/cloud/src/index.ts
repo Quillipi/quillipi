@@ -254,13 +254,15 @@ async function githubHealth(env: Env): Promise<string> {
  * POST /dev/tool runs a tool as the door would, create_notebook included; GET /dev/status?notebook=
  * shows a notebook and its mirror; POST /dev/mirror {"action": "retry"} lets a stopped or waiting
  * mirror carry on; GET /dev/library shows every card; POST /dev/key {"name": "n8n", "mode":
- * "read"} makes an access key for the owner and shows it, for trying keys at /mcp with curl.
+ * "read"} makes an access key for the owner and shows it, for trying keys at /mcp with curl; POST
+ * /dev/erase {"days": 30} runs erasing as if that many days had passed (since 0.10.3), for trying
+ * Recently deleted without waiting a month.
  */
 async function dev(request: Request, url: URL, env: Env): Promise<Response> {
   const route = url.pathname.slice('/dev/'.length);
   if (route === 'library') return json(await library(env).cards());
-  if (!['tool', 'status', 'mirror', 'key'].includes(route)) return json({ error: 'Not found.' }, 404);
-  let body: { notebook?: string; agent?: string; tool?: string; args?: unknown; action?: string; name?: string; mode?: unknown; readOnly?: boolean } = {};
+  if (!['tool', 'status', 'mirror', 'key', 'erase'].includes(route)) return json({ error: 'Not found.' }, 404);
+  let body: { notebook?: string; agent?: string; tool?: string; args?: unknown; action?: string; name?: string; mode?: unknown; readOnly?: boolean; days?: unknown } = {};
   if (route !== 'status') {
     if (request.method !== 'POST') return json({ error: 'POST a JSON body, such as {"tool": "map", "args": {}}.' }, 405, { allow: 'POST' });
     try {
@@ -275,6 +277,11 @@ async function dev(request: Request, url: URL, env: Env): Promise<Response> {
       const mode = isAiMode(body.mode) ? body.mode : body.readOnly === true ? 'read' : 'edit';
       const made = await library(env).makeKey(env.GITHUB_USER_ID ?? 'owner', body.name ?? 'By hand', mode, await fingerprint(key), []);
       return json({ key: made, secret: key });
+    }
+    if (route === 'erase') {
+      const days = typeof body.days === 'number' && Number.isFinite(body.days) ? body.days : 0;
+      await library(env).eraseDue(Date.now() + days * 24 * 60 * 60_000);
+      return json({ ok: true });
     }
     if (route === 'tool') {
       if (!body.tool) return json({ error: 'Say which tool, such as {"tool": "map"}.' }, 400);
