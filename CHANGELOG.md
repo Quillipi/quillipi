@@ -4,6 +4,15 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.11.1 (2026-12-19)
+
+**A security fix for developers.** Vite, which builds the app and serves it while Quillipi is
+worked on (`npm run dev:web`), moves from 8.3.4 to 8.4.4. Vite 8.3.0 to 8.3.6 let anyone who could
+reach a development server opened to the network (`vite --host`) run code on that computer
+(GHSA-p4f5-76q4-ffq7, critical). A Quillipi in the cloud never runs Vite's server, only the app it
+builds, so no copy was exposed. Nothing to set up, and nothing else changes; storage stays at
+version 6 for the library and 3 for each notebook, so going back to 0.11.0 still works.
+
 ## 0.11.0 (2026-12-18)
 
 **AIs in teams** (Teams, step T4a): in an organization, every AI goes with the person it works
