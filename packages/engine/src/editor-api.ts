@@ -9,6 +9,7 @@
 import {
   type Action,
   type Block,
+  type HostInstructions,
   type Level,
   type NotebookOverview,
   type PendingChange,
@@ -102,7 +103,7 @@ export interface EditorApiOptions {
   /** Adds what only this home knows to the notebook's info, such as the laptop's remote access. */
   info?: (info: RepoInfo) => RepoInfo;
   /** The owner's AI instructions for every notebook, kept by the host (the cloud's library, from step 3.3). */
-  sharedInstructions?: () => string | undefined;
+  sharedInstructions?: () => string | HostInstructions | undefined;
 }
 
 /**
@@ -248,18 +249,20 @@ export class EditorApi<Connection = unknown> {
       }
       case 'GET undo-ai':
         // What undoing one AI's uncommitted changes would do, for the History panel's card (since
-        // 0.7.3); or one person's, by their GitHub number (since 0.8.0).
-        return call.query.has('person') ? engine.undoPersonPlan(query('person')) : engine.undoAiPlan(query('name'));
+        // 0.7.3); or one person's, by their GitHub number (since 0.8.0). The AI is named as this person
+        // reads it, and `of` is the GitHub number of the person it works for (since 0.11.0).
+        return call.query.has('person') ? engine.undoPersonPlan(query('person'), by) : engine.undoAiPlan(query('name'), by, call.query.get('of') || undefined);
       case 'POST undo-ai': {
-        const { name, person } = await readJson<{ name?: unknown; person?: unknown }>(call);
+        const { name, person, of } = await readJson<{ name?: unknown; person?: unknown; of?: unknown }>(call);
         // Their own words, or their own AIs', are theirs to undo; anyone else's need Can review.
         if (typeof person === 'string' && person) {
           if (!review && person !== by.id) throw new Denied(whyNot(level, 'review'));
           return await engine.undoPerson(person, by);
         }
         if (typeof name !== 'string' || !name) throw new UserError('Say which AI’s changes to undo.');
-        if (!review && !engine.aiIsTheirs(name, by)) throw new Denied(whyNot(level, 'review'));
-        return await engine.undoAi(name, by);
+        const whose = typeof of === 'string' && of ? of : undefined;
+        if (!review && !engine.aiIsTheirs(name, by, whose)) throw new Denied(whyNot(level, 'review'));
+        return await engine.undoAi(name, by, whose);
       }
       case 'GET conflict': {
         // A version kept for this person, in full, for its card (since 0.7.1).

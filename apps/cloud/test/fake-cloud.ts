@@ -170,7 +170,9 @@ export class FakeCloud {
     return {
       runTool: async (notebook: string, agent: AgentRef, tool: string, args: unknown, context: RoomContext = {}) => {
         const actor = agentActor(agent);
-        this.calls.push([notebook, actor.agent, tool, args, ...(context.shared ? [context.shared] : [])]);
+        // The person's own instructions for every notebook, when there are any, as the room got them before 0.11.0; the rest is in `contexts`.
+        const shared = typeof context.shared === 'string' ? context.shared : context.shared?.person?.text;
+        this.calls.push([notebook, actor.agent, tool, args, ...(shared ? [shared] : [])]);
         this.actors.push(actor);
         this.contexts.push(context);
         return this.options.answer ? this.options.answer(notebook, actor.agent, tool, args) : this.room(notebook).host.runTool(actor, tool, args, context);
@@ -186,7 +188,7 @@ export class FakeCloud {
       fetch: async (request: Request) => {
         const person = personFrom(request);
         if (!person) return Response.json({ error: 'Quillipi didn’t say who this is. Sign in again.' }, { status: 403 });
-        return answerEditor(this.room(id).host, request, person, levelFrom(request), async () => this.library.instructions(person.id));
+        return answerEditor(this.room(id).host, request, person, levelFrom(request), async () => this.library.hostInstructionsFor(person.id ?? '', id));
       },
     };
   }
@@ -214,7 +216,7 @@ function remote<T extends object>(stub: T): T {
 /** The library as the Worker reaches it: every call answered later, as a call to another object is. */
 function libraryStub(library: Library) {
   return {
-    directory: async (only?: readonly string[], person?: string) => library.directory(only, person),
+    directory: async (...args: Parameters<Library['directory']>) => library.directory(...args),
     route: async (name?: string, withDirectory?: boolean, caller?: Parameters<Library['route']>[2]) => library.route(name, withDirectory, caller),
     actorFor: async (caller: Parameters<Library['actorFor']>[0]) => library.actorFor(caller),
     access: async (caller: Parameters<Library['access']>[0]) => library.access(caller),
@@ -260,6 +262,13 @@ function libraryStub(library: Library) {
     setMembers: (...args: Parameters<Library['setMembers']>) => library.setMembers(...args),
     grant: (...args: Parameters<Library['grant']>) => library.grant(...args),
     setRules: async (...args: Parameters<Library['setRules']>) => library.setRules(...args),
+    // AIs in teams (since 0.11.0)
+    setAiRules: async (...args: Parameters<Library['setAiRules']>) => library.setAiRules(...args),
+    setNotebookAi: async (...args: Parameters<Library['setNotebookAi']>) => library.setNotebookAi(...args),
+    orgAis: async (...args: Parameters<Library['orgAis']>) => library.orgAis(...args),
+    orgInstructions: async (...args: Parameters<Library['orgInstructions']>) => library.orgInstructions(...args),
+    setOrgInstructions: async (...args: Parameters<Library['setOrgInstructions']>) => library.setOrgInstructions(...args),
+    hostInstructionsFor: async (...args: Parameters<Library['hostInstructionsFor']>) => library.hostInstructionsFor(...args),
     // Guests (since 0.10.2)
     mayShareWithGuestsIn: async (...args: Parameters<Library['mayShareWithGuestsIn']>) => library.mayShareWithGuestsIn(...args),
     shareWith: (...args: Parameters<Library['shareWith']>) => library.shareWith(...args),

@@ -2,15 +2,33 @@
  * An organization's audit log as its Settings show it (since 0.9.0): each entry in a sentence, who
  * first; since 0.9.1 people's invites, joining, leaving, removal and roles too; since 0.10.0 who can
  * see each notebook, the Members' rules and archiving; since 0.10.2 Guests; since 0.10.3 deleting,
- * restoring and, by Quillipi itself, erasing. Pure, so it is tested without a browser.
+ * restoring and, by Quillipi itself, erasing; since 0.11.0 the rules for AIs, a notebook's own rule
+ * for AIs and the instructions for every notebook. Pure, so it is tested without a browser.
  */
-import { type AuditEntry, type AuditWho, LEVEL_WORDS, MEMBERS_WORDS, ROLE_WORDS, type OrgRole, isLevel, isMembersGet } from '@inklog/core';
+import {
+  AI_RULE_WORDS,
+  type AuditEntry,
+  type AuditWho,
+  LEVEL_WORDS,
+  MEMBERS_WORDS,
+  NOTEBOOK_RULE_WORDS,
+  ROLE_WORDS,
+  type OrgRole,
+  isAiMode,
+  isLevel,
+  isMembersGet,
+  isNotebookAiRule,
+} from '@inklog/core';
 
-/** Who did it, as the log names them: you, a person by name, an AI and whom it worked for, or Quillipi itself. */
+/**
+ * Who did it, as the log names them: you, a person by name, an AI and whom it worked for, or
+ * Quillipi itself. Someone else's AI goes with its person's name (since 0.11.0): "Codex (Ravi Rao)".
+ */
 export function auditWho(who: AuditWho, me?: string): string {
   if (who.kind === 'person') return who.id === me ? 'You' : who.name;
   if (who.kind === 'quillipi') return 'Quillipi';
-  return who.person === me ? `${who.name}, for you,` : who.name;
+  if (who.person !== undefined && who.person === me) return `${who.name}, for you,`;
+  return who.personName ? `${who.name} (${who.personName})` : who.name;
 }
 
 /** What happened, after who did it: "made Acme, on Teams (free during early access)". */
@@ -81,7 +99,38 @@ export function auditWhat(entry: AuditEntry, me?: string): string {
       return `deleted ${name}, with its notebooks`;
     case 'org restored':
       return `restored ${name}, with its notebooks and people`;
+    // AIs in teams (since 0.11.0)
+    case 'ai rules':
+      return aiRuleWords(entry);
+    case 'notebook ai rule':
+      return entry.now === 'none'
+        ? `took away ${name}’s own rule for AIs, which was ${notebookRuleWords(entry.was)}; AIs follow the organization’s rule there again`
+        : `set ${name}’s own rule for AIs to ${notebookRuleWords(entry.now)}${entry.was && entry.was !== 'none' ? `, was ${notebookRuleWords(entry.was)}` : ''}`;
+    case 'org instructions':
+      return 'changed the instructions for every notebook in it, which every AI here gets';
   }
+}
+
+/** A change to the rules for AIs (since 0.11.0), as Settings → AIs words each part. */
+function aiRuleWords(entry: AuditEntry): string {
+  switch (entry.rule) {
+    case 'mode':
+      return `set what AIs may do here to ${aiModeWords(entry.now)}${entry.was ? `, was ${aiModeWords(entry.was)}` : ''}`;
+    case 'apps':
+      return entry.now === 'every app' ? `let every AI app in, was only ${entry.was ?? '?'}` : `let only these AI apps in: ${entry.now ?? '?'}${entry.was && entry.was !== 'every app' ? `; was ${entry.was}` : ''}`;
+    case 'keys':
+      return entry.now === 'on' ? 'let people’s access keys in' : 'stopped people’s access keys';
+    default:
+      return 'changed a rule for AIs';
+  }
+}
+
+function aiModeWords(value: string | undefined): string {
+  return isAiMode(value) ? AI_RULE_WORDS[value].name : (value ?? '?');
+}
+
+function notebookRuleWords(value: string | undefined): string {
+  return isNotebookAiRule(value) ? NOTEBOOK_RULE_WORDS[value].name : 'as the organization’s';
 }
 
 /** What everyone in an organization gets in a notebook, as Share says it: "Can edit", "No access". */

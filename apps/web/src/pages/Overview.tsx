@@ -25,7 +25,7 @@ import { follow } from '../frame/Rail';
 import { mayManage } from '../levels';
 import { cn } from '../lib/cn';
 import { useLive } from '../live-context';
-import { listed } from '../makers';
+import { creditOf, listed } from '../makers';
 import { madeByAgent, plural } from '../news';
 import { href, navigate } from '../router';
 import { cardAt, placesToMove } from '../spaces';
@@ -325,7 +325,7 @@ function StatusBar({ info }: { info: RepoInfo }) {
         {latest ? (
           <>
             <Face name={latest.agent ?? latest.author} agent={Boolean(latest.agent)} size={22} className="ring-0" />
-            <span className={cn('max-w-[40%] shrink-0 truncate font-medium', latest.agent && 'text-agent')}>{latest.agent ?? (latest.author === info.person.name ? 'You' : latest.author)}</span>
+            <span className={cn('max-w-[40%] shrink-0 truncate font-medium', latest.agent && 'text-agent')}>{creditOf(latest, info.person.name).who}</span>
             <span className="min-w-0 truncate text-muted-foreground">{latest.message}</span>
             <span className="shrink-0 font-mono text-[12px] text-faint">#{latest.number}</span>
             <span className="shrink-0 text-faint max-sm:hidden">
@@ -490,7 +490,8 @@ function Contents({ items, folder, info, overview, notebook, colour, writes }: {
 
 /** One row of the contents: the whole row leads where its name does. */
 function Row({ to, icon, title, sub, last, none, info }: { to: string; icon: ReactNode; title: string; sub: ReactNode; last?: CommitSummary; none: string; info: RepoInfo }) {
-  const who = last ? (last.agent ?? (last.author === info.person.name ? 'You' : last.author)) : '';
+  // Someone else's AI with its person's name, as History says it (since 0.11.0).
+  const who = last ? creditOf(last, info.person.name).who : '';
   return (
     <tr className="group relative border-b border-border transition-colors last:border-b-0 hover:bg-surface">
       <td className="w-[36%] py-2.5 pr-3 pl-4 @max-2xl:w-auto">

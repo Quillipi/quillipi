@@ -12,7 +12,7 @@
  * unless a release from before 0.10.3, rolled back to, has since started one there, which knows
  * nothing of marks: then the room is that notebook's, and the mark no longer counts.
  */
-import { type Actor, type AgentRef, type AiMode, type BackupState, type Level, type NotebookSummary, type PendingChange, type Person, type RecentEdit, type RepoInfo, type SectionMark, type ServerMessage, type TreeItem, onGitHub } from '@inklog/core';
+import { type Actor, type AgentRef, type AiLimit, type AiMode, type AiPerson, type BackupState, type Hold, type HostInstructions, type Level, type NotebookSummary, type PendingChange, type Person, type RecentEdit, type RepoInfo, type SectionMark, type ServerMessage, type TreeItem, onGitHub } from '@inklog/core';
 import { EditorApi, type EditorCall, type EditorReply, Engine, LAYOUT, type Update, UserError, initNotebook, runTool } from '@inklog/engine';
 import type { DurableStore } from './durable-store.js';
 import type { Directory } from './library.js';
@@ -36,11 +36,17 @@ export interface NotebookStatus {
  * for Read only, and holds every commit for the owner's review for Commits wait for you.
  */
 export interface RoomContext {
-  shared?: string;
+  /** The instructions for every notebook, each with who set them (since 0.11.0; before, the person's own text): its person's own and its organization's. */
+  shared?: string | HostInstructions;
   directory?: Directory;
   mode?: AiMode;
-  /** Why the caller may do less than its own mode, when its person's level here is the reason (since 0.10.0). */
-  limit?: string;
+  /**
+   * What made the caller's mode lower than its own (since 0.11.0; since 0.10.0 a sentence, for its
+   * person's level alone): its person's level, its organization's rule for AIs or the notebook's own.
+   */
+  limits?: AiLimit[];
+  /** The notebook's organization's name, which those sentences name (since 0.11.0). */
+  org?: string;
   /** The notebook's address, as AIs name it (since 0.9.0): `inklog`, or `acme/roadmap` in an organization. Its room's name when left out. */
   name?: string;
 }
@@ -89,8 +95,8 @@ export type EraseCheck = { erase: true; onGitHub: boolean } | { waiting: string 
 export class NotebookHost {
   private engine?: Promise<Engine>;
   private editorApi?: EditorApi;
-  /** The owner's instructions for every notebook, as the library gave them for the editor's current call. */
-  private shared?: string;
+  /** The instructions for every notebook, as the library gave them for the editor's current call: each person's own and, since 0.11.0, the organization's. */
+  private shared?: string | HostInstructions;
   private lastReport?: { at: number; text: string };
 
   constructor(
@@ -172,7 +178,7 @@ export class NotebookHost {
    * Runs an agent's tool call. Everything it changed is saved before the reply goes back, and any
    * new commit is then pushed to GitHub. With a mirror, the first call imports the notebook.
    */
-  async runTool(agent: AgentRef, tool: string, args: unknown, { shared, directory, mode, limit, name }: RoomContext = {}): Promise<string> {
+  async runTool(agent: AgentRef, tool: string, args: unknown, { shared, directory, mode, limits, org, name }: RoomContext = {}): Promise<string> {
     this.live();
     await this.mirror?.ready();
     const engine = await this.open();
@@ -180,7 +186,8 @@ export class NotebookHost {
     const notebooks = directory && { ids: directory.notebooks.map((notebook) => notebook.name), fallback: directory.defaultName, here: name ?? this.name };
     try {
       // map shows how the mirror stands when it needs a person, and names the notebooks.
-      return await runTool(engine, agent, tool, args, { sharedInstructions: shared, notice: tool === 'map' ? this.mirror?.notice() : undefined, notebooks, ...(mode ? { mode } : {}), ...(limit ? { limit } : {}) });
+      const why = { ...(limits?.length ? { limits } : {}), ...(org ? { org } : {}), address: name ?? this.name };
+      return await runTool(engine, agent, tool, args, { sharedInstructions: shared, notice: tool === 'map' ? this.mirror?.notice() : undefined, notebooks, ...(mode ? { mode } : {}), ...why });
     } finally {
       await this.settle();
     }
@@ -206,7 +213,7 @@ export class NotebookHost {
    * signed in (since 0.8.0), at `level`, what they may do here (since 0.10.0). Like a tool call,
    * everything it changed is saved before the reply goes back, and a commit is then pushed.
    */
-  async editorCall(call: EditorCall, by: Person, level: Level, sharedInstructions?: string): Promise<EditorReply> {
+  async editorCall(call: EditorCall, by: Person, level: Level, sharedInstructions?: string | HostInstructions): Promise<EditorReply> {
     if (this.erased()) return { status: 410, json: { error: `${this.name} was deleted, and its copy here erased.` } };
     await this.mirror?.ready();
     const editor = await this.editor();
@@ -276,7 +283,8 @@ export class NotebookHost {
       return { title: this.name, sections: 0, folders: 0, commits: 0, uncommitted: 0, agentUncommitted: 0, held: 0, recent: [], agentCommits: [], backup };
     }
     const engine = await this.open();
-    const info = engine.info();
+    // Every AI by its name alone, with the person it works for beside it, since everyone reads a card alike (since 0.11.0).
+    const info = engine.info(engine.owner, true, true);
     const { name: title, about, colour } = engine.details();
     const places = new Map(info.sections.map((section) => [section.id, section]));
     const recent: RecentEdit[] = [];
@@ -298,12 +306,12 @@ export class NotebookHost {
       held: info.held.length,
       ...(info.conflicts?.length ? { kept: info.conflicts.length } : {}),
       // Blocks held for AIs after an edit war, while the hold lasts: Home's bell says so (since 0.7.3).
-      ...(info.holds?.length ? { holds: info.holds.map((hold) => ({ section: hold.section, title: places.get(hold.section)?.title ?? hold.section, ais: hold.ais, until: hold.until })) } : {}),
+      ...(info.holds?.length ? { holds: holdsWith(info.holds, engine.holdPeople(), places) } : {}),
       recent,
       agentCommits: info.commits
         .filter((commit) => commit.agent)
         .slice(0, AGENT_COMMITS_SHOWN)
-        .map((commit) => ({ number: commit.number, agent: commit.agent!, message: commit.message, at: commit.at })),
+        .map((commit) => ({ number: commit.number, agent: commit.agent!, message: commit.message, at: commit.at, author: commit.author })),
       pendingSections: marks(info.pending.filter((change) => !change.held), places),
       heldSections: marks(info.pending.filter((change) => change.held), places),
       ...(engine.lastAgent() ? { lastAgent: engine.lastAgent() } : {}),
@@ -353,10 +361,11 @@ export class NotebookHost {
     return engine;
   }
 
-  /** Remembers who edited a section and when, in the room's own storage, so a nap doesn't forget it. */
+  /** Remembers who edited a section and when, in the room's own storage, so a nap doesn't forget it; for an AI, whom it works for (since 0.11.0). */
   private noteEdit(id: string, actor: Actor): void {
     const by = actor.kind === 'agent' ? actor.agent : (actor.person ?? this.person).name;
-    const edit = { id, by, agent: actor.kind === 'agent', at: (this.options.now ?? Date.now)() };
+    const of = actor.kind === 'agent' && actor.person?.id ? { of: { id: actor.person.id, name: actor.person.name } } : {};
+    const edit = { id, by, agent: actor.kind === 'agent', at: (this.options.now ?? Date.now)(), ...of };
     const kept = [edit, ...this.recentEdits().filter((earlier) => earlier.id !== id)].slice(0, RECENT_KEPT);
     this.store.setMeta(RECENT_KEY, JSON.stringify(kept));
   }
@@ -380,12 +389,21 @@ function marks(changes: readonly PendingChange[], places: ReadonlyMap<string, { 
     mark.count += 1;
     for (const maker of change.makers) {
       if (maker.kind === 'person') mark.person = true;
-      else if (!mark.agents.includes(maker.name)) mark.agents.push(maker.name);
+      else if (!(mark.ais ?? []).some((ai) => ai.name === maker.name && ai.of?.id === maker.of?.id)) {
+        // By name for apps from before 0.11.0, and with the person each works for, so Home names someone else's with theirs.
+        if (!mark.agents.includes(maker.name)) mark.agents.push(maker.name);
+        mark.ais = [...(mark.ais ?? []), { name: maker.name, ...(maker.of ? { of: maker.of } : {}) }];
+      }
     }
     mark.agent = mark.agents.length > 0;
     found.set(change.section, mark);
   }
   return [...found.values()].slice(0, MARKED_SHOWN);
+}
+
+/** The holds for a card: each with its section's title and, since 0.11.0, the person each of its two AIs works for. */
+function holdsWith(holds: readonly Hold[], people: readonly (AiPerson | null)[][], places: ReadonlyMap<string, { title: string }>): NonNullable<NotebookSummary['holds']> {
+  return holds.map((hold, index) => ({ section: hold.section, title: places.get(hold.section)?.title ?? hold.section, ais: hold.ais, until: hold.until, ...(people[index]?.some(Boolean) ? { of: people[index]! } : {}) }));
 }
 
 function countFolders(items: readonly TreeItem[]): number {

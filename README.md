@@ -103,6 +103,16 @@ notebooks, and have no notebooks of their own here. Send them the invite's link 
 works only for their GitHub account, for 7 days. Each organization has room for 10 Guests during
 early access, apart from its 10 people, and **Settings → People** lists them with their notebooks.
 
+**AIs in a team**: everyone's AIs work as their person, and go by their name with it, such as
+"Codex (Ravi Rao)", so two people's Claudes are never mixed up. In the organization's
+**Settings → AIs** its Owners and Admins choose what AIs may do in its notebooks (**Read and
+write**, **Commits wait for review** or **Read only**), which AI apps may come in, and whether
+people's access keys may; it lists every AI at work there with its person. A notebook's own
+**Settings → AIs** can be stricter still, for a sensitive one. **Settings → Instructions** holds
+the organization's instructions for every notebook in it, which every AI there gets after its
+person's own and before the notebook's. **Agents** shows your AIs as they work in the space you're
+in.
+
 **Deleting**: a notebook's Settings, its overview's ··· and its card's ··· on Home have
 **Delete…**, for people with Full access; an organization's Settings has **Delete this
 organization**, for its Owners. Type its name to confirm. Everyone loses it at once, and it waits

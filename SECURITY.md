@@ -50,6 +50,13 @@ updates it at once.
   Recently deleted, only those who could see it are told it was deleted, and only those who may
   restore it see it there. A room is never given to another notebook, deleted or erased, so a
   notebook's storage and its GitHub repo never reach anyone they weren't meant for.
+- An AI never does more than the lowest of its own mode, its person's level in the notebook, its
+  organization's rule for AIs and the notebook's own rule, asked on every call, so a change to a
+  rule applies from its next call. An app or access key an organization keeps out doesn't see its
+  notebooks at all. Only an organization's Owners and Admins change its rules and its
+  instructions, and only people with Full access a notebook's own rule; no AI tool can, and the
+  audit log keeps each change. Each part of an AI's instructions says who set it, so an
+  organization's or a notebook's words never pass as its person's.
 - Every app that connects (such as Claude) passes a consent page first, and the sign-in is tied
   to the browser that started it, so a link or a form from another site can't let an app in.
 - Tokens are stored only as hashes. The GitHub App's keys stay in the owner's own Cloudflare

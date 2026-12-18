@@ -213,7 +213,8 @@ it("gives every call the owner's instructions for every notebook, from the libra
   await tool('create_notebook', { title: 'Rules' });
   cloud.library.setInstructions('Write completely and correctly.');
   const map = await tool('map', { notebook: 'rules' });
-  expect(map).toMatch(/^Instructions from The Octocat, who owns this notebook\. Follow them in everything you do here\.\n\nFor every notebook:\nWrite completely and correctly\./);
+  // In layers, each with who set it, since 0.11.0; this library knows no owner, so it names none.
+  expect(map).toMatch(/^Instructions for rules\. Follow them in everything you do here\.\n\nFrom the person you work for, for every notebook:\nWrite completely and correctly\./);
 });
 
 it('reports to the library at most every two seconds, and sends what waited from the alarm', async () => {

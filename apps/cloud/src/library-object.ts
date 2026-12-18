@@ -21,6 +21,10 @@ import type {
   AgentActor,
   AgentConnection,
   AiMode,
+  HostInstructions,
+  NotebookAiRule,
+  OrgAis,
+  OrgInstructions,
   AuditEntry,
   DeletePreview,
   DeletedItem,
@@ -76,8 +80,8 @@ import type { Admission } from './sign-in-limits.js';
 export class LibraryObject extends DurableObject<Env> {
   private library?: Library;
 
-  directory(only?: readonly string[], person?: string): Directory {
-    return this.open().directory(only, person);
+  directory(only?: readonly string[], person?: string, ai?: Pick<Access, 'app' | 'key'>): Directory {
+    return this.open().directory(only, person, ai);
   }
 
   route(name?: string, withDirectory = false, caller?: Caller): Route {
@@ -266,6 +270,33 @@ export class LibraryObject extends DurableObject<Env> {
 
   setRules(person: string, id: string, change: Partial<OrgRules>): Org {
     return this.open().setRules(person, id, change);
+  }
+
+  // AIs in teams (since 0.11.0; library.ts and orgs.ts) ----------------------------------------------
+
+  setAiRules(person: string, id: string, change: { mode?: unknown; apps?: unknown; keys?: unknown }): Org {
+    return this.open().setAiRules(person, id, change);
+  }
+
+  setNotebookAi(person: string, room: string, rule: NotebookAiRule | null): NotebookCard {
+    return this.open().setNotebookAi(person, room, rule);
+  }
+
+  orgAis(person: string, id: string): OrgAis {
+    return this.open().orgAis(person, id);
+  }
+
+  orgInstructions(person: string, id: string): OrgInstructions {
+    return this.open().orgInstructions(person, id);
+  }
+
+  setOrgInstructions(person: string, id: string, text: string): OrgInstructions {
+    return this.open().setOrgInstructions(person, id, text);
+  }
+
+  /** What an AI of this person gets for every notebook in a notebook, by its room, for the editor's AI instructions' preview. */
+  hostInstructionsFor(person: string, room: string): HostInstructions | undefined {
+    return this.open().hostInstructionsFor(person, room);
   }
 
   /** A room's report after a change. */

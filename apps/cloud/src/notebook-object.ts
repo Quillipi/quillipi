@@ -86,8 +86,9 @@ export class NotebookObject extends DurableObject<Env> {
       server.serializeAttachment({ person, level } satisfies Attachment);
       return new Response(null, { status: 101, webSocket: client });
     }
-    // A person's AI instructions for every notebook are theirs alone (since 0.9.1), so the editor shows each person their own.
-    return answerEditor(host, request, person, level, () => this.library().instructions(person.id));
+    // A person's AI instructions for every notebook are theirs alone (since 0.9.1), so the editor shows each person their own,
+    // with the organization's and each signed (since 0.11.0), as their AIs get them.
+    return answerEditor(host, request, person, level, () => this.library().hostInstructionsFor(person.id ?? '', notebook));
   }
 
   /**

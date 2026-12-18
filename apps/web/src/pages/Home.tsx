@@ -41,7 +41,7 @@ import { api } from '../api';
 import { follow } from '../frame/Rail';
 import { Band, TopBar } from '../frame/TopBar';
 import { cn } from '../lib/cn';
-import { listed } from '../makers';
+import { aiCalled, commitAi, listed } from '../makers';
 import { type NotebookOrder, backups, getStarted, madeByAgent, plural, sortNotebooks } from '../news';
 import { useHere, SpaceChip } from '../frame/SpaceSwitcher';
 import { href, navigate, useRoute } from '../router';
@@ -540,6 +540,7 @@ function BlockHead({ id, title, children }: { id: string; title: string; childre
 
 /** The sections edited most recently, in any notebook, as cards like Cloud Dock's documents: a sheet in a tray. */
 function RecentlyEdited({ cards }: { cards: NotebookCard[] }) {
+  const me = useShelf((state) => state.me);
   const edits = recentEdits(cards).slice(0, 4);
   if (!edits.length) return null;
   return (
@@ -570,7 +571,7 @@ function RecentlyEdited({ cards }: { cards: NotebookCard[] }) {
               <span className="mt-3 flex flex-col px-0.5">
                 <span className="truncate text-[14.5px] font-medium">{edit.title}</span>
                 <span className="flex items-center gap-1 truncate text-[12.5px] text-muted-foreground">
-                  {edit.agent && <AgentMark label={`By ${edit.by}`} className="text-[10px]" />}
+                  {edit.agent && <AgentMark label={`By ${aiCalled(edit.by, edit.of, me?.id)}`} className="text-[10px]" />}
                   <span className="truncate">
                     Edited <Ago at={edit.at} /> · {card.title}
                   </span>
@@ -693,7 +694,7 @@ function NotebookCardFolder({ card, deep, here }: { card: NotebookCard; deep: bo
       people={
         <>
           {me && <Face name={me.name} login={me.login} size={24} className={deep ? 'ring-[#1e1736]' : undefined} />}
-          {(byAgent || summary?.lastAgent) && <Face name={summary?.lastAgent?.agent ?? 'An AI'} agent size={24} className={deep ? 'ring-[#1e1736]' : undefined} />}
+          {(byAgent || summary?.lastAgent) && <Face name={summary?.lastAgent ? aiCalled(summary.lastAgent.agent, summary.lastAgent.of, me?.id) : 'An AI'} agent size={24} className={deep ? 'ring-[#1e1736]' : undefined} />}
         </>
       }
       menu={
@@ -833,7 +834,7 @@ function Sections({ cards }: { cards: NotebookCard[] }) {
                       <SectionName card={card} id={edit.id} title={edit.title} folder={edit.folder} />
                     </td>
                     <td className={cn(CELL, 'max-md:hidden')}>
-                      <Person name={edit.by} agent={edit.agent} login={edit.agent ? undefined : mine(edit.by)} />
+                      <Person name={edit.agent ? aiCalled(edit.by, edit.of, me?.id) : edit.by} agent={edit.agent} login={edit.agent ? undefined : mine(edit.by)} />
                     </td>
                     <td className={CELL}>
                       {mark ? (
@@ -862,7 +863,7 @@ function Sections({ cards }: { cards: NotebookCard[] }) {
                   <td className={cn(CELL, 'pl-3')}>
                     <SectionName card={card} id={mark.id} title={mark.title} folder={mark.folder} />
                   </td>
-                  <td className={cn(CELL, 'max-md:hidden')}>{mark.agent ? <Person name={changers(mark)} agent /> : <Person name="You" login={me?.login} />}</td>
+                  <td className={cn(CELL, 'max-md:hidden')}>{mark.agent ? <Person name={changers(mark, me?.id)} agent /> : <Person name="You" login={me?.login} />}</td>
                   <td className={cn(CELL, 'pr-4')}>
                     {tab === 'review' ? (
                       <Pill tone="agent">
@@ -900,7 +901,7 @@ function Sections({ cards }: { cards: NotebookCard[] }) {
                     </span>
                   </td>
                   <td className={cn(CELL, 'max-md:hidden')}>
-                    <Person name={commit.agent} agent />
+                    <Person name={commitAi(commit.agent, commit.author, me?.name)} agent />
                   </td>
                   <td className={cn(CELL, 'pr-4 text-right whitespace-nowrap text-muted-foreground')}>
                     <Ago at={commit.at} />
@@ -967,10 +968,14 @@ function SectionName({ card, id, title, folder }: { card: NotebookCard; id: stri
 }
 
 /** Who, as a face and a name. */
-/** Who made a section's uncommitted changes: its AIs by name, and you. A room's report from before 0.6.0 doesn't name them. */
-function changers(mark: SectionMark): string {
-  if (!mark.agents?.length) return 'AI and you';
-  return listed([...mark.agents, ...(mark.person ? ['you'] : [])]);
+/**
+ * Who made a section's uncommitted changes: its AIs by name, someone else's with its person's (since
+ * 0.11.0), and you. A room's report from before 0.6.0 doesn't name them.
+ */
+function changers(mark: SectionMark, me: string | undefined): string {
+  const ais = mark.ais ? [...new Set(mark.ais.map((ai) => aiCalled(ai.name, ai.of, me)))] : mark.agents;
+  if (!ais?.length) return 'AI and you';
+  return listed([...ais, ...(mark.person ? ['you'] : [])]);
 }
 
 export function Person({ name, agent = false, login }: { name: string; agent?: boolean; login?: string }) {

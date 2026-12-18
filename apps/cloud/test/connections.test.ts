@@ -158,7 +158,11 @@ describe('two AI apps in one notebook', () => {
     await claude.callTool({ name: 'patch', arguments: insert('Claude was here.') });
     // Home's tables are told which AIs changed the section, by name.
     const { pendingSections } = await c.notebooks.room(NOTEBOOK).host.summary();
-    expect(pendingSections).toEqual([{ id: 'about', title: 'About', folder: '', count: 2, agent: true, agents: ['Claude via claude.ai', 'ChatGPT'], person: false }]);
+    // Since 0.11.0 with the person each works for, so Home names someone else's AI with theirs.
+    const of = { id: OWNER, name: 'The Octocat' };
+    expect(pendingSections).toEqual([
+      { id: 'about', title: 'About', folder: '', count: 2, agent: true, agents: ['Claude via claude.ai', 'ChatGPT'], person: false, ais: [{ name: 'Claude via claude.ai', of }, { name: 'ChatGPT', of }] },
+    ]);
 
     expect(text(await claude.callTool({ name: 'commit', arguments: { notebook: NOTEBOOK, message: 'Claude was here' } }))).toBe('✓ committed #2: Claude was here');
     // ChatGPT read the section before Claude's line came, so it is told, once, by Claude's name.
@@ -244,7 +248,7 @@ describe('the Agents page', () => {
     await expect(gpt.callTool({ name: 'map', arguments: {} })).rejects.toThrow();
     expect(await agentsOf(browser)).toEqual([expect.objectContaining({ app: 'ChatGPT', signedIn: false })]);
     const engine = await c.notebooks.room(NOTEBOOK).host.open();
-    expect(engine.pending().map((change) => change.makers)).toEqual([[{ kind: 'agent', name: 'ChatGPT' }]]);
+    expect(engine.pending().map((change) => change.makers)).toEqual([[{ kind: 'agent', name: 'ChatGPT', of: { id: OWNER, name: 'The Octocat' } }]]);
   });
 
   it('keeps an app that registers anew at each sign-in as one connection, once its earlier one is disconnected', async () => {
@@ -268,7 +272,7 @@ describe('two chats of one app (M2, visits)', () => {
   it('are told apart through the door by the visit map hands out: each keeps its own commits, and hears of the other’s changes', async () => {
     const c = await cloud({}, { rooms: 'real' });
     const claude = await connect(c, new TestApp('Claude', CLAUDE_AI));
-    const visitIn = (map: string) => /^you: Claude via claude\.ai · visit (v[0-9a-z]{4}) · read and write \(pass visit/m.exec(map)![1]!;
+    const visitIn = (map: string) => /^you: Claude via claude\.ai for The Octocat · visit (v[0-9a-z]{4}) · read and write \(pass visit/m.exec(map)![1]!;
     const one = visitIn(text(await claude.callTool({ name: 'map', arguments: { notebook: NOTEBOOK, read: ['about'] } })));
     const two = visitIn(text(await claude.callTool({ name: 'map', arguments: { notebook: NOTEBOOK } })));
     expect(one).not.toBe(two);
@@ -291,8 +295,8 @@ describe('two chats of one app (M2, visits)', () => {
     const c = await cloud({}, { rooms: 'real' });
     const claude = await connect(c, new TestApp('Claude', CLAUDE_AI));
     const made = text(await claude.callTool({ name: 'create_notebook', arguments: { title: 'Gym rollup', visit: 'v7k2a' } }));
-    expect(made).toMatch(/\nyou: Claude via claude\.ai · visit v7k2a · read and write\n/);
+    expect(made).toMatch(/\nyou: Claude via claude\.ai for The Octocat · visit v7k2a · read and write\n/);
     // Without one, the new notebook's map hands one out.
-    expect(text(await claude.callTool({ name: 'create_notebook', arguments: { title: 'Gym plan' } }))).toMatch(/\nyou: Claude via claude\.ai · visit v[0-9a-z]{4} · read and write \(pass visit/);
+    expect(text(await claude.callTool({ name: 'create_notebook', arguments: { title: 'Gym plan' } }))).toMatch(/\nyou: Claude via claude\.ai for The Octocat · visit v[0-9a-z]{4} · read and write \(pass visit/);
   });
 });

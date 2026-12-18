@@ -19,6 +19,10 @@
  * their own (10 during early access, their invites included), apart from the Members' 10; a Guest
  * left with no notebook shared with them is no longer in the organization (`guestOut`).
  *
+ * Since 0.11.0 (step T4a) each organization keeps its rules for AIs (core's ai-rules.ts): what AIs
+ * may do in its notebooks, which AI apps may work there and whether people's access keys may, which
+ * its Owners and Admins change, each change in the audit log.
+ *
  * Since 0.10.3 (step T3c) an Owner deletes an organization, with its name typed, whatever it holds:
  * its rows leave these tables whole (`takeOut`), to wait 30 days in Recently deleted (trash.ts) with
  * its notebooks, and its address stays held for it, so Restore puts everything back (`putBack`);
@@ -28,6 +32,8 @@
  * before it changes a card.
  */
 import {
+  AI_RULE_WORDS,
+  type AiRules,
   AUDIT_DAYS,
   type AuditEntry,
   type AuditWho,
@@ -47,8 +53,11 @@ import {
   TEAMS_GUESTS,
   TEAMS_MEMBERS,
   TEAMS_PRICE,
+  aiRulesOf,
+  appList,
   canInOrg,
   colourFor,
+  isAiMode,
   isInviteAs,
   isInviteRole,
   isLevel,
@@ -77,6 +86,8 @@ export interface OrgRecord {
   plan: OrgPlan;
   /** What its Members may do (since 0.10.0); the defaults for one from before, kept as nothing. */
   rules: OrgRules;
+  /** What AIs may do in its notebooks (since 0.11.0); the defaults for one from before, kept as nothing. */
+  ai: AiRules;
 }
 
 /** What a new organization is made with, from Make an organization. */
@@ -208,6 +219,8 @@ export class Orgs {
     addColumns(sql, 'orgs', { rules: 'TEXT' });
     // The notebooks a Guest's invite holds (0.10.2), as JSON: each room with the level it gives.
     addColumns(sql, 'invites', { notebooks: 'TEXT' });
+    // The rules for AIs (0.11.0), as JSON; nothing for an organization that keeps the defaults.
+    addColumns(sql, 'orgs', { ai: 'TEXT' });
   }
 
   // Reading ------------------------------------------------------------------------------
@@ -342,6 +355,7 @@ export class Orgs {
       by: person,
       plan: { name: 'teams', state: 'early-access', price: TEAMS_PRICE, currency: 'USD', members: TEAMS_MEMBERS, guests: TEAMS_GUESTS, since: now },
       rules: rulesOf(undefined),
+      ai: aiRulesOf(undefined),
     };
     this.sql.transaction(() => {
       this.sql.exec('INSERT INTO orgs (id, slug, name, colour, made, by, plan) VALUES (?, ?, ?, ?, ?, ?, ?)', org.id, org.slug, org.name, org.colour, org.made, org.by, JSON.stringify(org.plan));
@@ -424,6 +438,47 @@ export class Orgs {
       for (const entry of entries) this.log(id, who, { ...entry, name: org.name });
     });
     return { org: { ...org, rules: next }, changed: true };
+  }
+
+  /**
+   * Changes what AIs may do in an organization's notebooks (since 0.11.0): its Owners and Admins
+   * only. `mode` caps every AI there; `apps` lists the AI apps that may work there, by the names they
+   * sign in with, or is null for every app; `keys` says whether people's access keys may. Each part
+   * that changed goes into the audit log, with its value before and after.
+   */
+  setAiRules(person: string, who: AuditWho, id: string, change: { mode?: unknown; apps?: unknown; keys?: unknown }): { org: OrgRecord; changed: boolean } {
+    const org = this.manage(person, id);
+    const next: AiRules = { ...org.ai };
+    const entries: Omit<AuditEntry, 'id' | 'at' | 'who'>[] = [];
+    if (change.mode !== undefined) {
+      if (!isAiMode(change.mode)) throw new UserError(`Choose ${Object.values(AI_RULE_WORDS).map((words) => words.name).join(', ')} for what AIs may do.`);
+      if (change.mode !== org.ai.mode) {
+        next.mode = change.mode;
+        entries.push({ what: 'ai rules', rule: 'mode', was: org.ai.mode, now: change.mode });
+      }
+    }
+    if (change.apps !== undefined) {
+      if (change.apps !== null && !Array.isArray(change.apps)) throw new UserError('Send the apps as a list of names, or null for every app.');
+      const apps = change.apps === null ? undefined : appList(change.apps);
+      if (!sameApps(apps, org.ai.apps)) {
+        if (apps) next.apps = apps;
+        else delete next.apps;
+        entries.push({ what: 'ai rules', rule: 'apps', was: appsWord(org.ai.apps), now: appsWord(apps) });
+      }
+    }
+    if (change.keys !== undefined) {
+      if (typeof change.keys !== 'boolean') throw new UserError('Say whether access keys may come in as true or false.');
+      if (change.keys !== org.ai.keys) {
+        next.keys = change.keys;
+        entries.push({ what: 'ai rules', rule: 'keys', was: org.ai.keys ? 'on' : 'off', now: change.keys ? 'on' : 'off' });
+      }
+    }
+    if (!entries.length) return { org, changed: false };
+    this.sql.transaction(() => {
+      this.sql.exec('UPDATE orgs SET ai = ? WHERE id = ?', JSON.stringify(next), id);
+      for (const entry of entries) this.log(id, who, { ...entry, name: org.name });
+    });
+    return { org: { ...org, ai: next }, changed: true };
   }
 
   /**
@@ -913,7 +968,19 @@ export class Orgs {
   /** One organization as someone with `role` sees it: its people counted apart from its Guests (since 0.10.2). */
   view(org: OrgRecord, role: OrgRole): Org {
     const counts = this.sql.exec("SELECT SUM(role != 'guest') AS members, SUM(role = 'guest') AS guests FROM members WHERE org = ?", org.id).toArray()[0];
-    return { id: org.id, slug: org.slug, name: org.name, colour: org.colour, role, members: Number(counts?.members ?? 0), guests: Number(counts?.guests ?? 0), plan: org.plan, made: org.made, rules: org.rules };
+    return {
+      id: org.id,
+      slug: org.slug,
+      name: org.name,
+      colour: org.colour,
+      role,
+      members: Number(counts?.members ?? 0),
+      guests: Number(counts?.guests ?? 0),
+      plan: org.plan,
+      made: org.made,
+      rules: org.rules,
+      ai: org.ai,
+    };
   }
 
   private name(text: string): string {
@@ -984,7 +1051,20 @@ function recordOf(row: Record<string, unknown>): OrgRecord {
     by: String(row.by),
     plan: JSON.parse(String(row.plan)) as OrgPlan,
     rules: rulesOf(typeof row.rules === 'string' ? safeJson(row.rules) : undefined),
+    ai: aiRulesOf(typeof row.ai === 'string' ? safeJson(row.ai) : undefined),
   };
+}
+
+/** Two app lists the same, or both every app. */
+function sameApps(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (!a || !b) return a === b;
+  return a.length === b.length && a.every((app) => b.includes(app));
+}
+
+/** An app list as the audit log keeps it: `every app`, or the names, as they read in a sentence. */
+function appsWord(apps: readonly string[] | undefined): string {
+  if (!apps) return 'every app';
+  return apps.length ? apps.join(', ') : 'no app';
 }
 
 /** A Guest's invite's notebooks as kept: each a room and a level; anything else is left out. */

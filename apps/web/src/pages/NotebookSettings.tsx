@@ -6,6 +6,9 @@
  *   of its own; then Move to…, Archive, and (since 0.10.3) Delete, which opens its Delete dialog
  *   (dialogs/DeleteNotebook.tsx).
  * - Access: who can see it and at what level, as its Share shows them (dialogs/Share.tsx).
+ * - AIs (since 0.11.0, at #ais; step T4a of Design: Teams): its own rule for AIs, which only lowers
+ *   what its organization's rule allows, or in your own notebook each AI's own mode: every AI commit
+ *   here waits for review, or AIs only read it, as for a sensitive notebook.
  * - AI instructions: its own, which every AI gets before it reads or writes here.
  * - Backup: how its backup to GitHub stands, and for the owner of this Quillipi, its repo there;
  *   since 0.10.3, Try again for one that stopped or keeps failing, as the Delete dialog points to.
@@ -13,8 +16,19 @@
  * Each tab opens by its hash, such as #access from Share's Notebook settings. Anyone else who comes
  * here is told who changes these. It sits inside the notebook, under its tab bar.
  */
-import { MAX_ABOUT, MAX_NOTEBOOK_TITLE, NOTEBOOK_COLOURS, type NotebookCard, type RepoInfo, aboutLine, notebookTitle } from '@inklog/core';
-import { Archive, Check, ExternalLink, FolderInput, RefreshCw, Trash2 } from 'lucide-react';
+import {
+  AI_RULE_WORDS,
+  MAX_ABOUT,
+  MAX_NOTEBOOK_TITLE,
+  NOTEBOOK_COLOURS,
+  NOTEBOOK_RULE_WORDS,
+  type NotebookAiRule,
+  type NotebookCard,
+  type RepoInfo,
+  aboutLine,
+  notebookTitle,
+} from '@inklog/core';
+import { Archive, Check, ExternalLink, Eye, FolderInput, Hourglass, PencilLine, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { Notice } from '../App';
 import { api } from '../api';
@@ -29,12 +43,13 @@ import { Button, ButtonLink } from '../ui/Button';
 import { Field, inputStyles } from '../ui/Dialog';
 import { BackupLine } from '../ui/Marks';
 import { NotebookTile } from '../ui/NotebookTile';
-import { SettingsCard, SettingsTabs, useSettingsTab } from '../ui/Settings';
+import { SettingsCard, SettingsTabs, useChosen, useSettingsTab } from '../ui/Settings';
 
-type Tab = 'general' | 'access' | 'instructions' | 'backup';
+type Tab = 'general' | 'access' | 'ais' | 'instructions' | 'backup';
 const TABS: { tab: Tab; label: string }[] = [
   { tab: 'general', label: 'General' },
   { tab: 'access', label: 'Access' },
+  { tab: 'ais', label: 'AIs' },
   { tab: 'instructions', label: 'AI instructions' },
   { tab: 'backup', label: 'Backup' },
 ];
@@ -95,6 +110,8 @@ export function NotebookSettings() {
               <SettingsCard title="Access" text="Who can see this notebook, and what each of them may do there.">
                 <AccessPanel card={card} />
               </SettingsCard>
+            ) : tab === 'ais' ? (
+              <Ais info={info} card={card} />
             ) : tab === 'instructions' ? (
               <SettingsCard title="AI instructions" text="What this notebook is and how to work in it. Every AI gets them before it reads or writes here.">
                 <InstructionsEditor scope="notebook" />
@@ -106,6 +123,58 @@ export function NotebookSettings() {
         </div>
       </div>
     </main>
+  );
+}
+
+/**
+ * AIs (since 0.11.0): its own rule for AIs. Without one, AIs here follow its organization's rule, or
+ * in your own notebook their own modes; a rule only lowers that, never raises it. A change applies
+ * from each AI's next call.
+ */
+function Ais({ info, card }: { info: RepoInfo; card: NotebookCard }) {
+  const orgs = useShelf((state) => state.orgs);
+  const org = card.space?.kind === 'org' ? orgs.find((each) => each.id === card.space!.id) : undefined;
+  // The rule as last chosen, shown at once and saved in turn.
+  const { shown, error, choose: chosen } = useChosen<NotebookAiRule | null>(card.ai ?? null);
+  const choose = (rule: NotebookAiRule | null) => chosen(rule, async () => useShelf.getState().putCard(await api.setNotebookAi(card.id, rule)));
+  const choices: { rule: NotebookAiRule | null; name: string; text: string; Icon: typeof Eye }[] = [
+    org
+      ? { rule: null, name: `As ${org.name}’s`, text: `${org.name}’s rule for AIs: ${AI_RULE_WORDS[org.ai.mode].name}.`, Icon: org.ai.mode === 'read' ? Eye : org.ai.mode === 'review' ? Hourglass : PencilLine }
+      : { rule: null, name: 'As each AI’s own', text: 'Each AI does what its own mode says, which you choose on Agents.', Icon: PencilLine },
+    { rule: 'review', ...NOTEBOOK_RULE_WORDS.review, Icon: Hourglass },
+    { rule: 'read', ...NOTEBOOK_RULE_WORDS.read, Icon: Eye },
+  ];
+  // Where the organization's rule is already as low, this one changes nothing until that one does.
+  const already = org && shown && org.ai.mode !== 'edit' && (org.ai.mode === 'read' || shown === 'review') ? `${org.name}’s rule for AIs is already ${AI_RULE_WORDS[org.ai.mode].name}, so this one only counts if its Owners and Admins change that.` : undefined;
+
+  return (
+    <SettingsCard
+      title="What AIs may do here"
+      text={`${org ? `As ${org.name}’s rule for AIs says, or less for this notebook.` : 'As each AI’s own mode says, or less for this notebook, such as a sensitive one.'} A notebook’s rule only lowers that, never raises it; each AI still does no more than its person may here.`}
+    >
+      <fieldset className="flex flex-col gap-1.5">
+        <legend className="sr-only">What AIs may do in {info.name}</legend>
+        {choices.map(({ rule, name, text, Icon }) => (
+          <label key={rule ?? 'none'} className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-input px-3 py-2.5 transition-colors has-checked:border-brand has-checked:bg-brand-soft has-focus-visible:ring-2 has-focus-visible:ring-ring">
+            <input type="radio" name="notebook-ai" value={rule ?? 'none'} checked={shown === rule} onChange={() => choose(rule)} className="mt-0.5 size-4 accent-[var(--accent)]" />
+            <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="text-[13.5px] leading-snug">
+              <span className="font-semibold">{name}</span> <span className="text-muted-foreground">{text}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      {already && <p className="mt-3 text-[12.5px] leading-snug text-muted-foreground">{already}</p>}
+      {error && (
+        <p className="mt-3 text-[13px] text-removed" role="alert">
+          {error}
+        </p>
+      )}
+      <p className="mt-4 flex items-center gap-1.5 border-t border-border pt-3 text-[12.5px] text-muted-foreground">
+        <ShieldCheck className="size-3.5 shrink-0 text-added" aria-hidden="true" />
+        {org ? `People with Full access to ${info.name} change this, and ${org.name}’s audit log keeps each change.` : 'Only you change this.'} No AI tool can.
+      </p>
+    </SettingsCard>
   );
 }
 

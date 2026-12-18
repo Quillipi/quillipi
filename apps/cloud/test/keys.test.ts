@@ -144,8 +144,8 @@ describe('access keys in the library', () => {
     expect(shelf.agents(OWNER, [{ client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' }])).toEqual([expect.objectContaining({ id: 'chatgpt2', app: 'ChatGPT', signedIn: true })]);
     const key = shelf.makeKey(OWNER, 'n8n', 'read', SECRET, []);
     // Keys alone left it at 2, so 0.6.2 could still open it; 0.9.1 raised it to 3 when people could
-    // join, 0.10.0 to 4 with who may do what in each notebook, and 0.10.2 to 5 with Guests.
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '5' }]);
+    // join, 0.10.0 to 4 with who may do what in each notebook, 0.10.2 to 5 with Guests, and 0.11.0 to 6 with the rules for AIs.
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '6' }]);
     // Opening it again adds nothing twice, and 0.6.2's own way of adding a connection still works.
     expect(library(undefined, sql).library.keys(OWNER)).toEqual([key]);
     sql.exec("INSERT INTO connections (id, person, client, app, label, made) VALUES ('cursor22', ?, 'cursor-1', 'Cursor', 'Cursor', ?)", OWNER, Date.UTC(2026, 11, 1));
@@ -195,7 +195,7 @@ describe('an access key at the door', () => {
     const n8n = await keyClient(c, secret);
     expect((await n8n.listTools()).tools.map((tool) => tool.name)).toEqual(['map', 'read', 'search', 'changes', 'patch', 'commit', 'compare', 'history', 'organize', 'create_notebook']);
     const map = text(await n8n.callTool({ name: 'map', arguments: { notebook: NOTEBOOK } }));
-    const visit = /^you: n8n · visit (v[0-9a-z]{4}) · read and write \(pass visit/m.exec(map)?.[1];
+    const visit = /^you: n8n for The Octocat · visit (v[0-9a-z]{4}) · read and write \(pass visit/m.exec(map)?.[1];
     expect(visit, map).toBeDefined();
     const about = text(await n8n.callTool({ name: 'read', arguments: { notebook: NOTEBOOK, path: ['about'], visit } }));
     const ops = [{ op: 'insert', after: block(about, 'About').id, text: 'n8n was here.' }];
@@ -227,7 +227,7 @@ describe('an access key at the door', () => {
     expect((await bot.listTools()).tools.map((tool) => tool.name)).toEqual(['map', 'read', 'search', 'changes', 'compare', 'history']);
     expect(bot.getInstructions()).toMatch(/\n\nNotebooks here: inklog-notebook-test \("Inklog notebook test"\), other-notebook \("Other notebook"\)\. Tools work in inklog-notebook-test unless you pass `notebook`\.\n\nYou may only read here: you have the tools that read, and none that edit, commit, organize or make notebooks\. Only people change what an AI may do, on the Agents page\.$/);
     expect(bot.getInstructions()).not.toContain('create_notebook');
-    expect(text(await bot.callTool({ name: 'map', arguments: { notebook: NOTEBOOK } }))).toMatch(/^you: Support bot · visit v[0-9a-z]{4} · read only \(pass visit/m);
+    expect(text(await bot.callTool({ name: 'map', arguments: { notebook: NOTEBOOK } }))).toMatch(/^you: Support bot for The Octocat · visit v[0-9a-z]{4} · read only \(pass visit/m);
     expect(text(await bot.callTool({ name: 'read', arguments: { notebook: NOTEBOOK, path: ['about'] } }))).toMatch(/^about "About"/);
 
     // A tool it wasn't given is answered with why, so it asks the owner rather than trying another way (0.7.4).
@@ -261,7 +261,7 @@ describe('an access key at the door', () => {
     expect(await refused.json()).toEqual({ error: 'invalid_token', error_description: UNKNOWN });
     expect(refused.headers.get('www-authenticate')).toMatch(/^Bearer .*error="invalid_token"/);
     const engine = await c.notebooks.room(NOTEBOOK).host.open();
-    expect(engine.pending().map((change) => change.makers)).toEqual([[{ kind: 'agent', name: 'n8n' }]]);
+    expect(engine.pending().map((change) => change.makers)).toEqual([[{ kind: 'agent', name: 'n8n', of: { id: OWNER, name: 'The Octocat' } }]]);
     expect((await agentsData(browser)).keys).toEqual([]);
     const again = await post(browser, '/api/keys/delete', { id: key.id });
     expect(again.status).toBe(400);
@@ -291,7 +291,7 @@ describe('an access key at the door', () => {
     const response = await mcpRequest(c, `Bearer ${secret}`, 'tools/call', { name: 'map', arguments: { notebook: NOTEBOOK } });
     expect(response.status).toBe(200);
     const reply = (await response.json()) as { result: { content: { text: string }[] } };
-    expect(reply.result.content[0]!.text).toMatch(/^you: curl · visit v[0-9a-z]{4} · read and write \(pass visit/m);
+    expect(reply.result.content[0]!.text).toMatch(/^you: curl for The Octocat · visit v[0-9a-z]{4} · read and write \(pass visit/m);
   });
 });
 

@@ -128,6 +128,14 @@ export function navigate(to: Route | string, { replace = false } = {}): void {
   go(target, replace);
 }
 
+/**
+ * Tells every page to look again at where it is, with the address unchanged: Agents, which spans
+ * every space, once the space it shows is chosen (since 0.11.0).
+ */
+export function lookAgain(): void {
+  changed();
+}
+
 /** Goes somewhere in the app without reloading the page. */
 export function go(target: string, replace = false): void {
   if (replace) history.replaceState(null, '', target);

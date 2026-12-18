@@ -120,9 +120,9 @@ describe('finding notebooks', () => {
     expect(() => lib.route()).toThrow('There are no notebooks yet. Make one with create_notebook.');
     await lib.create({ title: 'First', by: 'k' });
     await lib.create({ title: 'Gym rollup', by: 'k' });
-    expect(lib.route()).toEqual({ id: 'first', name: 'first' });
+    expect(lib.route()).toMatchObject({ id: 'first', name: 'first' });
     // map names the notebooks, so a route for it carries them.
-    expect(lib.route('first', true)).toEqual({ id: 'first', name: 'first', directory: { notebooks: [{ id: 'gym-rollup', name: 'gym-rollup', title: 'Gym rollup' }, { id: 'first', name: 'first', title: 'First' }], default: 'first', defaultName: 'first' } });
+    expect(lib.route('first', true)).toMatchObject({ id: 'first', name: 'first', directory: { notebooks: [{ id: 'gym-rollup', name: 'gym-rollup', title: 'Gym rollup' }, { id: 'first', name: 'first', title: 'First' }], default: 'first', defaultName: 'first' } });
     expect(lib.route('gym-rollup').id).toBe('gym-rollup');
     expect(lib.route('Gym Rollup').id).toBe('gym-rollup');
     expect(lib.route(' GYM-ROLLUP ').id).toBe('gym-rollup');
@@ -177,7 +177,8 @@ describe("the owner's instructions for every notebook", () => {
     const lib = library();
     await lib.create({ title: 'Plan', by: 'k' });
     lib.setInstructions('Write completely and correctly.');
-    expect(lib.route('plan')).toEqual({ id: 'plan', name: 'plan', shared: 'Write completely and correctly.' });
+    // Each part with who set it, since 0.11.0: here the owner's own, for every notebook.
+    expect(lib.route('plan')).toMatchObject({ id: 'plan', name: 'plan', shared: { address: 'plan', person: { text: 'Write completely and correctly.' } } });
   });
 });
 
@@ -271,7 +272,7 @@ describe("the library's storage version", () => {
   });
 
   it('moves a library from 0.5.0 forward to this release’s, adding the table of connections and keeping its cards and settings', async () => {
-    expect(LIBRARY_STORAGE).toBe(5);
+    expect(LIBRARY_STORAGE).toBe(6);
     const sql = nodeSql();
     const older = new Library(sql, { rooms: rooms().stub });
     await older.create({ title: 'Plan', by: 'The Octocat' });
@@ -280,7 +281,7 @@ describe("the library's storage version", () => {
     sql.exec('DROP TABLE connections');
     sql.exec("UPDATE settings SET value = '1' WHERE key = 'storage'");
     const library = new Library(sql, { rooms: rooms().stub });
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('5');
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('6');
     expect(library.cards().map((card) => card.id)).toEqual(['plan']);
     expect(library.settings().OWNER_NAME).toBe('The Octocat');
     expect(library.actorFor({ person: '583231', client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' })).toMatchObject({ kind: 'agent', agent: 'ChatGPT' });
@@ -303,8 +304,8 @@ describe('the people (0.8.0)', () => {
     expect(again.person('583231')).toMatchObject({ name: 'Octo Cat', login: 'OctoCat' });
     expect(again.person('1234')).toBeUndefined();
     // The people were a new table, which left the storage version at 2 so 0.7.4 still opened the library;
-    // people joining raised it to 3 (0.9.1), who may do what in each notebook to 4 (0.10.0), and Guests to 5 (0.10.2).
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('5');
+    // people joining raised it to 3 (0.9.1), who may do what in each notebook to 4 (0.10.0), Guests to 5 (0.10.2), and the rules for AIs to 6 (0.11.0).
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('6');
   });
 
   it('keeps the owner once the setup is done', () => {

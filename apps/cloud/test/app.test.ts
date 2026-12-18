@@ -438,7 +438,8 @@ describe("the app's calls", () => {
     await browser.post('/api/notebooks', { title: 'Gym rollup' });
     a.cloud.library.setInstructions('Write completely and correctly.');
     const view = (await (await browser.open('/api/n/gym-rollup/agent-view?section=about')).json()) as { map: string };
-    expect(view.map).toContain('For every notebook:\nWrite completely and correctly.');
+    // Signed by who set them, since 0.11.0.
+    expect(view.map).toContain('From The Octocat, whom you work for, for every notebook:\nWrite completely and correctly.');
   });
 
   it("keep the owner's instructions for every notebook, set only from Quillipi's own page, and give them to every AI", async () => {
@@ -460,7 +461,7 @@ describe("the app's calls", () => {
     await browser.post('/api/n/gym-rollup/instructions', { text: 'This notebook plans a gym rollup.' });
     const both = (await (await browser.open('/api/n/gym-rollup/instructions')).json()) as { text: string; given: string };
     expect(both.text).toBe('This notebook plans a gym rollup.');
-    expect(both.given).toContain('For every notebook:\nWrite completely and correctly.');
+    expect(both.given).toContain('From The Octocat, whom you work for, for every notebook:\nWrite completely and correctly.');
     expect(both.given).toContain('For this notebook:\nThis notebook plans a gym rollup.');
     // Longer than an AI should carry in every chat is refused, and nothing changes.
     expect((await browser.post('/api/instructions', { text: 'x'.repeat(20_001) })).status).toBe(400);

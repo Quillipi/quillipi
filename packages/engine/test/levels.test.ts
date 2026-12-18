@@ -206,14 +206,24 @@ describe('other people’s work needs Can review', () => {
     expect(engine.pending(KARAN)).toEqual([]);
   });
 
-  it('refuses undoing an AI by a name two people’s AIs share to anyone who can’t review', async () => {
+  it('names two people’s AIs of one name apart, so each undoes only their own with Can edit (since 0.11.0)', async () => {
     const { api, engine } = await room();
     const ravisGpt: AgentActor = { kind: 'agent', agent: 'ChatGPT', connection: 'c4dddddd', person: RAVI };
     await edit(engine, PRIYAS_GPT, 'plan0000', 'Open in Pune first.');
     await edit(engine, ravisGpt, 'plan0001', 'Quillipi is quick.');
-    expect(engine.aiIsTheirs('ChatGPT', PRIYA)).toBe(false);
-    expect(engine.info(PRIYA, false).yourAis).toEqual([]);
-    expect(await ask(api, PRIYA, 'edit', 'POST', 'undo-ai', { name: 'ChatGPT' })).toEqual(DENIED);
+    // Priya reads her own ChatGPT by its name alone and Ravi's with his; T3a had to refuse both.
+    expect(engine.aiIsTheirs('ChatGPT', PRIYA)).toBe(true);
+    expect(engine.aiIsTheirs('ChatGPT (Ravi)', PRIYA)).toBe(false);
+    expect(engine.info(PRIYA, false).yourAis).toEqual(['ChatGPT']);
+    expect(engine.info(RAVI, false).yourAis).toEqual(['ChatGPT']);
+    expect(await ask(api, PRIYA, 'edit', 'POST', 'undo-ai', { name: 'ChatGPT (Ravi)' })).toEqual(DENIED);
+    expect(await ask(api, PRIYA, 'edit', 'POST', 'undo-ai', { name: 'ChatGPT', of: RAVI.id })).toEqual(DENIED);
+    expect(await ask(api, PRIYA, 'edit', 'POST', 'undo-ai', { name: 'ChatGPT' })).toMatchObject({ status: 200 });
+    // Only Priya's came out; Ravi's stays, and a reviewer reaches it by its name as they read it.
+    expect(engine.section('plan')!.blocks.map((block) => block.text)).toContain('Quillipi is quick.');
+    expect(engine.section('plan')!.blocks.map((block) => block.text)).not.toContain('Open in Pune first.');
+    expect(await ask(api, KARAN, 'review', 'POST', 'undo-ai', { name: 'ChatGPT (Ravi)', of: RAVI.id })).toMatchObject({ status: 200 });
+    expect(engine.pending(KARAN)).toEqual([]);
     expect(engine.aiIsTheirs('Nobody', PRIYA)).toBe(false);
   });
 
@@ -226,12 +236,12 @@ describe('other people’s work needs Can review', () => {
 });
 
 describe('an AI whose person can only view', () => {
-  it('only reads, and hears why, with the sentence its host gives', async () => {
+  it('only reads, and hears why, from what its host says limits it', async () => {
     const { engine } = await room();
-    const limit = 'Priya can only view this notebook';
-    const refused = runTool(engine, PRIYAS_GPT, 'patch', { path: 'plan', ops: [] }, { mode: 'read', limit });
-    await expect(refused).rejects.toThrow('Priya can only view this notebook, so you may only read it, and can’t use patch. Someone with Full access to it can change that, in its Share.');
-    const map = await runTool(engine, PRIYAS_GPT, 'map', {}, { mode: 'read', limit });
-    expect(map).toMatch(/you: ChatGPT · visit v\w{4} · read only, since Priya can only view this notebook \(pass visit/);
+    const context = { mode: 'read' as const, limits: ['person' as const], address: 'roadmap' };
+    const refused = runTool(engine, PRIYAS_GPT, 'patch', { path: 'plan', ops: [] }, context);
+    await expect(refused).rejects.toThrow('Priya can only view roadmap, so you may only read it, and can’t use patch. Someone with Full access to it can change that, in its Share.');
+    const map = await runTool(engine, PRIYAS_GPT, 'map', {}, context);
+    expect(map).toMatch(/you: ChatGPT for Priya · visit v\w{4} · read only, since Priya can only view roadmap \(pass visit/);
   });
 });

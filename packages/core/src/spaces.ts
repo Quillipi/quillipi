@@ -13,6 +13,8 @@
  *                 /o/acme/n/roadmap in the app
  */
 import type { Level, OrgRules } from './access.js';
+import type { AiRules } from './ai-rules.js';
+import type { AiMode } from './protocol.js';
 
 /** A person's own notebooks, by their GitHub account's number, or an organization's, by its permanent ID. */
 export type Space = { kind: 'person'; id: string } | { kind: 'org'; id: string };
@@ -111,6 +113,47 @@ export interface Org {
   made: number;
   /** What its Members may do, which its Owners and Admins choose (since 0.10.0); everyone in it sees them. */
   rules: OrgRules;
+  /** What AIs may do in its notebooks, which its Owners and Admins choose (since 0.11.0, ai-rules.ts); everyone in it sees them. */
+  ai: AiRules;
+}
+
+/**
+ * One AI that works in an organization's notebooks, as its Settings → AIs lists them for its Owners
+ * and Admins (since 0.11.0): whose it is, which app, and what it may do there now.
+ */
+export interface OrgAi {
+  /** Its connection's ID. */
+  id: string;
+  person: { id: string; name: string; login?: string };
+  /** Their role in the organization. */
+  role: OrgRole;
+  /** The app's own name, as it signed in, which the organization's list of apps goes by; for an access key, its name. */
+  app: string;
+  /** It is an access key. */
+  key?: boolean;
+  /** What it may do in the organization's notebooks now: its own mode, capped by the organization's rule. */
+  mode: AiMode;
+  /** How many of the organization's notebooks it may use; missing for all of them. */
+  notebooks?: number;
+  /** The organization's rules keep it out: its app isn't on the list, or access keys may not come in. */
+  out?: 'app' | 'key';
+  used?: number;
+}
+
+/** An organization's Settings → AIs, for its Owners and Admins (since 0.11.0): the AIs at work in it, and the apps its people use. */
+export interface OrgAis {
+  ais: OrgAi[];
+  /** The apps its people have signed in with, by their own names, each once, for the list of apps that may come in. */
+  apps: string[];
+}
+
+/** An organization's instructions for every notebook in it (since 0.11.0), as its Settings → Instructions shows them. */
+export interface OrgInstructions {
+  text: string;
+  tokens: number;
+  /** Who saved them last, and when; missing when none were ever saved. */
+  by?: { id: string; name: string };
+  at?: number;
 }
 
 /** The longest organization name, and address (as GitHub's organization names). */
@@ -125,7 +168,8 @@ export const AUDIT_DAYS = 90;
  * Who did something the audit log records: a person, or an AI working for one; or since 0.10.3
  * Quillipi itself, which erases what waited 30 days in Recently deleted.
  */
-export type AuditWho = { kind: 'person'; id: string; name: string } | { kind: 'ai'; name: string; person?: string } | { kind: 'quillipi' };
+/** An AI goes with whom it worked for: their GitHub number, and their name as known now (since 0.11.0, added when the log is read). */
+export type AuditWho = { kind: 'person'; id: string; name: string } | { kind: 'ai'; name: string; person?: string; personName?: string } | { kind: 'quillipi' };
 
 /**
  * One entry of an organization's audit log (TD15): who did what, to what, and when. Changes to text
@@ -175,7 +219,14 @@ export interface AuditEntry {
     | 'notebook restored'
     | 'notebook erased'
     | 'org deleted'
-    | 'org restored';
+    | 'org restored'
+    /**
+     * Since 0.11.0 (T4a): the organization's rules for AIs (`rule` says which part: `mode`, `apps` or
+     * `keys`), a notebook's own rule for AIs, and the organization's instructions for every notebook.
+     */
+    | 'ai rules'
+    | 'notebook ai rule'
+    | 'org instructions';
   /** The organization's name, or a notebook's title, as it was then. */
   name?: string;
   /**
@@ -186,8 +237,8 @@ export interface AuditEntry {
    */
   was?: string;
   now?: string;
-  /** Which of the Members' rules changed (since 0.10.0). */
-  rule?: keyof OrgRules;
+  /** Which of the Members' rules changed (since 0.10.0), or which part of the rules for AIs (since 0.11.0). */
+  rule?: keyof OrgRules | keyof AiRules;
   /** The person an entry is about, when it isn't who did it: the one invited, removed or given a role. */
   about?: { id: string; name: string; login?: string };
   /** How someone joined: with the invite link, or with an invite for their account, and who sent it. */

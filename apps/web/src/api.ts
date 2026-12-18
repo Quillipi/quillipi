@@ -3,6 +3,9 @@ import {
   type AccessKey,
   type AgentsData,
   type AiMode,
+  type NotebookAiRule,
+  type OrgAis,
+  type OrgInstructions,
   type AuditEntry,
   type Block,
   CLOSE_NO_ACCESS,
@@ -264,6 +267,16 @@ export const api = {
   leave: (id: string) => post(`/api/orgs/${encodeURIComponent(id)}/leave`, {}),
   /** What an organization's Members may do (since 0.10.0): its Owners and Admins change it. */
   setRules: (id: string, change: Partial<OrgRules>) => post<Org>(`/api/orgs/${encodeURIComponent(id)}/rules`, change),
+  // AIs in teams (since 0.11.0)
+  /** What AIs may do in an organization's notebooks: its Owners and Admins change it; `apps` null for every app. */
+  setAiRules: (id: string, change: { mode?: AiMode; apps?: string[] | null; keys?: boolean }) => post<Org>(`/api/orgs/${encodeURIComponent(id)}/ai`, change),
+  /** The AIs at work in an organization, for its Owners and Admins, with the apps its people use. */
+  orgAis: (id: string) => request<OrgAis>(`/api/orgs/${encodeURIComponent(id)}/ais`),
+  /** An organization's instructions for every notebook in it: everyone in it reads them, its Owners and Admins change them. */
+  orgInstructions: (id: string) => request<OrgInstructions>(`/api/orgs/${encodeURIComponent(id)}/instructions`),
+  setOrgInstructions: (id: string, text: string) => post<OrgInstructions>(`/api/orgs/${encodeURIComponent(id)}/instructions`, { text }),
+  /** A notebook's own rule for AIs, by its room: people with Full access change it; null to follow its organization's. */
+  setNotebookAi: (room: string, rule: NotebookAiRule | null) => post<NotebookCard>(`/api/notebooks/${encodeURIComponent(room)}/ai`, { rule }),
   setDefault: (id: string) => post('/api/default', { id }),
   agents: () => request<AgentsData>('/api/agents'),
   disconnectAgent: (id: string) => post('/api/agents/disconnect', { id }),
@@ -305,9 +318,14 @@ export const api = {
   resolveHeld: (index: number, approve: boolean) => post(`${calls()}/held`, { index, approve }),
   /** A version kept for the person, in full, for its card; and done with it: used, merged or dismissed (since 0.7.1). */
   conflict: (id: string, signal?: AbortSignal) => request<ConflictDetails>(`${calls()}/conflict?id=${encodeURIComponent(id)}`, { signal }),
-  /** Undo one AI's uncommitted changes (since 0.7.3): what it would do, then doing it. */
-  undoAiPlan: (name: string, signal?: AbortSignal) => request<UndoPlan>(`${calls()}/undo-ai?name=${encodeURIComponent(name)}`, { signal }),
-  undoAi: (name: string) => post<UndoPlan>(`${calls()}/undo-ai`, { name }),
+  /**
+   * Undo one AI's uncommitted changes (since 0.7.3): what it would do, then doing it. The AI is named as
+   * the person reads it, and `of` is the GitHub number of the person it works for (since 0.11.0), so
+   * two people's AIs of one name are never one.
+   */
+  undoAiPlan: (name: string, of?: string, signal?: AbortSignal) =>
+    request<UndoPlan>(`${calls()}/undo-ai?name=${encodeURIComponent(name)}${of ? `&of=${encodeURIComponent(of)}` : ''}`, { signal }),
+  undoAi: (name: string, of?: string) => post<UndoPlan>(`${calls()}/undo-ai`, { name, ...(of ? { of } : {}) }),
   dismissConflict: (id: string, signal?: AbortSignal) => post(`${calls()}/conflict`, { id }, signal),
   uploadImage: (file: File) => request<{ src: string }>(`${calls()}/assets`, { method: 'POST', headers: { 'content-type': file.type }, body: file }),
   // Remote access belongs to the laptop program, which serves one notebook.

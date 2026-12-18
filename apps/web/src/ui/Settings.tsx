@@ -2,7 +2,7 @@
  * The parts every Settings page is made of (an organization's since 0.9.0, a notebook's since
  * 0.10.0): the row of tabs, a card per subject, and a switch for a rule that is on or off.
  */
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { cn } from '../lib/cn';
 
 /** The tabs, as a track with the one shown raised. Each tab names the panel under it, `settings-panel`. */
@@ -52,6 +52,34 @@ function tabFromHash<T extends string>(tabs: readonly { tab: T }[]): T {
 }
 
 /** One subject of a Settings page: its title, a line saying what it is for, an action at its corner, and its controls. */
+/**
+ * A choice shown as made at once, its saving after (since 0.11.0): each change is sent once the one
+ * before it is answered, worked out from the choice as last made, so quick clicks never undo each
+ * other; once the last is answered, the choice shown is the saved one again, and a refusal says why.
+ */
+export function useChosen<T>(saved: T): { shown: T; error?: string; choose(next: T, save: () => Promise<unknown>): void } {
+  const [chosen, setChosen] = useState<{ value: T }>();
+  const [error, setError] = useState<string>();
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const waiting = useRef(0);
+  const choose = (next: T, save: () => Promise<unknown>) => {
+    setChosen({ value: next });
+    setError(undefined);
+    waiting.current += 1;
+    queue.current = queue.current.then(async () => {
+      try {
+        await save();
+      } catch (failure) {
+        setError((failure as Error).message);
+      } finally {
+        waiting.current -= 1;
+        if (!waiting.current) setChosen(undefined);
+      }
+    });
+  };
+  return { shown: chosen ? chosen.value : saved, ...(error ? { error } : {}), choose };
+}
+
 export function SettingsCard({ title, text, children, danger = false, action }: { title: string; text?: ReactNode; children?: ReactNode; danger?: boolean; action?: ReactNode }) {
   return (
     <section aria-label={title} className={cn('rounded-[20px] border p-5 max-md:p-4', danger ? 'border-removed/25' : 'border-border')}>

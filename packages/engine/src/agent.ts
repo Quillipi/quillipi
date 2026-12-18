@@ -6,7 +6,10 @@
 import {
   type AgentActor,
   type AgentRef,
+  type AiLimit,
   type AiMode,
+  type HostInstructions,
+  type LimitNames,
   type Block,
   type CommitSummary,
   type MapFolder,
@@ -20,12 +23,15 @@ import {
   estimateTokens,
   INSTRUCTIONS_END,
   formatAgo,
+  limitLine,
+  limitRefusal,
   outline,
   plainText,
   readBlockLines,
   renderHits,
   renderMap,
   renderRead,
+  ruleName,
   searchBlocks,
   stableStringify,
 } from '@inklog/core';
@@ -255,8 +261,8 @@ export const TOOLS = {
       // A chat's first map here has no last visit, so it gets what happened recently instead.
       const heard = engine.heardBy(agent);
       const caller = [
-        // Held commits wait for the person the AI works for (since 0.9.1, when there are several).
-        youLine(agent, context.offer, modeWords(context.mode, agent.person?.name ?? engine.personName, context.limit)),
+        // Held commits wait for the person the AI works for (since 0.9.1, when there are several), whom the line names (since 0.11.0).
+        youLine(agent, context.offer, modeWords(context.mode, limitNames(engine, agent, context), context.limits)),
         heard.line,
         engine.hereNow(agent),
         engine.sinceRead(agent, heard.blocks),
@@ -340,7 +346,7 @@ export const TOOLS = {
       const text = here ? `${result.text}\n${here}` : result.text;
       if (!commit) return text;
       if (!result.ok) return `${text}\nNothing was committed.`;
-      return `${text}\n\n${await engine.agentCommit(commit, agent, waits(context))}`;
+      return `${text}\n\n${await engine.agentCommit(commit, agent, waits(engine, agent, context))}`;
     },
   }),
 
@@ -355,7 +361,7 @@ export const TOOLS = {
     },
     readOnly: false,
     run(engine, agent, { message, sections, adopt }, context) {
-      return engine.agentCommit(message, agent, { adopt, sections, ...waits(context) });
+      return engine.agentCommit(message, agent, { adopt, sections, ...waits(engine, agent, context) });
     },
   }),
 
@@ -392,7 +398,7 @@ export const TOOLS = {
       const { lines, created } = await engine.organize(organizeOps(ops), agent);
       engine.logActivity(agent.agent, `organized: ${lines.map((line) => line.replace(/^✓ /, '')).join('; ')}`);
       const reply = [...lines, ...created.map((id) => renderRead({ id, blocks: engine.section(id)!.blocks }))];
-      if (commit) reply.push('', await engine.agentCommit(commit, agent, waits(context)));
+      if (commit) reply.push('', await engine.agentCommit(commit, agent, waits(engine, agent, context)));
       return reply.join('\n');
     },
   }),
@@ -402,8 +408,12 @@ export type ToolName = keyof typeof TOOLS;
 
 /** What the host that runs the notebook adds to replies. */
 export interface ToolContext {
-  /** The owner's AI instructions for every notebook, which the host keeps (the cloud's library, from step 3.3). */
-  sharedInstructions?: string;
+  /**
+   * The AI instructions for every notebook, which the host keeps (the cloud's library, from step
+   * 3.3): since 0.11.0 in layers, each with who set them, the AI's person's own and, for an
+   * organization's notebook, the organization's.
+   */
+  sharedInstructions?: string | HostInstructions;
   /** A line about the notebook that map shows first after the instructions, such as a warning from the GitHub mirror. */
   notice?: string;
   /** The host's notebooks, which map names, so an AI learns of one made after it connected. */
@@ -416,11 +426,15 @@ export interface ToolContext {
    */
   mode?: AiMode;
   /**
-   * Why the caller may do less here than its own mode says, when that is because of its person's
-   * level in this notebook (since 0.10.0): a sentence such as "Priya Shah can only view this
-   * notebook". Refusals and map's you: line say it, in place of pointing to the Agents page.
+   * What made the caller's mode here lower than its own (since 0.11.0; since 0.10.0 a sentence, for
+   * its person's level alone): its person's level, its organization's rule for AIs, or the
+   * notebook's own (core's ai-rules.ts). Refusals, held commits and map's you: line say which, and
+   * who changes it, in place of pointing to the Agents page.
    */
-  limit?: string;
+  limits?: AiLimit[];
+  /** The notebook's address, as AIs name it, and its organization's name when it is in one: what those sentences name (since 0.11.0). */
+  address?: string;
+  org?: string;
   /** Set by runTool, not hosts: the visit map hands a chat that called without one. */
   offer?: string;
   /** Set by runTool, not hosts: what a patch merged and refused, for the call log. */
@@ -436,8 +450,8 @@ export async function runTool(engine: Engine, agent: AgentRef, name: string, arg
   if (!definition) throw new UserError(`No tool "${name}".`);
   if (context.mode === 'read' && !definition.readOnly) {
     throw new UserError(
-      context.limit
-        ? `${context.limit}, so you may only read it, and can’t use ${name}. Someone with Full access to it can change that, in its Share.`
+      context.limits?.length
+        ? limitRefusal(context.limits, limitNames(engine, agentActor(agent), context), name, 'you')
         : `You may only read here, so you can’t use ${name}. Only people change what an AI may do, on the Agents page.`,
     );
   }
@@ -534,26 +548,42 @@ function andNames(names: readonly string[]): string {
   return names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
 
-/** For an AI whose commits wait for the person (since 0.7.4): every commit it makes, by any tool, is held for review. */
-function waits(context: ToolContext): { review?: true } {
-  return context.mode === 'review' ? { review: true } : {};
+/**
+ * For an AI whose commits wait (since 0.7.4): every commit it makes, by any tool, is held for review;
+ * since 0.11.0 under the rule that holds them, when a rule does rather than its own mode.
+ */
+function waits(engine: Engine, agent: AgentActor, context: ToolContext): { review?: true; rule?: string } {
+  if (context.mode !== 'review') return {};
+  const rule = context.limits?.length ? ruleName(context.limits, limitNames(engine, agent, context)) : '';
+  return { review: true, ...(rule ? { rule } : {}) };
 }
 
-/** map's line about who calls: the AI's name and its visit, with how to pass one map just handed out, and what it may do when the host says. */
+/** What the sentences about an AI's limits name: its person, the notebook's address and its organization (since 0.11.0). */
+function limitNames(engine: Engine, agent: AgentActor, context: ToolContext): LimitNames {
+  return { person: agent.person?.name ?? engine.personName, address: context.address ?? context.notebooks?.here ?? engine.name, ...(context.org ? { org: context.org } : {}) };
+}
+
+/**
+ * map's line about who calls: the AI's name, whom it works for where the host says (since 0.11.0),
+ * and its visit, with how to pass one map just handed out, and what it may do when the host says.
+ */
 function youLine(agent: AgentActor, offer: string | undefined, mode: string): string {
   const may = mode ? ` · ${mode}` : '';
-  if (offer) return `you: ${agent.agent} · visit ${offer}${may} (pass visit: "${offer}" with every call, so this chat's changes, commits and notes stay its own)`;
-  return agent.visit ? `you: ${agent.agent} · visit ${agent.visit}${may}` : '';
+  const who = agent.person ? `${agent.agent} for ${agent.person.name}` : agent.agent;
+  if (offer) return `you: ${who} · visit ${offer}${may} (pass visit: "${offer}" with every call, so this chat's changes, commits and notes stay its own)`;
+  return agent.visit ? `you: ${who} · visit ${agent.visit}${may}` : '';
 }
 
 /**
  * What an AI may do, as its you: line says it (since 0.7.4): "read and write", "commits wait for
- * Karan's review" or "read only", with why when its person's level is the reason (since 0.10.0);
+ * Karan's review" or "read only", with why when something other than its own mode is the reason:
+ * its person's level (since 0.10.0), its organization's rule or the notebook's own (since 0.11.0);
  * nothing on the laptop.
  */
-function modeWords(mode: AiMode | undefined, person: string, limit?: string): string {
-  if (mode === 'read') return limit ? `read only, since ${limit}` : 'read only';
-  if (mode === 'review') return `read and write, commits wait for ${person}'s review`;
+function modeWords(mode: AiMode | undefined, names: LimitNames, limits: readonly AiLimit[] = []): string {
+  const why = limitLine(limits, names);
+  if (mode === 'read') return why ? `read only${why.startsWith('since') ? ', ' : ' '}${why}` : 'read only';
+  if (mode === 'review') return why ? `read and write, commits wait for review ${why}` : `read and write, commits wait for ${names.person}'s review`;
   return mode === 'edit' ? 'read and write' : '';
 }
 

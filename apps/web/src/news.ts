@@ -10,8 +10,8 @@
  * an organization you run (since 0.9.1). Uncommitted work is listed, as it always was, but it is
  * yours, so it doesn't ring the bell.
  */
-import { type Hold, type NotebookCard, type PeopleNews, type RepoInfo, type RightsChange, type Updates, formatAgo } from '@inklog/core';
-import { aisIn, listed } from './makers';
+import { type Hold, type Me, type NotebookCard, type PeopleNews, type RepoInfo, type RightsChange, type Updates, formatAgo } from '@inklog/core';
+import { aiCalled, aisIn, commitAi, listed } from './makers';
 import { rightsNews } from './rights';
 import type { Route } from './router';
 import { addressOf } from './spaces';
@@ -62,7 +62,15 @@ export function holdSentence(hold: Pick<Hold, 'ais' | 'until'>, clock: Clock = l
  * `rights` are the AIs that connected and the keys made since then, newest first (since 0.7.4);
  * `people`, who joined or left an organization you run (since 0.9.1).
  */
-export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, now: number, clock: Clock = localClock, rights: readonly RightsChange[] = [], people: readonly PeopleNews[] = []): News {
+export function homeNews(
+  cards: NotebookCard[],
+  lastVisit: number | undefined,
+  now: number,
+  clock: Clock = localClock,
+  rights: readonly RightsChange[] = [],
+  people: readonly PeopleNews[] = [],
+  me?: Pick<Me, 'id' | 'name'>,
+): News {
   const live = cards.filter((card) => !card.archived);
   const commits = live
     .flatMap((card) => (card.summary?.agentCommits ?? []).filter((commit) => lastVisit === undefined || commit.at > lastVisit).map((commit) => ({ card, commit })))
@@ -78,13 +86,15 @@ export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, n
   for (const change of people) items.push({ key: `people:${change.id}`, agent: false, ring: true, text: `${change.name} ${change.what === 'joined' ? 'joined' : 'left'} ${change.org}, ${formatAgo(change.at, now)}` });
   for (const change of rights) items.push({ key: `rights:${change.id}`, agent: true, ring: true, text: rightsNews(change, titleOf) });
   if (commits.length) {
-    const agents = [...new Set(commits.map(({ commit }) => commit.agent))].join(', ');
+    // Someone else's AI with its person's name, by its commit's Git author (since 0.11.0).
+    const agents = [...new Set(commits.map(({ commit }) => commitAi(commit.agent, commit.author, me?.name)))].join(', ');
     const notebooks = new Set(commits.map(({ card }) => card.id)).size;
     items.push({ key: 'commits', agent: true, ring: true, text: `${agents} committed ${times(commits.length)} in ${plural(notebooks, 'notebook')}, last ${formatAgo(commits[0]!.commit.at, now)}` });
   }
   if (held) items.push({ key: 'held', agent: true, ring: true, text: waits(held) });
   for (const { card, hold } of holds) {
-    items.push({ key: `hold:${card.id}:${hold.section}:${hold.until}`, agent: true, ring: true, text: holdText(hold.ais, hold.title, hold.until, clock, card.title) });
+    const ais = hold.ais.map((name, index) => aiCalled(name, hold.of?.[index], me?.id));
+    items.push({ key: `hold:${card.id}:${hold.section}:${hold.until}`, agent: true, ring: true, text: holdText(ais, hold.title, hold.until, clock, card.title) });
   }
   if (keeping.length) {
     const kept = keeping.reduce((sum, card) => sum + card.summary!.kept!, 0);
@@ -124,7 +134,7 @@ export function notebookNews(info: RepoInfo, notebook: string, before: number | 
   const items: NewsItem[] = [];
 
   if (commits.length) {
-    const agents = [...new Set(commits.map((commit) => commit.agent!))].join(', ');
+    const agents = [...new Set(commits.map((commit) => commitAi(commit.agent!, commit.author, info.person.name)))].join(', ');
     const latest = commits.slice(0, 2).map((commit) => `#${commit.number} ${commit.message}`).join('; ');
     items.push({ key: 'commits', agent: true, ring: true, text: `${agents} committed ${times(commits.length)}: ${latest}${commits.length > 2 ? '…' : ''}` });
   }

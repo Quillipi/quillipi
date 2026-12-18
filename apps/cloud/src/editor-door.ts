@@ -9,7 +9,7 @@
  * tells the room their level there, in LEVEL_HEADER, the same way, and the room does nothing above
  * it (Design: Teams, TD19: checked where the data is).
  */
-import { type Level, type Person, isLevel } from '@inklog/core';
+import { type HostInstructions, type Level, type Person, isLevel } from '@inklog/core';
 import { type EditorCall, MAX_IMAGE_BYTES, UserError } from '@inklog/engine';
 import type { NotebookHost } from './notebook-host.js';
 
@@ -64,7 +64,7 @@ export function editorPath(pathname: string): string {
  * Answers one call, by `by` at `level`. `shared` gives the person's instructions for every notebook,
  * which only the calls that show what an AI gets need, so the library is asked only for those.
  */
-export async function answerEditor(host: NotebookHost, request: Request, by: Person, level: Level, shared: () => Promise<string>): Promise<Response> {
+export async function answerEditor(host: NotebookHost, request: Request, by: Person, level: Level, shared: () => Promise<string | HostInstructions | undefined>): Promise<Response> {
   const url = new URL(request.url);
   const path = editorPath(url.pathname);
   // The body is read before answering, even by calls that don't use it: the Worker streams it

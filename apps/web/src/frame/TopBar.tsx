@@ -74,13 +74,14 @@ export function Bell() {
   const lastVisit = useShelf((state) => state.lastVisit);
   const rights = useShelf((state) => state.rights);
   const people = useShelf((state) => state.people);
+  const me = useShelf((state) => state.me);
   const info = useApp((state) => state.info);
   const open = useApp((state) => state.notebook);
   const before = useApp((state) => state.visitedBefore);
   const [shown, setShown] = useState(false);
   const [, setTick] = useState(0);
   const now = Date.now();
-  const { items, actions } = notebook ? (info && open === notebook ? notebookNews(info, notebook, before, now) : { items: [], actions: [] }) : homeNews(cards, lastVisit, now, localClock, rights, people);
+  const { items, actions } = notebook ? (info && open === notebook ? notebookNews(info, notebook, before, now) : { items: [], actions: [] }) : homeNews(cards, lastVisit, now, localClock, rights, people, me);
   const rings = items.some((item) => item.ring);
   // A paragraph held for AIs stops being news when its hold ends, though nothing else changes then.
   const ends = nextHoldEnd(notebook ? info?.holds : cards.flatMap((card) => card.summary?.holds ?? []), now);

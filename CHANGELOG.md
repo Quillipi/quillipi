@@ -4,6 +4,52 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.11.0 (2026-12-18)
+
+**AIs in teams** (Teams, step T4a): in an organization, every AI goes with the person it works
+for, the organization chooses what AIs may do in its notebooks and which may come in, a notebook
+can be stricter still, and an AI's instructions come in layers, each signed by who set it.
+Nothing to set up. The library moves to storage version 6, so going back to 0.10.3 leaves
+Quillipi closed, saying why, until you deploy 0.11.0 again; nothing is lost.
+
+- **Each AI with its person.** To anyone but its own person, an AI goes by its name and its
+  person's: "Codex (Ravi Rao)" in History, the margin, the tabs, the tree, Home, the bell and the
+  audit log, and "Ravi Rao's Codex" to other AIs. Your own AIs keep their plain names, so a
+  Quillipi of one person looks as before. Two people's AIs of one name are two rows in History,
+  and **Undo <AI>'s changes…** takes out only that person's.
+- **What an AI is told.** map's `you:` line says whom it works for and why it may do less here,
+  such as "read and write, commits wait for review (Acme’s rule for AIs)", and `here now:` names
+  other people's AIs with their person. Every refusal says which rule refused it and who can
+  change that.
+- **An organization's Settings → AIs**, changed by its Owners and Admins: what AIs may do in its
+  notebooks (**Read and write**, **Commits wait for review** or **Read only**); which AI apps may
+  come in (every app, or only those ticked, by the name each signs in with); and whether people's
+  access keys may. It lists everyone's AIs that can work there, with their person, what each may
+  do there and when it was last used. Members see the rules, read-only. A change applies from
+  each AI's very next call.
+- **Commits wait for review** holds every AI commit in History, as **Commits wait for you** does,
+  for the AI's own person to approve with Can edit, or for anyone who can review.
+- **A notebook's own rule for AIs**, in its **Settings → AIs**, for people with Full access:
+  **Commits wait for review**, or **Read only**, as for a sensitive notebook. It only lowers what
+  its organization allows, never raises it. Your own notebooks have it too.
+- **Instructions in layers.** An organization has instructions for every notebook in it, in its
+  **Settings → Instructions**, which its Owners and Admins write and everyone in it reads. In an
+  organization's notebook an AI gets three parts, each signed: its person's own, then the
+  organization's, then the notebook's; where they differ, the later ones win. Before, every AI
+  there was told they came from the Quillipi's owner; now each part says who set it, and the
+  app's preview shows exactly what an AI working for you gets.
+- **Agents by space.** In an organization, **Agents** shows your AIs as they work there: each with
+  its own mode, the organization's notebooks it may use and what it may do in them, or why it
+  can't come in; then the organization's rules for AIs and its instructions, read-only. The space
+  chip on its band switches it and stays on Agents. In Your notebooks the page is as before.
+- **The audit log** keeps each change to the rules for AIs, to a notebook's own rule, and to the
+  organization's instructions.
+- **Making notebooks.** An AI makes a notebook in an organization only while its rule is **Read
+  and write**, since a new notebook's first commit couldn't wait for review; it is told so.
+- **Going back to 0.10.3** leaves Quillipi closed, saying the library was saved by a newer
+  Quillipi (storage version 6), until you deploy 0.11.0 again; nothing is changed or lost. 0.10.3
+  knows no rules for AIs, so it would let AIs write where an organization said Read only.
+
 ## 0.10.3 (2026-12-16)
 
 **Deleting** (Teams, step T3c): delete a notebook, or a whole organization, with its name typed,

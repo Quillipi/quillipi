@@ -189,7 +189,7 @@ describe("a notebook's room and its people (0.8.0)", () => {
     const repo = (await (await object.fetch(withPerson(call('repo'), KARAN, 'full'))).json()) as { pending: { section: string; makers: unknown[]; included: boolean }[] };
     const edited = repo.pending.find((change) => change.section === 'overview' && change.makers.length === 2)!;
     expect(edited.makers).toEqual([
-      { kind: 'agent', name: AGENT },
+      expect.objectContaining({ kind: 'agent', name: AGENT }),
       { kind: 'person', name: 'Priya', id: '9001' },
     ]);
     // Priya's words aren't Karan's to commit unless he ticks them.

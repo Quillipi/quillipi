@@ -5,7 +5,11 @@
  * that open the files directly see them too. Instructions for every notebook are kept by the
  * host (the cloud's library, from step 3.3) and passed in.
  *
- * Agents get both at the top of every `map` reply. No tool can change them, so an AI can never
+ * In the cloud (since 0.11.0) those for every notebook come in layers, each signed: the AI's person's
+ * own, then, in an organization's notebook, the organization's (renderLayers). The laptop keeps the
+ * one owner's form (renderInstructions).
+ *
+ * Agents get them at the top of every `map` reply. No tool can change them, so an AI can never
  * rewrite its own rules, and text hidden in a section can't make it do so.
  */
 
@@ -82,6 +86,38 @@ export function renderInstructions({ owner, shared, notebook }: OwnerInstruction
   ].filter(Boolean);
   if (!parts.length) return '';
   return [`Instructions from ${owner}, who owns this notebook. Follow them in everything you do here.`, ...parts, INSTRUCTIONS_END].join('\n\n');
+}
+
+/**
+ * The instructions for every notebook that a host keeps (the cloud's library), in layers, each with
+ * who set them (since 0.11.0, step T4a of Design: Teams, TD13): the person the AI works for, with
+ * their own way of working, and the notebook's organization, with its rules for every notebook in it.
+ */
+export interface HostInstructions {
+  /** The notebook's address, as AIs name it: `inklog`, or `acme/roadmap` in an organization. */
+  address: string;
+  /** Whom the AI works for, by name where it is known, with their instructions for every notebook, if any. */
+  person?: { name?: string; text?: string };
+  /** The notebook's organization, with its instructions for every notebook in it, if any; set for every notebook of one, so its own part says who set it. */
+  org?: { name: string; text?: string };
+}
+
+/**
+ * The instructions as an AI gets them in the cloud, in layers, each signed (Karan's choice of
+ * 2026-12-18): its person's own for every notebook, then the organization's for every notebook in it,
+ * then the notebook's own, from the general to the specific, and where they differ the later ones
+ * win. Empty when there are none. The last line is the same as always, since some apps keep the
+ * server's first instructions, which name it.
+ */
+export function renderLayers({ address, person, org, notebook }: HostInstructions & { notebook?: string }): string {
+  const parts = [
+    person?.text?.trim() && `${person.name ? `From ${person.name}, whom you work for,` : 'From the person you work for,'} for every notebook:\n${person.text.trim()}`,
+    org?.text?.trim() && `From ${org.name}, for every notebook in it (set by its Owners and Admins):\n${org.text.trim()}`,
+    notebook?.trim() && `For this notebook${org ? ' (set by people with Full access)' : ''}:\n${notebook.trim()}`,
+  ].filter(Boolean);
+  if (!parts.length) return '';
+  const order = parts.length > 1 ? '; where they differ, the later ones win' : '';
+  return [`Instructions for ${address}. Follow them in everything you do here${order}.`, ...parts, INSTRUCTIONS_END].join('\n\n');
 }
 
 /** A short fingerprint of some text, to notice when instructions change. Not for security. */

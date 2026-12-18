@@ -265,8 +265,8 @@ describe('each person’s own', () => {
     const karansClaude = { person: OWNER, client: 'https://claude.ai/oauth/client.json', app: 'Claude via claude.ai' };
     const priyasClaude = { person: priya.id, client: 'https://claude.ai/oauth/client.json', app: 'Claude via claude.ai' };
     // Each person's go to their own AIs alone, in every notebook.
-    expect(library.route('acme/roadmap', false, karansClaude).shared).toBe('Write completely and correctly.');
-    expect(library.route('acme/roadmap', false, priyasClaude).shared).toBe('Keep it brief.');
+    expect(library.route('acme/roadmap', false, karansClaude).shared.person?.text).toBe('Write completely and correctly.');
+    expect(library.route('acme/roadmap', false, priyasClaude).shared.person?.text).toBe('Keep it brief.');
     expect(library.instructionHistory(priya.id).map((version) => version.text)).toEqual(['Keep it brief.']);
     library.setDefault('diary', OWNER);
     library.setDefault('acme-roadmap', priya.id);
@@ -329,8 +329,8 @@ describe('a notebook’s old address (T2a’s live check)', () => {
 
 describe('the library’s storage 3 (0.9.1)', () => {
   it('moves a library from 0.9.0 forward: the owner’s default, last visit, instructions and AIs’ log become theirs by number', () => {
-    // 0.10.0 and 0.10.2 raised it again, to 4 and 5 (access.test.ts and guests.test.ts in this folder); this move still runs on the way.
-    expect(LIBRARY_STORAGE).toBe(5);
+    // 0.10.0, 0.10.2 and 0.11.0 raised it again, to 4, 5 and 6 (access, guests and ai-rules tests in this folder); this move still runs on the way.
+    expect(LIBRARY_STORAGE).toBe(6);
     const sql = nodeSql();
     // As 0.9.0 left it, in what this cares about.
     sql.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
@@ -343,7 +343,7 @@ describe('the library’s storage 3 (0.9.1)', () => {
     sql.exec('INSERT INTO rights (at, entry) VALUES (5, ?)', JSON.stringify({ at: 5, connection: 'c1', ai: 'Claude', what: 'connected' }));
     const library = new Library(sql, { rooms: { create: async () => 'made', adopt: async () => '' } });
     library.keepSettings(SETTINGS);
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('5');
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('6');
     expect(library.instructions(OWNER)).toBe('Write completely.');
     expect(library.rights(20, OWNER).map((change) => change.ai)).toEqual(['Claude']);
     expect(sql.exec("SELECT value FROM settings WHERE key = 'default'").toArray()).toEqual([]);

@@ -38,7 +38,7 @@ import { ArrowLeftRight, ArrowUpDown, Check, ChevronRight, ChevronsRight, Copy, 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { api, untilAnswered } from '../api';
 import { cn } from '../lib/cn';
-import { aisIn, creditOf, isYou, listed, madeBy, othersThan, ownerOf } from '../makers';
+import { aiParts, aisIn, creditOf, isYou, listed, madeBy, othersThan, ownerOf } from '../makers';
 import { plural } from '../news';
 import { folderName } from './NotebookTree';
 import { navigate, useRoute } from '../router';
@@ -442,6 +442,9 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
                   const undo = owner.kind === 'agent' && mayUndo(owner.name);
                   const working = owner.kind === 'agent' ? workingAgo(list, infoAt, now) : undefined;
                   const idle = owner.kind === 'agent' && !working ? idleFor(list, infoAt, now) : undefined;
+                  // Someone else's AI: its name, and whom it works for on the line under it, so two people's Claudes stay apart however narrow the panel (since 0.11.0).
+                  const parts = owner.kind === 'agent' ? aiParts(owner, me) : { app: name };
+                  const whose = parts.person ? `for ${parts.person} · ` : '';
                   return (
                     <li key={key}>
                       <div className="flex min-h-9 items-center gap-1 rounded-lg pr-1 pl-1 hover:bg-muted">
@@ -453,7 +456,9 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
                           onChange={(value) => include(tickable, value)}
                         />
                         <Face name={owner.kind === 'person' && you ? info.person.name : owner.name} agent={owner.kind === 'agent'} login={owner.kind === 'person' && you ? login : undefined} size={20} className="mr-0.5 ring-0" />
-                        <span className={cn('min-w-0 flex-1 truncate text-[13px] font-semibold', owner.kind === 'agent' && 'text-agent')}>{name}</span>
+                        <span title={owner.kind === 'agent' ? owner.name : undefined} className={cn('min-w-0 flex-1 truncate text-[13px] font-semibold', owner.kind === 'agent' && 'text-agent')}>
+                          {parts.app}
+                        </span>
                         <span className={cn('shrink-0 text-[12px] text-muted-foreground tabular-nums', !undo && 'pr-1')}>{plural(list.length, 'change')}</span>
                         {undo && (
                           <MenuButton
@@ -469,18 +474,20 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
                       {working && (
                         <p className="flex items-center gap-1.5 pb-1 pl-[42px] text-[12px] text-agent" role="status">
                           <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-agent-mark" aria-hidden="true" />
-                          still working here · {working}
+                          {whose}still working here · {working}
                         </p>
                       )}
                       {idle && (
                         <p className="flex items-center gap-1.5 pb-1 pl-[42px] text-[12px] text-muted-foreground" role="status">
                           <span className="size-1.5 shrink-0 rounded-full bg-faint" aria-hidden="true" />
-                          chat idle · {idle}
+                          {whose}chat idle · {idle}
                         </p>
                       )}
+                      {parts.person && !working && !idle && <p className="truncate pb-1 pl-[42px] text-[12px] text-muted-foreground">for {parts.person}</p>}
                       {rights.writes && !tickable.length && <p className="pb-1 pl-[42px] text-[12px] leading-snug text-muted-foreground">Someone who can review this notebook commits these, or undoes them.</p>}
                       {undoing === owner.name && (
                         <UndoCard
+                          of={owner.of?.id}
                           name={owner.name}
                           info={info}
                           onClose={() => setUndoing(undefined)}
@@ -667,9 +674,11 @@ function WithOthers({ owner, makers }: { owner: Maker; makers: Maker[] }) {
 
 /**
  * The card that undoes one AI's uncommitted changes (since 0.7.3): it asks Quillipi what would go
- * back, block by block, and says so, then Keep or Undo. The AI is told in its next reply.
+ * back, block by block, and says so, then Keep or Undo. The AI is told in its next reply. Since 0.11.0
+ * the AI is named as the person reads it, someone else's with its person's name, and `of` picks it
+ * out by that person's GitHub number.
  */
-function UndoCard({ name, info, onClose, onDone }: { name: string; info: RepoInfo; onClose(): void; onDone(note: string): void }) {
+function UndoCard({ name, of, info, onClose, onDone }: { name: string; of?: string; info: RepoInfo; onClose(): void; onDone(note: string): void }) {
   const { title } = useTitles(info);
   const [plan, setPlan] = useState<UndoPlan>();
   const [busy, setBusy] = useState(false);
@@ -679,14 +688,14 @@ function UndoCard({ name, info, onClose, onDone }: { name: string; info: RepoInf
 
   useEffect(() => {
     const stop = new AbortController();
-    untilAnswered((signal) => api.undoAiPlan(name, signal), stop.signal).then(setPlan, (failure: Error) => !stop.signal.aborted && setError(failure.message));
+    untilAnswered((signal) => api.undoAiPlan(name, of, signal), stop.signal).then(setPlan, (failure: Error) => !stop.signal.aborted && setError(failure.message));
     return () => stop.abort();
-  }, [name, changed]);
+  }, [name, of, changed]);
 
   const undo = async () => {
     setBusy(true);
     try {
-      onDone(undoneNote(await api.undoAi(name)));
+      onDone(undoneNote(await api.undoAi(name, of)));
     } catch (failure) {
       setError((failure as Error).message);
       setBusy(false);

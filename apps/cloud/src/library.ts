@@ -47,6 +47,11 @@
  *   their own there, at most Can review, and sees nothing else in it: no People, no other notebook,
  *   no space of their own. A Guest left with no notebook shared with them is no longer in it. And
  *   moving a notebook out of an organization is for its Owners and Admins.
+ * - And, since 0.11.0 (step T4a), AIs in teams: each organization's rules for AIs (orgs.ts) and each
+ *   notebook's own rule for AIs, which cap what every AI may do there (core's ai-rules.ts, worked out
+ *   in `route` for every call); an organization's instructions for every notebook in it, which come
+ *   with its person's own and the notebook's, each signed (`hostInstructions`); and for its Owners and
+ *   Admins the AIs at work in it (`orgAis`).
  * - And, since 0.10.3 (step T3c), deleting: a notebook, by anyone with Full access to it, or an
  *   organization, by its Owners, with its name typed. It leaves the live tables whole, to wait 30
  *   days in Recently deleted (trash.ts), and everyone who could see it loses it at once; the people
@@ -55,6 +60,18 @@
  *   never given to another notebook.
  */
 import {
+  type AiAccess,
+  type AiLimit,
+  type HostInstructions,
+  type NotebookAiRule,
+  type OrgAi,
+  type OrgAis,
+  type OrgInstructions,
+  aiAccess,
+  estimateTokens,
+  isNotebookAiRule,
+  lowerMode,
+  outText,
   type DeletePreview,
   type DeletedItem,
   type DeletedNotice,
@@ -88,7 +105,6 @@ import {
   type Space,
   type AccessInvite,
   GUEST_MOST,
-  aiModeIn,
   canInOrg,
   isLevel,
   isMembersGet,
@@ -181,7 +197,7 @@ const APP_VISIBILITY_KEY = 'github_app_visibility';
  * Member's, so whoever joined with it would see every notebook open to Members, and would show
  * People to Guests; so it refuses the library too.
  */
-export const LIBRARY_STORAGE = 5;
+export const LIBRARY_STORAGE = 6;
 
 const DAY_MS = 24 * 60 * 60_000;
 /** The longest name an AI may go by, as an app's name at sign-in is cut to (sign-in.ts). */
@@ -381,16 +397,26 @@ export interface Route {
   name: string;
   /** The name the call used, when that was the notebook's address before it moved or its organization's changed, so the AI is told the new one. */
   renamed?: string;
-  /** The owner's instructions for every notebook, if there are any. */
-  shared?: string;
+  /**
+   * The instructions for every notebook the caller gets here, each with who set them (since 0.11.0;
+   * before, its person's text alone): its person's own, and for an organization's notebook the
+   * organization's.
+   */
+  shared: HostInstructions;
   /** The notebooks, when asked for: map names them. */
   directory?: Directory;
   /** Who is calling, when the door said: the app's connection, with the name its work is credited by. */
   actor?: AgentActor;
-  /** What the caller may do here, when the door said who it is (since 0.7.4): its own mode, never more than its person's level (since 0.10.0). */
+  /**
+   * What the caller may do here, when the door said who it is (since 0.7.4): its own mode, never
+   * more than its person's level (since 0.10.0), its organization's rule for AIs or the notebook's own
+   * (since 0.11.0).
+   */
   mode?: AiMode;
-  /** Why it may do less here than its own mode, when its person's level is the reason (since 0.10.0): "Priya Shah can only view acme/roadmap". */
-  limit?: string;
+  /** What made it lower than its own mode (since 0.11.0; since 0.10.0 a sentence, for its person's level alone). */
+  limits?: AiLimit[];
+  /** The notebook's organization's name, for the sentences that say why (since 0.11.0). */
+  org?: string;
 }
 
 /** What a caller may do, as the door asks on every request, so a change applies from its very next call (since 0.7.4). */
@@ -399,7 +425,16 @@ export interface Access {
   mode: AiMode;
   /** The notebooks it may use, by ID; missing for every notebook, new ones too. */
   notebooks?: string[];
+  /**
+   * The app's own name, as it signed in, which an organization's list of apps goes by; an access
+   * key's name; and whether it is an access key (since 0.11.0).
+   */
+  app: string;
+  key?: boolean;
 }
+
+/** What an organization's rules for AIs decide on: the app's own name, and whether it is an access key (since 0.11.0). */
+type AiWho = Pick<Access, 'app' | 'key'>;
 
 /** A change to what a connection may do, from the Agents page: either part, or both. */
 export interface Rights {
@@ -464,6 +499,8 @@ export interface NewNotebook {
   byAgent?: boolean;
   person?: string;
   space?: Space;
+  /** For an AI's, what it may do (since 0.11.0): it makes one in an organization only where the organization's rules let AIs read and write. */
+  ai?: AiWho & { name: string };
 }
 
 /** A notebook added from its repo already on GitHub, by the owner or from a chat. */
@@ -548,6 +585,8 @@ export class Library {
     addColumns(sql, 'people', { signed_out: 'INTEGER', active: 'INTEGER' });
     addColumns(sql, 'rights', { person: 'TEXT' });
     addColumns(sql, 'instructions', { person: 'TEXT' });
+    // Since 0.11.0 an organization's instructions are kept here too, under its space key (`org:<id>`), with who saved each version.
+    addColumns(sql, 'instructions', { by: 'TEXT' });
     sql.exec('CREATE TABLE IF NOT EXISTS defaults (person TEXT PRIMARY KEY, room TEXT NOT NULL)');
     sql.exec('CREATE TABLE IF NOT EXISTS old_names (space TEXT NOT NULL, name TEXT NOT NULL, room TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (space, name))');
     sql.exec('CREATE TABLE IF NOT EXISTS made_by (day TEXT NOT NULL, person TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, person))');
@@ -577,12 +616,13 @@ export class Library {
    * `only`, an AI's notebooks (since 0.7.4): just those, and its default is the owner's when it may
    * use that one, else the first of its own by title.
    */
-  directory(only?: readonly string[], person = this.ownerId() ?? ''): Directory {
+  directory(only?: readonly string[], person = this.ownerId() ?? '', ai?: AiWho): Directory {
     const levelOf = this.levelsOf(person);
+    // An organization that doesn't let the AI's app, or access keys, in keeps its notebooks out of its list (since 0.11.0).
     const notebooks = this.cards()
-      .filter((card) => !card.archived && levelOf(card) !== undefined && (!only || only.includes(card.id)))
+      .filter((card) => !card.archived && levelOf(card) !== undefined && (!only || only.includes(card.id)) && !(ai && this.aiOut(card, ai)))
       .map((card) => ({ id: card.id, name: this.addressOf(card), title: card.title }));
-    const fallback = this.defaultFor(person, only);
+    const fallback = this.defaultFor(person, only, ai);
     const card = fallback === undefined ? undefined : this.card(fallback);
     return { notebooks, ...(card ? { default: card.id, defaultName: this.addressOf(card) } : {}) };
   }
@@ -601,13 +641,11 @@ export class Library {
   route(name?: string, withDirectory = false, caller?: Caller): Route {
     const access = caller ? this.access(caller) : undefined;
     const person = caller?.person ?? this.ownerId() ?? '';
-    // A person's AI instructions for every notebook go to their own AIs alone (since 0.9.1).
-    const shared = this.instructions(person);
     const only = access?.notebooks;
     let card: NotebookCard | undefined;
     let renamed: string | undefined;
     if (name === undefined) {
-      const id = this.defaultFor(person, only);
+      const id = this.defaultFor(person, only, access);
       card = id === undefined ? undefined : this.card(id);
     } else {
       const found = this.findFor(person, name);
@@ -615,9 +653,13 @@ export class Library {
       if (found?.how === 'old' || found?.how === 'room') renamed = name.trim();
     }
     if (!card || (only && !only.includes(card.id))) {
-      const known = () => this.directory(only, person).notebooks.map((notebook) => notebook.name);
+      const known = () => this.directory(only, person, access).notebooks.map((notebook) => notebook.name);
       if (name === undefined) {
-        throw new UserError(only ? `${access!.actor.agent} may use no notebook now. Only people choose which, on the Agents page.` : 'There are no notebooks yet. Make one with create_notebook.');
+        if (only) throw new UserError(`${access!.actor.agent} may use no notebook now. Only people choose which, on the Agents page.`);
+        // An organization whose rules keep it out says so (since 0.11.0), so "no notebooks yet" never hides a rule.
+        const out = access ? this.keptOutOf(person, access) : [];
+        if (out.length) throw new UserError(`${out.join(' ')} There is no other notebook it may use here.`);
+        throw new UserError('There are no notebooks yet. Make one with create_notebook.');
       }
       if (card && only) {
         throw new UserError(`${access!.actor.agent} may use only these notebooks: ${known().join(', ')}. Only people choose which, on the Agents page.`);
@@ -632,17 +674,56 @@ export class Library {
       throw new UserError(`No notebook "${name}". ${here}`);
     }
     const address = this.addressOf(card);
-    const mode = access && (aiModeIn(this.levelOf(person, card), access.mode) ?? 'read');
-    const limit = access && mode === 'read' && access.mode !== 'read' ? `${this.person(person)?.name ?? 'The person it works for'} can only view ${address}` : undefined;
+    const org = this.orgOf(card);
+    // What it may do here (since 0.11.0): the lowest of its own mode, its person's level, its
+    // organization's rule for AIs and the notebook's own; an app or key the organization doesn't
+    // let in is told why, and nothing is touched.
+    const may = access && this.aiIn(person, card, access);
+    if (may && 'out' in may) throw new UserError(outText(may.out, { org: org?.name ?? 'This organization', app: access!.app }));
+    const mode = access && (may?.mode ?? 'read');
     return {
       id: card.id,
       name: address,
       ...(renamed && renamed !== address ? { renamed } : {}),
-      ...(shared ? { shared } : {}),
-      ...(withDirectory ? { directory: this.directory(only, person) } : {}),
+      // A person's own instructions go to their own AIs alone (since 0.9.1), and an organization's to every AI in its notebooks (since 0.11.0).
+      shared: this.hostInstructions(person, card),
+      ...(withDirectory ? { directory: this.directory(only, person, access) } : {}),
       ...(access && mode ? { actor: access.actor, mode } : {}),
-      ...(limit ? { limit } : {}),
+      ...(may && 'limits' in may && may.limits.length ? { limits: may.limits } : {}),
+      ...(org ? { org: org.name } : {}),
     };
+  }
+
+  /**
+   * What an AI may do in a notebook (since 0.11.0, core's aiAccess): its own mode, capped by its
+   * person's level there, the notebook's organization's rule for AIs and the notebook's own rule; or
+   * that the organization doesn't let its app, or access keys, in. Undefined when its person can't
+   * see the notebook.
+   */
+  private aiIn(person: string, card: NotebookCard, ai: AiWho & { mode: AiMode }): AiAccess | undefined {
+    const org = this.orgOf(card);
+    return aiAccess({ level: this.levelOf(person, card), mode: ai.mode, ...(org ? { rules: org.ai } : {}), ...(card.ai ? { notebook: card.ai } : {}), app: ai.app, ...(ai.key ? { key: true } : {}) });
+  }
+
+  /** Why each of the person's organizations keeps this AI out, if any does (since 0.11.0), in the words a refusal uses. */
+  private keptOutOf(person: string, ai: AiWho): string[] {
+    return this.orgs.of(person).flatMap((org) => {
+      const record = this.orgs.record(org.id);
+      const out = record && this.aiOutOf(record, ai);
+      return out ? [outText(out, { org: org.name, app: ai.app })] : [];
+    });
+  }
+
+  /** Whether a notebook's organization keeps an AI out by its app or as an access key (since 0.11.0); undefined when it lets it in. */
+  private aiOut(card: NotebookCard, ai: AiWho): 'app' | 'key' | undefined {
+    const org = this.orgOf(card);
+    return org ? this.aiOutOf(org, ai) : undefined;
+  }
+
+  /** The organization a notebook is in, if it is in one. */
+  private orgOf(card: NotebookCard): OrgRecord | undefined {
+    const space = this.spaceOf(card);
+    return space.kind === 'org' ? this.orgs.record(space.id) : undefined;
   }
 
   // New notebooks -------------------------------------------------------------------
@@ -662,7 +743,7 @@ export class Library {
    * In an organization (since 0.10.0) everyone gets what its rules give new notebooks, and a Member who
    * makes it gets Full access to it, so they can share it and set it up.
    */
-  async create({ title, about, colour, by, byAgent = false, person, space }: NewNotebook): Promise<NotebookCard> {
+  async create({ title, about, colour, by, byAgent = false, person, space, ai }: NewNotebook): Promise<NotebookCard> {
     const name = notebookTitle(title);
     if (!name) throw new UserError('A new notebook needs a title.');
     if (name.length > MAX_TITLE) throw new UserError(`A title can be at most ${MAX_TITLE} characters.`);
@@ -672,6 +753,7 @@ export class Library {
     // Before the owner is known (only under wrangler dev's routes) a notebook is theirs once they are (fillSpaces).
     const where: Space | undefined = space ?? (who ? { kind: 'person', id: who } : undefined);
     if (where) this.mayMakeIn(who, where);
+    if (ai && where?.kind === 'org') this.aiMayMakeIn(where.id, ai);
     if (byAgent) {
       const now = this.now();
       const again = this.cards().find(
@@ -987,6 +1069,104 @@ export class Library {
     return this.orgs.viewFor(person, id)!;
   }
 
+  /**
+   * Changes what AIs may do in an organization's notebooks (since 0.11.0): its Owners and Admins. As
+   * the door asks the library on every request, every AI there follows from its very next call;
+   * everyone in it hears the organization change.
+   */
+  setAiRules(person: string, id: string, change: { mode?: unknown; apps?: unknown; keys?: unknown }): Org {
+    const { changed } = this.orgs.setAiRules(person, this.auditWho(person), id, change);
+    if (changed) this.options.onChange?.({ type: 'org', id });
+    return this.orgs.viewFor(person, id)!;
+  }
+
+  /**
+   * Gives a notebook its own rule for AIs, or with null takes it away (since 0.11.0): every AI commit
+   * there waits for review, or AIs only read it, as for a sensitive notebook. Only people with Full
+   * access to it, in their own notebooks too. In an organization the audit log says so.
+   */
+  setNotebookAi(person: string, room: string, rule: NotebookAiRule | null): NotebookCard {
+    if (rule !== null && !isNotebookAiRule(rule)) throw new UserError('Choose Commits wait for review or Read only, or none to follow its organization’s rule.');
+    const card = this.need(room, person);
+    if (!this.canManage(person, card)) throw new UserError(`Only people with Full access to ${card.title} change its rule for AIs.`);
+    if ((card.ai ?? null) === rule) return this.present(card, this.levelOf(person, card)!);
+    const next: NotebookCard = { ...card };
+    if (rule) next.ai = rule;
+    else delete next.ai;
+    this.save(next);
+    const org = this.orgOf(card);
+    if (org) this.orgs.log(org.id, this.auditWho(person), { what: 'notebook ai rule', name: card.title, was: card.ai ?? 'none', now: rule ?? 'none' });
+    this.options.onChange?.({ type: 'card', card: next });
+    return this.present(next, this.levelOf(person, next)!);
+  }
+
+  /**
+   * The AIs at work in an organization, for its Settings → AIs (since 0.11.0): its Owners and Admins
+   * only. Each of its people's AI apps and access keys that can be used now and may use any of its
+   * notebooks, with its person, its app's own name (never a name its person gave it, but a key's
+   * name), what it may do there under the organization's rule, how many of its notebooks when it is
+   * limited to some, and whether the rules keep it out; and the apps its people sign in with, for the
+   * list of apps that may come in.
+   */
+  orgAis(person: string, id: string): OrgAis {
+    const org = this.orgs.manage(person, id);
+    const rooms = new Set(this.cardsIn({ kind: 'org', id }).map((card) => card.id));
+    const apps = new Set(org.ai.apps ?? []);
+    const ais: OrgAi[] = [];
+    for (const member of this.orgs.memberRecords(id)) {
+      const who = this.aboutPerson(member.person);
+      for (const connection of this.connectionsOf(member.person)) {
+        if (!this.usableNow(connection)) continue;
+        const key = connection.via === 'key';
+        if (!key) apps.add(connection.app);
+        const reach = connection.notebooks?.filter((room) => rooms.has(room));
+        if (reach && !reach.length) continue;
+        const app = key ? connection.label : connection.app;
+        const out = this.aiOutOf(org, { app, key });
+        ais.push({
+          id: connection.id,
+          person: who,
+          role: member.role,
+          app,
+          ...(key ? { key: true } : {}),
+          mode: lowerMode(connection.mode, org.ai.mode),
+          ...(reach ? { notebooks: reach.length } : {}),
+          ...(out ? { out } : {}),
+          ...(connection.used !== undefined ? { used: connection.used } : {}),
+        });
+      }
+    }
+    ais.sort((a, b) => (b.used ?? 0) - (a.used ?? 0) || a.person.name.localeCompare(b.person.name) || a.app.localeCompare(b.app));
+    return { ais, apps: [...apps].sort((a, b) => a.localeCompare(b)) };
+  }
+
+  /**
+   * Whether an AI may make a notebook in an organization (since 0.11.0): only where its rules let AIs
+   * read and write and let its app, or access keys, in, since a new notebook's first commit can't wait
+   * for review. Else why not, naming who changes it.
+   */
+  private aiMayMakeIn(id: string, ai: AiWho & { name: string }): void {
+    const org = this.orgs.record(id);
+    if (!org) return;
+    const out = this.aiOutOf(org, ai);
+    if (out) throw new UserError(outText(out, { org: org.name, app: ai.app }));
+    if (org.ai.mode === 'read') throw new UserError(`${org.name}’s rule for AIs lets them only read its notebooks, so ${ai.name} can’t make one there. ${org.name}’s Owners and Admins change that, in its Settings → AIs.`);
+    if (org.ai.mode === 'review') {
+      throw new UserError(`${org.name}’s rule for AIs makes their commits wait for review, and a new notebook’s first commit couldn’t, so ${ai.name} can’t make one there. A person in ${org.name} can make it.`);
+    }
+  }
+
+  /** Whether an organization's rules keep an AI out (since 0.11.0): its app, by its own name, or as an access key. */
+  private aiOutOf(org: OrgRecord, { app, key }: AiWho): 'app' | 'key' | undefined {
+    if (key) return org.ai.keys ? undefined : 'key';
+    return org.ai.apps && !org.ai.apps.includes(app) ? 'app' : undefined;
+  }
+
+  /** Whether a connection can use the notebooks now, as People counts them: an app not disconnected and used in the last 90 days, or a key not deleted. */
+  private usableNow(connection: Connection): boolean {
+    return connection.via === 'key' ? Boolean(connection.live) : connection.out === undefined && this.now() - lastUse(connection) < 90 * DAY_MS;
+  }
+
   /** A notebook whose access the person may change, and its organization: Full access, in an organization; else why not. */
   private manageAccess(person: string, room: string): { card: NotebookCard; org: OrgRecord } {
     const card = this.need(room, person);
@@ -1067,13 +1247,63 @@ export class Library {
       .map((row) => ({ version: Number(row.version), text: String(row.text), at: Number(row.at) }));
   }
 
-  /** Saves a new version of a person's, if the text changed. Only the person does this; no agent tool can. */
-  setInstructions(text: string, person = this.ownerId() ?? ''): void {
+  /**
+   * Saves a new version of a person's, if the text changed; or, with `owner` an organization's
+   * space key (`org:<id>`, since 0.11.0), of its instructions for every notebook in it, `by` the Owner
+   * or Admin who saved them. Only people do this; no agent tool can. Returns whether it changed.
+   */
+  setInstructions(text: string, owner = this.ownerId() ?? '', by?: string): boolean {
     const clean = text.replace(/\r\n?/g, '\n').trim();
     if (clean.length > MAX_INSTRUCTIONS) throw new UserError(`Instructions can be at most ${MAX_INSTRUCTIONS} characters; these are ${clean.length}.`);
-    if (clean === this.instructions(person)) return;
-    this.sql.exec('INSERT INTO instructions (text, at, person) VALUES (?, ?, ?)', clean, this.now(), person);
-    this.sql.exec('DELETE FROM instructions WHERE person = ? AND version NOT IN (SELECT version FROM instructions WHERE person = ? ORDER BY version DESC LIMIT ?)', person, person, KEPT_INSTRUCTIONS);
+    if (clean === this.instructions(owner)) return false;
+    this.sql.exec('INSERT INTO instructions (text, at, person, by) VALUES (?, ?, ?, ?)', clean, this.now(), owner, by ?? null);
+    this.sql.exec('DELETE FROM instructions WHERE person = ? AND version NOT IN (SELECT version FROM instructions WHERE person = ? ORDER BY version DESC LIMIT ?)', owner, owner, KEPT_INSTRUCTIONS);
+    return true;
+  }
+
+  /**
+   * The instructions for every notebook an AI working for `person` gets in a notebook (since 0.11.0,
+   * TD13, as Karan chose on 2026-12-18): its person's own, then, in an organization's notebook, the
+   * organization's for every notebook in it, each with who set them; the notebook's own follow, from
+   * its AGENTS.md, in its room.
+   */
+  hostInstructions(person: string, card: NotebookCard): HostInstructions {
+    const org = this.orgOf(card);
+    const mine = this.instructions(person);
+    const theirs = org ? this.instructions(spaceKey({ kind: 'org', id: org.id })) : '';
+    const name = this.personName(person);
+    return {
+      address: this.addressOf(card),
+      person: { ...(name ? { name } : {}), ...(mine ? { text: mine } : {}) },
+      ...(org ? { org: { name: org.name, ...(theirs ? { text: theirs } : {}) } } : {}),
+    };
+  }
+
+  /** The same for the editor's calls in a notebook's room, by its room: its AI instructions' preview shows what an AI of this person gets. */
+  hostInstructionsFor(person: string, room: string): HostInstructions | undefined {
+    const card = this.card(room);
+    return card && this.canSee(person, card) ? this.hostInstructions(person, card) : undefined;
+  }
+
+  /**
+   * An organization's instructions for every notebook in it (since 0.11.0), for its Settings →
+   * Instructions: everyone in it may read them, its Guests too, since their AIs get them; who saved
+   * them last, and when.
+   */
+  orgInstructions(person: string, id: string): OrgInstructions {
+    this.orgs.need(person, id);
+    const row = this.sql.exec('SELECT text, at, by FROM instructions WHERE person = ? ORDER BY version DESC LIMIT 1', spaceKey({ kind: 'org', id })).toArray()[0];
+    if (!row) return { text: '', tokens: 0 };
+    const text = String(row.text);
+    const by = row.by === null || row.by === undefined ? undefined : this.aboutPerson(String(row.by));
+    return { text, tokens: estimateTokens(text), at: Number(row.at), ...(by ? { by: { id: by.id, name: by.name } } : {}) };
+  }
+
+  /** Saves an organization's instructions for every notebook in it (since 0.11.0): its Owners and Admins only; the audit log says who changed them. */
+  setOrgInstructions(person: string, id: string, text: string): OrgInstructions {
+    const org = this.orgs.manage(person, id);
+    if (this.setInstructions(text, spaceKey({ kind: 'org', id }), person)) this.orgs.log(id, this.auditWho(person), { what: 'org instructions', name: org.name });
+    return this.orgInstructions(person, id);
   }
 
   // Quillipi's settings ---------------------------------------------------------------------
@@ -1223,6 +1453,11 @@ export class Library {
   // People (since 0.8.0) ---------------------------------------------------------------------
 
   /** A person, by their GitHub account's number, as commits name them; undefined for someone not here. */
+  /** A person's name, by their GitHub number; the owner's by Quillipi's settings where they aren't kept as a person yet (before the setup, under wrangler dev). */
+  private personName(id: string): string | undefined {
+    return this.person(id)?.name ?? (id === (this.ownerId() ?? '') ? (own(this.worker, 'OWNER_NAME') ?? own(this.settings(), 'OWNER_NAME')) : undefined);
+  }
+
   person(id: string): Person | undefined {
     const row = this.sql.exec('SELECT id, login, name, email FROM people WHERE id = ?', id).toArray()[0];
     if (!row) return undefined;
@@ -1392,8 +1627,7 @@ export class Library {
 
   /** How many of a person's AI apps and access keys can use the notebooks now: apps not disconnected and used in the last 90 days, and keys not deleted. */
   aisOf(person: string): number {
-    const now = this.now();
-    return this.connectionsOf(person).filter((connection) => (connection.via === 'key' ? connection.live : connection.out === undefined && now - lastUse(connection) < 90 * DAY_MS)).length;
+    return this.connectionsOf(person).filter((connection) => this.usableNow(connection)).length;
   }
 
   private markActive(person: string, active: unknown): void {
@@ -1812,8 +2046,16 @@ export class Library {
 
 
   /** An organization's audit log, newest first, for its Owners and Admins. */
+  /**
+   * An organization's audit log, newest first. An AI that did something goes with whom it worked
+   * for, by the name they are known by now (since 0.11.0), so someone else's AI reads with its person.
+   */
   auditLog(person: string, id: string, limit?: number): AuditEntry[] {
-    return this.orgs.audit(person, id, limit);
+    return this.orgs.audit(person, id, limit).map((entry) => {
+      if (entry.who.kind !== 'ai' || !entry.who.person) return entry;
+      const name = this.personName(entry.who.person);
+      return name ? { ...entry, who: { ...entry.who, personName: name } } : entry;
+    });
   }
 
   /**
@@ -2535,10 +2777,14 @@ export class Library {
     this.markActive(caller.person, this.sql.exec('SELECT active FROM people WHERE id = ?', caller.person).toArray()[0]?.active);
     // The person it works for (since 0.8.0), as commits name them, so the room knows whose its work is.
     const person = this.person(connection.person);
+    const key = connection.via === 'key';
     return {
       actor: { kind: 'agent', agent: connection.label, connection: connection.id, ...(person ? { person } : {}) },
       mode: connection.mode,
       ...(connection.notebooks ? { notebooks: connection.notebooks } : {}),
+      // What an organization's rules for AIs go by (since 0.11.0): an app's own name, never one its person gave it; a key's name.
+      app: key ? connection.label : connection.app,
+      ...(key ? { key: true } : {}),
     };
   }
 
@@ -2905,9 +3151,10 @@ export class Library {
    * it; else, limited, the first of its own by title (since 0.7.4); else the first the person can see
    * that was made (since 0.9.0).
    */
-  private defaultFor(person: string, only?: readonly string[]): string | undefined {
+  private defaultFor(person: string, only?: readonly string[], ai?: AiWho): string | undefined {
     const levelOf = this.levelsOf(person);
-    const usable = (card: NotebookCard) => levelOf(card) !== undefined && (!only || only.includes(card.id));
+    // Never one whose organization keeps the AI out (since 0.11.0).
+    const usable = (card: NotebookCard) => levelOf(card) !== undefined && (!only || only.includes(card.id)) && !(ai && this.aiOut(card, ai));
     const chosen = this.sql.exec('SELECT room FROM defaults WHERE person = ?', person).toArray()[0]?.room;
     const picked = chosen === undefined ? undefined : this.card(String(chosen));
     if (picked && usable(picked)) return picked.id;

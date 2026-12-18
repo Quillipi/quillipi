@@ -20,7 +20,9 @@ packages/core     Pure TypeScript, no I/O.
   blocks.ts         the block model
   inline.ts         inline formatting: Markdown text <-> runs of marked text, and the editor's
                     form of it, which agents' text is stored in
-  instructions.ts   the owner's AI instructions: where they live in AGENTS.md, how agents get them
+  instructions.ts   the owner's AI instructions: where they live in AGENTS.md, how agents get them;
+                    in the cloud (since 0.11.0) in signed layers: the person's, the organization's,
+                    the notebook's (renderLayers)
   markdown.ts       the section file format, and IDs for blocks that arrive without one
   diff.ts           block diffs (added, edited, moved, removed), word diffs, and what changed in a
                     block in a few words, for agents' replies
@@ -39,6 +41,9 @@ packages/core     Pure TypeScript, no I/O.
                     room, name and address; organizations, their roles, plan and audit log's entries
   access.ts         who may do what in a notebook (since 0.10.0): the four levels, what everyone in
                     an organization gets, the Members' rules, and the sentences that say why not
+  ai-rules.ts       what an AI may do in a team (since 0.11.0): an organization's rules for AIs, a
+                    notebook's own rule, the lowest of them with the AI's own mode and its person's
+                    level (aiAccess), and the sentences that say which rule and who changes it
 
 packages/engine   The engine, the agent tools and the stores. Runs anywhere JavaScript runs:
                   Node, a browser or a Cloudflare Worker, so the laptop and the cloud share it.
@@ -132,11 +137,14 @@ apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner'
                          0.9.1 who may come in, sessions that end at once, and each person's own
                          instructions, default and log; since 0.10.0 who may do what in each
                          notebook; since 0.10.2 sharing by GitHub username, which invites Guests;
-                         since 0.10.3 deleting, Recently deleted, Restore and erasing
+                         since 0.10.3 deleting, Recently deleted, Restore and erasing; since
+                         0.11.0 what AIs may do in each space, which may come in, and the
+                         instructions in layers
   src/orgs.ts            organizations, their members and roles, the addresses they gave up, and
                          their audit logs (since 0.9.0); invites, joining, leaving and removal
                          (since 0.9.1); Guests' invites with their notebooks, and guest places
-                         (since 0.10.2); taking an organization's rows out and back (since 0.10.3)
+                         (since 0.10.2); taking an organization's rows out and back (since 0.10.3);
+                         its rules for AIs (since 0.11.0)
   src/trash.ts           Recently deleted (since 0.10.3): what was deleted, whole, until Restore or
                          erasing, and the rooms never to be used again
   src/library-object.ts  the library's Durable Object, one in the cloud, with Home's live news
@@ -1152,6 +1160,81 @@ alarm, day 30 ──► eraseDue: for each room, room.erase(force = 7 days past 
 - **Under wrangler dev**, `POST /dev/erase {"days": 31}` runs erasing as if that many days had
   passed.
 
+### AIs in teams (since 0.11.0)
+
+Step T4a of Design: Teams. A company's stamps: every helper's stamp carries their boss's name too,
+"Codex (Ravi Rao)", so two staff members' helpers of the same make are never mixed up. Each company
+cabinet has a house rule for helpers on its door, such as "helpers write, but every page they sign
+waits for a person", and one register can carry a stricter sign of its own, "helpers only read this
+one". The instructions on the counter come as signed sheets: the helper's own boss's, the
+company's, the register's.
+
+```
+Priya's Claude ─► patch acme/roadmap ─► door: library.route ─► aiIn: out? (apps, keys) ─► refused, saying why
+                                                    │
+                     mode = lowest of  its own mode ......... Read and write
+                                       Priya's level there ... Can edit (view → read)
+                                       Acme's rule for AIs ... Commits wait for review   ◄ lowest
+                                       Roadmap's own rule .... as Acme's
+                     limits = the sources as low as the mode: ['org']
+                                                    │
+               room (RoomContext: mode, limits, org, shared = HostInstructions)
+                     ─► you: Claude via claude.ai for Priya Shah · visit v7k2 · read and write,
+                             commits wait for review (Acme’s rule for AIs)
+                     ─► a commit is held, 'waits for review under Acme’s rule for AIs', for Priya
+                        or anyone who can review
+```
+
+- **Names** (`engine.ts`): an AI's maker key is `ai:<connection>#<visit>`, and `aiPeople` maps its
+  app to the person it works for, so every name is worked out for the person reading it
+  (`nameFor`, `aiCalled`): to anyone but its own person an AI is "Claude via claude.ai (Priya
+  Shah)" in the app's per-person info, and "Priya Shah's Claude via claude.ai" to other AIs
+  (`aiAs`, in `here now:`, `uncommitted:` and `recently`). A maker carries `of`, its person's
+  GitHub number and name, so the app tells two people's AIs of one name apart, and **Undo** takes
+  `of` (`keysNamed`), which closed T3a's known gap. What everyone is sent alike is named in the
+  app (`makers.ts`: `aiCalled`, `commitAi`, `aiParts`): Home's recent edits and marks
+  (`RecentEdit.of`, `SectionMark.ais`), its cards' last AI at work (`lastAgent.of`), holds
+  (`holds[].of`), and commits by their Git author, the person the AI works for (since 0.8.0). The
+  audit log names an AI's person as they are known when it is read (`AuditWho.personName`).
+- **Rules** (`ai-rules.ts`, `orgs.ts`): an organization keeps `ai: { mode, apps?, keys }` in a
+  column of `orgs`; every organization starts at Read and write, every app and keys let in
+  (`DEFAULT_AI_RULES`), so nothing changes until someone chooses. Apps are told apart by `app`,
+  the name each signs in with, which no rename touches (a key's is its name); an app without a
+  published identity names itself, so the list is a team rule, not a lock. A notebook's own rule
+  (`NotebookCard.ai`: `review` or `read`) is kept on its card and only lowers. `aiAccess` takes the
+  lowest of the AI's own mode, its person's level (Can view reads), the organization's rule and
+  the notebook's, and names the sources as low as the result (`limits`); `limitLine` and
+  `limitRefusal` say which rule and who changes it, at the door and in the room alike.
+- **Every request** (`library.route`, `aiIn`): the door asks the library on each call, so a rule
+  changed applies from an AI's very next call. An app or key kept out doesn't see the
+  organization's notebooks at all (`directory`, `defaultFor`), and naming one is refused with
+  `outText`. `create_notebook` in an organization needs its rule to be Read and write, since a new
+  notebook's first commit can't wait for review.
+- **Commits wait for review** works like M6b's held commits (`agentCommit` with `rule`): the commit
+  waits in History for the AI's own person, who approves or rejects with Can edit, or for anyone who
+  can review, with the reason 'waits for review under Acme’s rule for AIs'.
+- **Instructions in layers** (`instructions.ts`, `renderLayers`): the library hands every room
+  `HostInstructions` on every call (`hostInstructions`, `hostInstructionsFor` for the editor's
+  calls): the person's own for every notebook, signed with their name (the owner's from Quillipi's
+  settings where they aren't kept as a person yet); in an organization its instructions for every
+  notebook in it (kept with the people's, under `org:<id>`, with their earlier versions, saved by its
+  Owners and Admins, read by everyone in it, Guests too, since their AIs get them); and the
+  notebook's own, last, since the later win. The last line stays "End of the owner's
+  instructions.", since ChatGPT keeps the server's first instructions, which name it. Before
+  0.11.0 the room signed them with the Quillipi's owner's name for everyone's AIs. The laptop's are
+  as before (`renderInstructions`).
+- **The screens** were chosen from previews on 2026-12-18: an organization's **Settings → AIs**
+  (its rules, Every app or Only these ticked from the apps its people use, People's access keys,
+  and for Owners and Admins **AIs in Acme**, `GET /api/orgs/<id>/ais`) and **Settings →
+  Instructions** (`GET`/`POST /api/orgs/<id>/instructions`), both read-only for Members and absent
+  for Guests; a notebook's **Settings → AIs** (`POST /api/notebooks/<room>/ai`, Full access);
+  **Agents** by space (`pages/Agents.tsx`, `InOrg`, with `aiInOrg` in `rights.ts` doing the door's
+  sums from the cards), whose space chip stays on Agents (`lookAgain`). Each choice shows at once
+  and is saved after the one before it (`useChosen`), so quick clicks never undo each other. The
+  audit log has 'ai rules', 'notebook ai rule' and 'org instructions'.
+- **Storage**: the library moves to 6, since 0.10.3 knows no rules for AIs and would let AIs write
+  where an organization said Read only; rooms stay 3.
+
 ### The editor's addresses
 
 `EditorApi` (`packages/engine/src/editor-api.ts`) answers everything the editor asks of a
@@ -1448,7 +1531,8 @@ and each tool's description are the agent's manual (`packages/engine/src/agent.t
   version when is kept in `.inklog/state.json`, so a cloud room waking from a nap doesn't resend
   them). They name the owner and end with a fixed line, and the server's instructions say to
   follow them. Those for every notebook come first, passed in by the host (`ToolContext`; the
-  cloud's library, from step 3.3). No tool can change them, so an AI can't rewrite its own rules;
+  cloud's library, from step 3.3); in the cloud since 0.11.0 each part is signed by who set it:
+  the AI's person's own, its organization's, the notebook's (AIs in teams). No tool can change them, so an AI can't rewrite its own rules;
   the person changes them in the editor or by editing `AGENTS.md` (the laptop's watcher sees it),
   as an uncommitted change (`INSTRUCTIONS_CHANGE`) that only a person's commit includes (since
   0.8.0 credited to the person who changed them).
@@ -1643,7 +1727,8 @@ rules; they differ in small ways, each handled once in the door, for every app (
   room that is, and the server's instructions, sent when an app connects, list the notebooks: their
   IDs in the first paragraph and their titles at the end. An unknown name is refused before any
   room is touched. A tool call goes to its notebook's Durable Object over RPC, as the app's
-  connection (above), with what the library adds (`RoomContext`: the owner's instructions for every notebook, and for
+  connection (above), with what the library adds (`RoomContext`: the instructions in layers, the
+  AI's mode in that notebook and which rules lowered it (since 0.11.0), and for
   `map` the notebooks). The door has one tool of its own, `create_notebook` (`{title, about}`, or
   `{github}` to add a repo already in the organization), about 180 tokens of definition; its reply
   carries the new notebook's map and About section, so the AI can write at once.
@@ -1963,7 +2048,9 @@ to the owner (People join). 0.10.0 raises the library to 4: notebooks with No ac
 their organization, and people's own levels, which 0.9.2 would ignore and so show every notebook to
 everyone in it (Who may do what in a notebook); rooms stay 3, as no level is kept in them. 0.10.2
 raises the library to 5: Guests' invites, which 0.10.1 would read as Members' (Guests). 0.10.3 raises
-neither: Recently deleted is in tables of its own, which 0.10.2 never reads (Deleting). A change an older
+neither: Recently deleted is in tables of its own, which 0.10.2 never reads (Deleting). 0.11.0 raises
+the library to 6: organizations' rules for AIs and notebooks' own, which 0.10.3 would ignore and so
+let AIs write where an organization said Read only (AIs in teams); rooms stay 3. A change an older
 release would simply not read doesn't raise them: 0.6.3 added the access keys' two columns
 to `connections` (`addColumns`, on every open, as new tables are made), which 0.6.2 never reads,
 so 0.6.2 still opens a library 0.6.3 saved, where keys don't work. 0.7.4 added two more columns
@@ -2083,7 +2170,9 @@ are remembered per notebook in local storage.
 | Invite links signed, not stored; Reset raises a version (since 0.9.1) | Nothing secret is kept, so a copy of the database lets nobody in, and one Reset stops every copy of a link at once |
 | A link makes only Members; Members don't invite (since 0.9.1) | A link can travel further than meant; who may manage people is chosen by name |
 | The GitHub App is public (since 0.9.2) | GitHub lets only its owning organization's members sign in to a private App; public lets the people invited sign in, and anyone else signing in or installing it gets nothing here |
-| AI instructions for every notebook are each person's (since 0.9.1) | One person's rules shouldn't steer another's AI; an organization's own instructions come with T4 |
+| AI instructions for every notebook are each person's (since 0.9.1) | One person's rules shouldn't steer another's AI; an organization's own came in 0.11.0, as a layer of their own, signed |
+| An AI's mode is the lowest of its own, its person's level and the rules (since 0.11.0) | Each one who may say no can, and none can raise what another lowered; the reply names the rule that decided, and who changes it |
+| Apps told apart by the name they sign in with (since 0.11.0) | Nobody can rename it, so a rule can't be dodged by a label; an app without a published identity names itself, so the list is a team rule, not a lock |
 | Settings kept in the library, a Worker variable winning when it holds a value | A fresh deploy works with no file to edit, the public repo holds nobody's values, and anyone can still keep a key as a Worker secret |
 | Renaming a notebook is a commit of its own | The title lives in `inklog.json` so it travels with the history; committing it at once, like renaming a repository, says when it was called what and leaves other work uncommitted |
 | Tailwind CSS and Radix for the app's screens | Contributors know them, the supplied tree component uses Tailwind's classes as they are, and Radix gives menus, dialogs and tooltips their keyboard and focus behaviour; hand-written CSS copies of both had drifted and gone wrong |

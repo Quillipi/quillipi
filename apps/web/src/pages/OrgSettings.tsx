@@ -11,12 +11,18 @@
  * - Notebooks (since 0.10.0, at #notebooks; step T3a of Design: Teams, TD18): what everyone gets in
  *   new notebooks, whether Members make notebooks, and every notebook in it with who can see it,
  *   each with its Share.
+ * - AIs (since 0.11.0, at #ais; step T4a of Design: Teams, chosen from previews on 2026-12-18): what
+ *   AIs may do in its notebooks (Read and write, Commits wait for review, Read only), which AI apps
+ *   may come in, by the name each signs in with, and whether people's access keys may; and for its
+ *   Owners and Admins, AIs in it: everyone's AIs that can work in its notebooks, with their person.
+ * - Instructions (since 0.11.0, at #instructions): its instructions for every notebook in it, which
+ *   every AI there gets after its person's own and before each notebook's.
  * - Plan: the Teams plan, since when, and how much of it is in use.
  * - Audit log: every change to it, to where its notebooks are, to who can see them and to who is in
  *   it, newest first, which nobody can edit (Design: Teams, TD15).
  *
  * General, Notebooks, Plan and Audit log are for its Owners and Admins, who also choose in People
- * whether Members invite people (since 0.10.0). AIs and Instructions (T4) join these tabs later.
+ * whether Members invite people (since 0.10.0). Members see People, and AIs and Instructions read-only.
  *
  * Since 0.10.2 People has a Guests card under its members (chosen from previews on 2026-12-16):
  * each Guest with the notebooks shared with them, Make a Member and Remove; Waiting lists Guests'
@@ -24,8 +30,12 @@
  * Settings: they see only the notebooks shared with them, and leave from the organization's Home.
  */
 import {
+  AI_RULE_WORDS,
+  type AiMode,
+  type AiRules,
   type AuditEntry,
   LEVEL_WORDS,
+  type OrgAis,
   type OrgDeletePreview,
   nameTyped,
   MAX_ORG_NAME,
@@ -45,38 +55,44 @@ import {
   orgName,
   slugProblem,
 } from '@inklog/core';
-import { Check, ChevronDown, Ellipsis, LogOut, Plus, Trash2, UserMinus } from 'lucide-react';
+import { Check, ChevronDown, Ellipsis, Eye, Hourglass, KeyRound, LogOut, PencilLine, Plus, ShieldCheck, Trash2, UserMinus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Notice, Problem } from '../App';
 import { api } from '../api';
 import { auditText } from '../audit';
 import { aloneLine, orgEraseLine, orgLosesLine, orgNotBackedUp, orgWaitsLine } from '../deleting';
+import { InstructionsEditor } from '../dialogs/Instructions';
 import { CopyButton, InviteLink, PrivateApp } from '../dialogs/Invite';
 import { ShareDialog } from '../dialogs/Share';
 import { AddressNote, useAddressCheck } from '../dialogs/address';
 import { SpaceChip } from '../frame/SpaceSwitcher';
 import { Band, TopBar } from '../frame/TopBar';
+import { cn } from '../lib/cn';
 import { MEMBERS_CHOICES, shareText } from '../levels';
 import { navigate } from '../router';
 import { inSpace, rememberSpace } from '../spaces';
 import { loadHome, useShelf } from '../store';
 import { Button } from '../ui/Button';
 import { Dialog, DialogActions, Field, inputStyles } from '../ui/Dialog';
-import { Ago, Face, Pill } from '../ui/Marks';
+import { AgentMark, Ago, Face, Pill } from '../ui/Marks';
 import { type MenuItem, MenuButton } from '../ui/Menu';
 import { NotebookTile } from '../ui/NotebookTile';
 import { PlanCard } from '../ui/PlanCard';
-import { SettingsCard as Card, SettingsTabs, SwitchRow, useSettingsTab } from '../ui/Settings';
+import { SettingsCard as Card, SettingsTabs, SwitchRow, useChosen, useSettingsTab } from '../ui/Settings';
 import { OrgTile } from '../ui/SpaceTile';
 
-type Tab = 'general' | 'people' | 'notebooks' | 'plan' | 'audit';
+type Tab = 'general' | 'people' | 'notebooks' | 'ais' | 'instructions' | 'plan' | 'audit';
 const TABS: { tab: Tab; label: string }[] = [
   { tab: 'general', label: 'General' },
   { tab: 'people', label: 'People' },
   { tab: 'notebooks', label: 'Notebooks' },
+  { tab: 'ais', label: 'AIs' },
+  { tab: 'instructions', label: 'Instructions' },
   { tab: 'plan', label: 'Plan' },
   { tab: 'audit', label: 'Audit log' },
 ];
+/** What Members see: People, and the rules for AIs and the instructions, read-only (since 0.11.0). */
+const MEMBER_TABS: readonly Tab[] = ['people', 'ais', 'instructions'];
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -106,9 +122,9 @@ export function OrgSettings({ slug }: { slug: string }) {
   }
   const here = { kind: 'org' as const, org };
   const manager = org.role === 'owner' || org.role === 'admin';
-  // Members see People alone; its Owners and Admins every tab.
-  const tabs = manager ? TABS : TABS.filter((each) => each.tab === 'people');
-  const shown: Tab = manager ? tab : 'people';
+  // Members see People, AIs and Instructions; its Owners and Admins every tab.
+  const tabs = manager ? TABS : TABS.filter((each) => MEMBER_TABS.includes(each.tab));
+  const shown: Tab = manager || MEMBER_TABS.includes(tab) ? tab : 'people';
 
   return (
     <main className="flex min-h-0 flex-1 flex-col">
@@ -134,7 +150,21 @@ export function OrgSettings({ slug }: { slug: string }) {
         <div className="mx-auto flex max-w-[760px] flex-col gap-6 px-6 py-7 max-md:px-4 max-md:py-5">
           <SettingsTabs tabs={tabs} shown={shown} onChoose={choose} />
           <div role="tabpanel" id="settings-panel" aria-labelledby={`settings-${shown}`}>
-            {shown === 'people' ? <People org={org} /> : shown === 'general' ? <General org={org} /> : shown === 'notebooks' ? <Notebooks org={org} /> : shown === 'plan' ? <Plan org={org} /> : <Audit org={org} />}
+            {shown === 'people' ? (
+              <People org={org} />
+            ) : shown === 'general' ? (
+              <General org={org} />
+            ) : shown === 'notebooks' ? (
+              <Notebooks org={org} />
+            ) : shown === 'ais' ? (
+              <Ais org={org} />
+            ) : shown === 'instructions' ? (
+              <OrgInstructionsTab org={org} />
+            ) : shown === 'plan' ? (
+              <Plan org={org} />
+            ) : (
+              <Audit org={org} />
+            )}
           </div>
         </div>
       </div>
@@ -800,6 +830,191 @@ function guestOf(notebooks?: SharedNotebook[]): string {
   return `Guest of ${notebooks.map((notebook) => notebook.title).join(', ')}`;
 }
 
+/** Each mode's mark, as on Agents. */
+const MODE_ICONS: Record<AiMode, typeof Eye> = { edit: PencilLine, review: Hourglass, read: Eye };
+
+/**
+ * AIs (since 0.11.0; TD9, chosen from previews on 2026-12-18): what AIs may do in its notebooks,
+ * which may come in, and for its Owners and Admins the AIs at work in it. Everyone in it sees the
+ * rules; its Owners and Admins change them, and a change applies from each AI's next call.
+ */
+function Ais({ org }: { org: Org }) {
+  const manager = org.role === 'owner' || org.role === 'admin';
+  const [found, setFound] = useState<OrgAis>();
+  const [failure, setFailure] = useState<string>();
+  // The rules as last chosen, saved in turn.
+  const { shown: rules, error: refused, choose } = useChosen<AiRules>(org.ai);
+  const error = refused ?? failure;
+  useEffect(() => {
+    if (!manager) return;
+    let current = true;
+    api.orgAis(org.id).then(
+      (ais) => current && setFound(ais),
+      (problem: Error) => current && setFailure(problem.message),
+    );
+    return () => {
+      current = false;
+    };
+  }, [org.id, manager, org.ai]);
+
+  // Each change shows at once and is saved after the one before it, the apps worked out from the list as last chosen.
+  const change = (next: { mode?: AiMode; apps?: string[] | null; keys?: boolean }) => {
+    const apps = next.apps === null ? undefined : (next.apps ?? rules.apps);
+    choose({ mode: next.mode ?? rules.mode, keys: next.keys ?? rules.keys, ...(apps ? { apps } : {}) }, async () => useShelf.getState().putOrg(await api.setAiRules(org.id, next)));
+  };
+  const listed = rules.apps;
+  // The apps to tick: the ones its people use, and any on the list nobody uses now.
+  const apps = [...new Set([...(found?.apps ?? []), ...(listed ?? [])])].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  // Members see the rules as they are, and can't change them.
+  const locked = !manager;
+  const onlyText = manager ? `The apps ticked here. An app shows here once someone in ${org.name} connects it.` : listed ? (listed.length ? listed.join(', ') : 'None: no app comes in.') : 'The apps its Owners and Admins choose.';
+
+  return (
+    <div className="flex flex-col gap-6">
+      <Card title={`What AIs may do in ${org.name}`} text={`The most any AI may do in its notebooks, whoever it works for. Each AI still does no more than its own mode and its person’s access. A notebook’s own rule can lower this (its Settings → AIs).`}>
+        <fieldset className="flex flex-col gap-1.5" disabled={locked}>
+          <legend className="sr-only">What AIs may do in {org.name}</legend>
+          {(['edit', 'review', 'read'] as const).map((mode) => {
+            const Icon = MODE_ICONS[mode];
+            return (
+              <label
+                key={mode}
+                className={cn(
+                  'flex items-start gap-2.5 rounded-xl border border-input px-3 py-2.5 transition-colors has-checked:border-brand has-checked:bg-brand-soft has-focus-visible:ring-2 has-focus-visible:ring-ring',
+                  locked ? 'cursor-default' : 'cursor-pointer',
+                )}
+              >
+                <input type="radio" name="ai-mode" value={mode} checked={rules.mode === mode} onChange={() => change({ mode })} className="mt-0.5 size-4 accent-[var(--accent)]" />
+                <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span className="text-[13.5px] leading-snug">
+                  <span className="font-semibold">{AI_RULE_WORDS[mode].name}</span> <span className="text-muted-foreground">{AI_RULE_WORDS[mode].text}</span>
+                </span>
+              </label>
+            );
+          })}
+        </fieldset>
+      </Card>
+
+      <Card
+        title="Which AIs may come in"
+        text={`By the name each app signs in with, which nobody can rename. An app that doesn’t say who it is names itself, so this is a rule for the team, not a lock. An app or key kept out doesn’t see ${org.name}’s notebooks at all.`}
+      >
+        <fieldset className="flex flex-col gap-1.5" disabled={locked}>
+          <legend className="sr-only">Which AI apps may come in</legend>
+          <label className={cn('flex items-start gap-2.5 rounded-xl border border-input px-3 py-2.5 transition-colors has-checked:border-brand has-checked:bg-brand-soft has-focus-visible:ring-2 has-focus-visible:ring-ring', locked ? 'cursor-default' : 'cursor-pointer')}>
+            <input type="radio" name="ai-apps" checked={!listed} onChange={() => change({ apps: null })} className="mt-0.5 size-4 accent-[var(--accent)]" />
+            <span className="text-[13.5px] leading-snug">
+              <span className="font-semibold">Every app</span> <span className="text-muted-foreground">Any AI app its people connect.</span>
+            </span>
+          </label>
+          <div className="rounded-xl border border-input px-3 py-2.5 transition-colors has-checked:border-brand has-checked:bg-brand-soft">
+            <label className={cn('flex items-start gap-2.5 has-focus-visible:ring-2 has-focus-visible:ring-ring', locked ? 'cursor-default' : 'cursor-pointer')}>
+              {/* Choosing Only these starts from the apps its people use now, so nobody is kept out until one is unticked. */}
+              <input type="radio" name="ai-apps" checked={Boolean(listed)} onChange={() => found && change({ apps: found.apps })} className="mt-0.5 size-4 accent-[var(--accent)]" />
+              <span className="text-[13.5px] leading-snug">
+                <span className="font-semibold">Only these</span> <span className="text-muted-foreground">{onlyText}</span>
+              </span>
+            </label>
+            {listed && manager && (
+              <ul aria-label="Apps that may come in" className="mt-2.5 flex flex-wrap gap-1.5 pl-[26px]">
+                {apps.length ? (
+                  apps.map((app) => {
+                    const on = listed.includes(app);
+                    return (
+                      <li key={app}>
+                        <label className={cn('flex h-8 items-center gap-2 rounded-full border px-3 text-[13px] transition-colors has-focus-visible:ring-2 has-focus-visible:ring-ring touch:h-10', on ? 'border-brand-tint bg-background' : 'border-input text-muted-foreground', locked ? 'cursor-default' : 'cursor-pointer')}>
+                          <input type="checkbox" checked={on} onChange={() => change({ apps: on ? listed.filter((each) => each !== app) : [...listed, app] })} className="size-3.5 accent-[var(--accent)]" />
+                          <AgentMark label="" />
+                          {app}
+                        </label>
+                      </li>
+                    );
+                  })
+                ) : (
+                  <li className="text-[13px] text-muted-foreground">{found ? `Nobody in ${org.name} has connected an app yet.` : 'Opening…'}</li>
+                )}
+              </ul>
+            )}
+          </div>
+        </fieldset>
+        <div className="mt-4 border-t border-border pt-4">
+          <SwitchRow
+            label="People’s access keys (scripts and agents)"
+            hint={`Off: nobody’s access keys work in ${org.name}’s notebooks, for scripts and agents that can’t sign in, such as n8n. Apps that sign in still do.`}
+            on={rules.keys}
+            disabled={locked}
+            onChange={(keys) => change({ keys })}
+          />
+        </div>
+        {error && (
+          <p className="mt-3 text-[13px] text-removed" role="alert">
+            {error}
+          </p>
+        )}
+      </Card>
+
+      {manager && (
+        <Card title={found ? `AIs in ${org.name} · ${found.ais.length}` : `AIs in ${org.name}`} text={`Everyone’s AIs that can work in ${org.name}’s notebooks, with whom each works for and what it may do here. Only its Owners and Admins see this.`}>
+          {!found ? (
+            <p className="text-[13.5px] text-muted-foreground">{error ? '' : 'Opening…'}</p>
+          ) : found.ais.length ? (
+            <ul aria-label={`AIs in ${org.name}`} className="flex flex-col">
+              {found.ais.map((ai) => {
+                const Icon = MODE_ICONS[ai.mode];
+                return (
+                  <li key={ai.id} className={cn('flex items-center gap-3 border-t border-border py-2.5 first:border-t-0 first:pt-0 last:pb-0 max-sm:flex-wrap', ai.out && 'opacity-70')}>
+                    <span className={cn('grid size-[34px] shrink-0 place-items-center rounded-[10px] bg-agent-soft text-[14px]', ai.key && 'text-agent-mark dark:text-[#ff9f5a]', ai.out && 'grayscale')}>
+                      {ai.key ? <KeyRound className="size-4" aria-hidden="true" /> : <AgentMark label="" />}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className={cn('block truncate text-[13.5px] font-medium', ai.out ? 'text-muted-foreground' : 'text-agent')}>
+                        {ai.app}
+                        {ai.key && <span className="font-normal text-muted-foreground"> · key</span>}
+                      </span>
+                      <span className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
+                        <Face name={ai.person.name} login={ai.person.login} size={16} className="ring-0" />
+                        <span className="truncate">
+                          for {ai.person.name} · {ROLE_WORDS[ai.role]} · {ai.notebooks === undefined ? 'all its notebooks' : ai.notebooks === 1 ? '1 notebook' : `${ai.notebooks} notebooks`}
+                        </span>
+                      </span>
+                    </span>
+                    {ai.out ? (
+                      <Pill>{ai.out === 'key' ? 'Keys kept out' : 'App kept out'}</Pill>
+                    ) : (
+                      // On a phone the chip shows only its mark, so the person's name keeps its room.
+                      <span title={AI_RULE_WORDS[ai.mode].name} className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border px-2.5 text-[12.5px] font-medium whitespace-nowrap">
+                        <Icon className="size-3.5" aria-hidden="true" />
+                        <span className="max-sm:sr-only">{AI_RULE_WORDS[ai.mode].name}</span>
+                      </span>
+                    )}
+                    <span className="w-[86px] shrink-0 text-right text-[12px] whitespace-nowrap text-muted-foreground max-sm:hidden">{ai.used === undefined ? 'Not used yet' : <Ago at={ai.used} />}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="text-[13.5px] text-muted-foreground">No AI works in {org.name}’s notebooks yet.</p>
+          )}
+        </Card>
+      )}
+
+      <p className="flex items-center gap-1.5 text-[12.5px] text-muted-foreground">
+        <ShieldCheck className="size-3.5 shrink-0 text-added" aria-hidden="true" />
+        Everyone in {org.name} sees the rules; its Owners and Admins change them. No AI tool can.
+      </p>
+    </div>
+  );
+}
+
+/** Instructions (since 0.11.0): the organization's for every notebook in it, which its Owners and Admins write and everyone in it reads. */
+function OrgInstructionsTab({ org }: { org: Org }) {
+  return (
+    <Card title={`${org.name}’s instructions for every notebook`} text={`Every AI in ${org.name}’s notebooks gets these, after its person’s own instructions and before each notebook’s; where they differ, the later ones win. Such as how ${org.name} names things, or what to check before a commit.`}>
+      <InstructionsEditor scope="org" org={org} />
+    </Card>
+  );
+}
+
 /** The audit log, newest first. */
 function Audit({ org }: { org: Org }) {
   const me = useShelf((state) => state.me);
@@ -812,7 +1027,7 @@ function Audit({ org }: { org: Org }) {
     );
   }, [org.id, org.name, org.slug, org.colour]);
   return (
-    <Card title="Audit log" text="Every change to this organization, to where its notebooks are and to who is in it, newest first, for 90 days. Nobody can edit it. Changes to the notebooks’ words are in each notebook’s History.">
+    <Card title="Audit log" text="Every change to this organization, to its rules for AIs and its instructions, to where its notebooks are and to who is in it, newest first, for 90 days. Nobody can edit it. Changes to the notebooks’ words are in each notebook’s History.">
       {error ? (
         <p className="text-[13.5px] text-removed">{error}</p>
       ) : !entries ? (

@@ -204,7 +204,8 @@ describe('kept versions per person', () => {
     const before = engine.section('plan')!;
     await edit(engine, CHATGPT, 'vgpt1', ids.second, 'Quillipi is quick and cheap for small teams.');
     write(engine, ids.second, 'Quillipi is rapid and cheap for small teams.', KARAN, before);
-    expect(engine.conflicts(KARAN)).toMatchObject([{ by: { kind: 'agent', name: 'ChatGPT' }, savedBy: { name: 'Karan' } }]);
+    // Karan reads Priya's ChatGPT with her name (since 0.11.0).
+    expect(engine.conflicts(KARAN)).toMatchObject([{ by: { kind: 'agent', name: 'ChatGPT (Priya)', of: { id: PRIYA.id, name: 'Priya' } }, savedBy: { name: 'Karan' } }]);
     expect(engine.conflicts(PRIYA)).toEqual([]);
     expect(await nextReply(engine, CHATGPT, 'vgpt1')).toContain(`Karan's edit replaced yours in plan ^${ids.second}; your version is kept for Karan.`);
   });
@@ -226,7 +227,8 @@ describe('undo by a person, and of a person', () => {
     const { engine, ids } = await teamNotebook();
     await runTool(engine, CLAUDE, 'read', { path: ['plan'], visit: 'vcla1' });
     await edit(engine, CLAUDE, 'vcla1', ids.first, 'Open in Pune first.');
-    await engine.undoAi('Claude via claude.ai', PRIYA);
+    // Priya reads Karan's Claude with his name (since 0.11.0).
+    await engine.undoAi('Claude via claude.ai (Karan)', PRIYA);
     expect(await nextReply(engine, CLAUDE, 'vcla1')).toContain(`Priya undid your uncommitted changes to plan ^${ids.first}.`);
 
     // Each edit differs: the very same call within 5 minutes is taken for an app's retry and applied once.

@@ -13,8 +13,14 @@
  * what an AI receives. A notebook's own are changed by people with Full access to it (since
  * 0.10.0); anyone else reads them here. The same editor is the AI instructions tab of the notebook's
  * Settings (pages/NotebookSettings.tsx).
+ *
+ * Since 0.11.0 (step T4a of Design: Teams) an organization has instructions for every notebook in
+ * it too, `org`, which its Owners and Admins change in its Settings → Instructions and everyone in it
+ * reads; and in the cloud an AI gets them in layers, each signed: its person's own, then the
+ * organization's, then the notebook's, where they differ the later winning. The preview shows
+ * exactly that, for the person looking (core's renderLayers).
  */
-import { MAX_INSTRUCTIONS, can, estimateTokens, renderInstructions } from '@inklog/core';
+import { MAX_INSTRUCTIONS, type Org, can, estimateTokens, renderInstructions, renderLayers } from '@inklog/core';
 import { Check, Eye, PencilLine, Plus, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
@@ -37,6 +43,9 @@ const RULES = [
 /** Past this the instructions cost enough in every chat to be worth trimming. */
 const LONG = 600;
 
+/** Whose instructions: this notebook's own, the person's for every notebook, or an organization's for every notebook in it (since 0.11.0). */
+export type InstructionsScope = 'notebook' | 'shared' | 'org';
+
 export function Instructions({ scope, onClose }: { scope: 'notebook' | 'shared'; onClose(): void }) {
   const info = useApp((state) => state.info);
   return (
@@ -58,22 +67,31 @@ export function Instructions({ scope, onClose }: { scope: 'notebook' | 'shared';
 /**
  * The instructions themselves: Write and What an AI receives, and Save. In a dialog, `onDone` closes
  * it once saved, beside Cancel; on a page it stays, saying Saved. A notebook's own are read-only to
- * anyone without Full access to it.
+ * anyone without Full access to it, and an organization's (`org`, since 0.11.0) to anyone but its
+ * Owners and Admins.
  */
-export function InstructionsEditor({ scope, onDone }: { scope: 'notebook' | 'shared'; onDone?(): void }) {
+export function InstructionsEditor({ scope, org, onDone }: { scope: InstructionsScope; org?: Org; onDone?(): void }) {
   const info = useApp((state) => state.info);
   const notebook = useApp((state) => state.notebook) ?? '';
   const card = useShelf((state) => cardAt(state.cards, notebook));
+  const orgs = useShelf((state) => state.orgs);
+  // For an organization's, the preview is for one of its notebooks, as an AI there gets it.
+  const sample = useShelf((state) => (org ? state.cards.find((each) => each.space?.kind === 'org' && each.space.id === org.id && !each.archived)?.address : undefined));
   const me = useShelf((state) => state.me);
   const cloud = useShelf((state) => state.host) === 'cloud';
   const level = useLevel();
-  const readOnly = scope === 'notebook' && !can(level, 'manage');
+  // The organization of the notebook that is open, whose instructions an AI gets there too (since 0.11.0).
+  const notebookOrg = card?.space?.kind === 'org' ? orgs.find((each) => each.id === card.space!.id) : undefined;
+  const manager = org?.role === 'owner' || org?.role === 'admin';
+  const readOnly = (scope === 'notebook' && !can(level, 'manage')) || (scope === 'org' && !manager);
   const box = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState<string>();
   const [saved, setSaved] = useState('');
   const [done, setDone] = useState(false);
-  /** The other level's text, for the preview: an AI gets both. */
-  const [other, setOther] = useState('');
+  /** The other layers' text, for the preview: the person's own and the organization's, which an AI gets with these. */
+  const [layers, setLayers] = useState<{ person: string; org: string }>({ person: '', org: '' });
+  /** Who saved an organization's last, and when. */
+  const [savedBy, setSavedBy] = useState<{ name: string; at: number }>();
   const [tab, setTab] = useState<'write' | 'preview'>('write');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -81,31 +99,36 @@ export function InstructionsEditor({ scope, onDone }: { scope: 'notebook' | 'sha
   useEffect(() => {
     let current = true;
     const load = async () => {
+      if (scope === 'org') {
+        const kept = await api.orgInstructions(org!.id);
+        if (current && kept.by && kept.at) setSavedBy({ name: kept.by.name, at: kept.at });
+        return { mine: kept.text, person: '', org: '' };
+      }
       if (scope === 'notebook') {
         const mine = await api.instructions();
-        const shared = cloud ? (await api.sharedInstructions().catch(() => ({ text: '' }))).text : '';
-        return { mine: mine.text, other: shared };
+        const person = cloud ? (await api.sharedInstructions().catch(() => ({ text: '' }))).text : '';
+        const theirs = cloud && notebookOrg ? (await api.orgInstructions(notebookOrg.id).catch(() => ({ text: '' }))).text : '';
+        return { mine: mine.text, person, org: theirs };
       }
-      return { mine: (await api.sharedInstructions()).text, other: '' };
+      return { mine: (await api.sharedInstructions()).text, person: '', org: '' };
     };
     load().then(
       (loaded) => {
         if (!current) return;
         setText(loaded.mine);
         setSaved(loaded.mine);
-        setOther(loaded.other);
+        setLayers({ person: loaded.person, org: loaded.org });
       },
       (failure: Error) => current && setError(failure.message),
     );
     return () => {
       current = false;
     };
-  }, [scope, cloud]);
+  }, [scope, cloud, org?.id, notebookOrg?.id]);
 
   const value = text ?? '';
   const tokens = estimateTokens(value);
-  const owner = info?.person.name ?? me?.name ?? 'the owner';
-  const given = renderInstructions(scope === 'notebook' ? { owner, shared: other, notebook: value } : { owner, shared: value, notebook: 'This notebook’s own instructions come here.' });
+  const given = preview(scope, value, { info, me, cloud, card, notebookOrg, org, sample, layers });
   const dirty = text !== undefined && value.trim() !== saved.trim();
   const tooLong = value.length > MAX_INSTRUCTIONS;
 
@@ -123,7 +146,12 @@ export function InstructionsEditor({ scope, onDone }: { scope: 'notebook' | 'sha
     setBusy(true);
     setError(undefined);
     try {
-      await (scope === 'notebook' ? api.setInstructions(value) : api.setSharedInstructions(value));
+      if (scope === 'org') {
+        const kept = await api.setOrgInstructions(org!.id, value);
+        if (kept.by && kept.at) setSavedBy({ name: kept.by.name, at: kept.at });
+      } else {
+        await (scope === 'notebook' ? api.setInstructions(value) : api.setSharedInstructions(value));
+      }
       if (onDone) return onDone();
       setSaved(value);
       setDone(true);
@@ -132,8 +160,13 @@ export function InstructionsEditor({ scope, onDone }: { scope: 'notebook' | 'sha
     }
     setBusy(false);
   };
-  // Who changes them, under the editor: a notebook in an organization may have several people with Full access.
-  const who = scope === 'notebook' && card?.space?.kind === 'org' ? 'Only people with Full access to this notebook change these, here.' : 'Only you change these, here.';
+  // Who changes them, under the editor: a notebook in an organization may have several people with Full access, and an organization's are its Owners' and Admins'.
+  const who =
+    scope === 'org'
+      ? `Only ${org!.name}’s Owners and Admins change these, here.${savedBy ? ` Saved by ${savedBy.name}, ${new Date(savedBy.at).toLocaleDateString([], { day: 'numeric', month: 'short' })}.` : ''}`
+      : scope === 'notebook' && card?.space?.kind === 'org'
+        ? 'Only people with Full access to this notebook change these, here.'
+        : 'Only you change these, here.';
 
   return (
     <>
@@ -159,7 +192,7 @@ export function InstructionsEditor({ scope, onDone }: { scope: 'notebook' | 'sha
           ))}
         </div>
         <span className="flex-1" />
-        <span className={cn('flex items-center gap-1 text-[12.5px] text-muted-foreground tabular-nums', tokens > LONG && 'font-medium text-[#b45309]')} title="Added to every chat that uses this notebook">
+        <span className={cn('flex items-center gap-1 text-[12.5px] text-muted-foreground tabular-nums', tokens > LONG && 'font-medium text-[#b45309]')} title={scope === 'org' ? `Added to every chat in ${org?.name ?? 'its'}’s notebooks` : 'Added to every chat that uses this notebook'}>
           {tokens > LONG && <TriangleAlert className="size-3.5" aria-hidden="true" />}
           about {tokens.toLocaleString()} tokens in every chat
         </span>
@@ -194,7 +227,7 @@ export function InstructionsEditor({ scope, onDone }: { scope: 'notebook' | 'sha
         </>
       ) : (
         <pre className="scroll-quiet h-[min(52vh,460px)] overflow-auto rounded-xl border border-border bg-surface px-3.5 py-3 font-mono text-[12.5px] leading-relaxed whitespace-pre-wrap">
-          {given || 'Nothing: there are no instructions yet, so an AI gets only the notebook’s map.'}
+          {given || emptyText(scope, org)}
         </pre>
       )}
 
@@ -234,6 +267,63 @@ export function InstructionsEditor({ scope, onDone }: { scope: 'notebook' | 'sha
       </DialogActions>
     </>
   );
+}
+
+/**
+ * Exactly what an AI gets, for the preview: on a laptop the one owner's form; in the cloud (since
+ * 0.11.0) the layers an AI working for the person looking gets, each signed, with a line standing in
+ * for the layers this screen doesn't hold.
+ */
+function preview(
+  scope: InstructionsScope,
+  value: string,
+  {
+    info,
+    me,
+    cloud,
+    card,
+    notebookOrg,
+    org,
+    sample,
+    layers,
+  }: {
+    info: { name: string; person: { name: string } } | undefined;
+    me: { name: string } | undefined;
+    cloud: boolean;
+    card: { address?: string; id: string } | undefined;
+    notebookOrg: Org | undefined;
+    org: Org | undefined;
+    /** One of the organization's notebooks, by address, for its instructions' preview. */
+    sample: string | undefined;
+    layers: { person: string; org: string };
+  },
+): string {
+  const person = info?.person.name ?? me?.name;
+  if (!cloud) return renderInstructions({ owner: person ?? 'the owner', notebook: value });
+  // For every notebook, theirs or the organization's: with none written, nothing of them reaches an AI.
+  if (scope !== 'notebook' && !value.trim()) return '';
+  if (scope === 'org') {
+    return renderLayers({
+      address: sample ?? `${org!.slug}/a-notebook`,
+      person: { ...(person ? { name: person } : {}), text: 'Each person’s own, for their own AIs, come first.' },
+      org: { name: org!.name, text: value },
+      notebook: 'Each notebook’s own come here.',
+    });
+  }
+  if (scope === 'shared') return renderLayers({ address: 'a notebook of yours', person: { ...(person ? { name: person } : {}), text: value }, notebook: 'This notebook’s own instructions come here.' });
+  return renderLayers({
+    address: card?.address ?? card?.id ?? info?.name ?? 'this notebook',
+    person: { ...(person ? { name: person } : {}), text: layers.person },
+    ...(notebookOrg ? { org: { name: notebookOrg.name, text: layers.org } } : {}),
+    notebook: value,
+  });
+}
+
+/** What the preview says when an AI gets none of these. */
+function emptyText(scope: InstructionsScope, org: Org | undefined): string {
+  if (scope === 'org') return `Nothing from ${org?.name ?? 'the organization'} yet: AIs in its notebooks get their person’s own instructions and each notebook’s.`;
+  if (scope === 'shared') return 'Nothing yet: your AIs get each notebook’s own instructions alone.';
+  return 'Nothing: there are no instructions yet, so an AI gets only the notebook’s map.';
 }
 
 function Suggestions({ label, items, onAdd }: { label: string; items: string[]; onAdd(item: string): void }) {

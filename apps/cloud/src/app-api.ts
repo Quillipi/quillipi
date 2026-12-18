@@ -28,6 +28,8 @@
  *   the person's level there to its room, which does nothing above it.
  * - Guests (since 0.10.2): Share takes a GitHub username, which invites someone outside the
  *   organization as a Guest of the notebook, and changes or takes back a Guest's invite there.
+ * - AIs in teams (since 0.11.0): an organization's rules for AIs and the AIs at work in it, its
+ *   instructions for every notebook in it, and a notebook's own rule for AIs.
  * - Deleting (since 0.10.3): what the Delete dialogs say, deleting a notebook or an organization with
  *   its name typed, Recently deleted and Restore, and retrying a notebook's backup to GitHub. A
  *   deleted notebook's calls answer 410, saying what happened, to those who could see it.
@@ -65,6 +67,7 @@ import {
   isInviteRole,
   isLevel,
   isMembersGet,
+  isNotebookAiRule,
 } from '@inklog/core';
 import { library } from './door.js';
 import { withPerson } from './editor-door.js';
@@ -335,6 +338,14 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     const card = await library(env).archive(decodeURIComponent(archive[1]!), archived !== false, user);
     return json((await library(env).cardsFor(user)).find((each) => each.id === card.id) ?? card);
   }
+  // A notebook's own rule for AIs (since 0.11.0): `review` or `read`, or null to follow its organization's.
+  const aiRule = /^\/api\/notebooks\/([^/]+)\/ai$/.exec(path);
+  if (aiRule && method === 'POST') {
+    const { rule } = await body<{ rule?: unknown }>(request);
+    if (rule !== null && !isNotebookAiRule(rule)) throw new Error('Send the rule as review or read, or null for none.');
+    const card = await library(env).setNotebookAi(user, decodeURIComponent(aiRule[1]!), rule);
+    return json((await library(env).cardsFor(user)).find((each) => each.id === card.id) ?? card);
+  }
   // Moving a notebook between the person's spaces (since 0.9.0): `to` is an organization's ID, or null for their own notebooks.
   const move = /^\/api\/notebooks\/([^/]+)\/move$/.exec(path);
   if (move && method === 'POST') {
@@ -358,7 +369,7 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     await library(env).cancelInvite(user, decodeURIComponent(cancel[1]!), decodeURIComponent(cancel[2]!));
     return json({ ok: true });
   }
-  const org = /^\/api\/orgs\/([^/]+)(\/delete|\/audit|\/people|\/invites|\/link|\/leave|\/rules)?$/.exec(path);
+  const org = /^\/api\/orgs\/([^/]+)(\/delete|\/audit|\/people|\/invites|\/link|\/leave|\/rules|\/ai|\/ais|\/instructions)?$/.exec(path);
   if (org) {
     const id = decodeURIComponent(org[1]!);
     if (method === 'GET' && org[2] === '/audit') return json({ entries: await library(env).auditLog(user, id) });
@@ -405,6 +416,20 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
           ...(newNotebooks !== undefined ? { newNotebooks } : {}),
         }),
       );
+    }
+    // What AIs may do in its notebooks (since 0.11.0): `mode`, `apps` (a list of names, or null for every app) and `keys`, each optional.
+    if (method === 'POST' && org[2] === '/ai') {
+      const { mode, apps, keys } = await body<{ mode?: unknown; apps?: unknown; keys?: unknown }>(request);
+      return json(await library(env).setAiRules(user, id, { ...(mode !== undefined ? { mode } : {}), ...(apps !== undefined ? { apps } : {}), ...(keys !== undefined ? { keys } : {}) }));
+    }
+    // The AIs at work in it, for its Owners and Admins (since 0.11.0).
+    if (method === 'GET' && org[2] === '/ais') return json(await library(env).orgAis(user, id));
+    // Its instructions for every notebook in it (since 0.11.0): everyone in it reads them; its Owners and Admins change them.
+    if (method === 'GET' && org[2] === '/instructions') return json(await library(env).orgInstructions(user, id));
+    if (method === 'POST' && org[2] === '/instructions') {
+      const { text } = await body<{ text?: unknown }>(request);
+      if (typeof text !== 'string') throw new Error('Send the instructions as text.');
+      return json(await library(env).setOrgInstructions(user, id, text));
     }
     if (method === 'POST' && org[2] === '/leave') {
       await library(env).leave(user, id);

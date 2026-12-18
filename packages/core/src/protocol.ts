@@ -3,6 +3,7 @@
  * so a change here is checked in both places.
  */
 import type { Level, MembersGet } from './access.js';
+import type { NotebookAiRule } from './ai-rules.js';
 import type { Block } from './blocks.js';
 import type { DeletedItem } from './deleting.js';
 import type { Change } from './diff.js';
@@ -72,6 +73,28 @@ export interface Maker {
   kind: Author;
   name: string;
   id?: string;
+  /**
+   * For an AI: the person it works for, where known (since 0.11.0). In a notebook's info its `name`
+   * is as the person looking reads it: their own AI's alone, anyone else's with its person's name,
+   * such as "Codex (Ravi Rao)", so two people's AIs of one name are never one.
+   */
+  of?: AiPerson;
+}
+
+/** The person an AI works for, by their GitHub number and their name (since 0.11.0). */
+export interface AiPerson {
+  id: string;
+  name: string;
+}
+
+/**
+ * An AI by the name its work is credited by, with the person it works for (since 0.11.0), where a
+ * name is sent to everyone alike, as on Home's cards: the app names it for the person looking
+ * (aiCalled in apps/web/src/makers.ts).
+ */
+export interface AiName {
+  name: string;
+  of?: AiPerson;
 }
 
 /** The pending change that stands for the notebook's arrangement: its folders, their names, and the order. */
@@ -407,6 +430,8 @@ export interface SectionMark {
   /** The AIs that made them, by name, and whether the person did too; reports from before 0.6.0 have neither. */
   agents?: string[];
   person?: boolean;
+  /** The same AIs with the person each works for (since 0.11.0), so Home names someone else's with theirs. */
+  ais?: AiName[];
 }
 
 /** A section someone edited lately, for Home's "Pick up where you left off". */
@@ -419,6 +444,8 @@ export interface RecentEdit {
   by: string;
   agent: boolean;
   at: number;
+  /** For an AI's edit, the person it works for (since 0.11.0). */
+  of?: AiPerson;
 }
 
 /**
@@ -440,17 +467,18 @@ export interface NotebookSummary {
   held: number;
   /** Versions kept for the person, when their edit and another's met in one block (since 0.7.1). */
   kept?: number;
-  /** Blocks held for AIs after an edit war, with their section's title, while the hold lasts (since 0.7.3). */
-  holds?: { section: string; title: string; ais: string[]; until: number }[];
+  /** Blocks held for AIs after an edit war, with their section's title, while the hold lasts (since 0.7.3); since 0.11.0 with whom each AI works for. */
+  holds?: { section: string; title: string; ais: string[]; until: number; of?: (AiPerson | null)[] }[];
   /** The four sections edited most recently, newest first. */
   recent: RecentEdit[];
-  /** Recent commits made by agents, newest first, for "since your last visit". */
-  agentCommits: { number: number; agent: string; message: string; at: number }[];
+  /** Recent commits made by agents, newest first, for "since your last visit"; since 0.11.0 with their Git author, the person the AI works for. */
+  agentCommits: { number: number; agent: string; message: string; at: number; author?: string }[];
   /** The sections with uncommitted changes, and those with changes held for review, at most 20 each. */
   pendingSections?: SectionMark[];
   heldSections?: SectionMark[];
   /** The agent that used the notebook's tools last, and when. */
-  lastAgent?: { agent: string; at: number };
+  /** The last AI at work here, and whom it works for (`of`, since 0.11.0), so Home names someone else's with its person. */
+  lastAgent?: { agent: string; at: number; of?: AiPerson };
   backup: BackupState;
 }
 
@@ -492,6 +520,12 @@ export interface NotebookCard {
   maker?: string;
   /** What the person it is sent to may do with it, added each time, never kept (since 0.10.0). */
   access?: CardAccess;
+  /**
+   * Its own rule for AIs (since 0.11.0, ai-rules.ts): every AI commit here waits for review, or AIs
+   * only read it. Missing: AIs follow its organization's rule, or in a person's own notebook their
+   * own modes.
+   */
+  ai?: NotebookAiRule;
 }
 
 /** What one person may do with a notebook, on its card as the library sends it to them (since 0.10.0). */

@@ -4,7 +4,8 @@
  * notebooks and each organization you are in, with your role and how many people are in it, then
  * Make an organization, for the Quillipi's owner. Choosing one opens its Home; Home, the panel and
  * New notebook follow it. A Guest sees 'Guest' alone under an organization's name, and someone who
- * is only a Guest here has no row of their own notebooks (since 0.10.2).
+ * is only a Guest here has no row of their own notebooks (since 0.10.2). On Agents, which shows your
+ * AIs as they work in the space you're in (since 0.11.0), choosing one stays on Agents.
  *
  * On a phone the rail is a bar along the bottom, so the same list opens as a sheet from the space's
  * name on Home's band (SpaceChip).
@@ -14,7 +15,7 @@ import { Check, ChevronsUpDown, Plus } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { type ReactNode, useState } from 'react';
 import { cn } from '../lib/cn';
-import { navigate, useRoute } from '../router';
+import { lookAgain, navigate, useRoute } from '../router';
 import { type Here, homeOf, lastSpace, orgRoleLine, rememberSpace, spaceHere, spaceName } from '../spaces';
 import { useShelf } from '../store';
 import { Dialog } from '../ui/Dialog';
@@ -112,10 +113,13 @@ function SpaceList({ here, onDone }: { here: Here; onDone(): void }) {
   const me = useShelf((state) => state.me);
   // Only a Guest here has no space of their own, unless notebooks of theirs are still in it (since 0.10.2).
   const own = useShelf((state) => !state.me?.guest || state.cards.some((card) => card.space?.kind !== 'org'));
+  const route = useRoute();
   const go = (space: Here) => {
     onDone();
     rememberSpace(space.kind === 'org' ? space.org.slug : undefined);
-    navigate(homeOf(space));
+    // Agents spans every space and shows your AIs as they work in the one chosen, so it stays (since 0.11.0).
+    if (route.page === 'agents') lookAgain();
+    else navigate(homeOf(space));
   };
   return (
     <div className="flex flex-col">

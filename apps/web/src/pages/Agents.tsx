@@ -11,8 +11,25 @@
  * lists the latest changes, which only the owner makes; and Connected AIs warns when Workers KV's
  * free daily operations run low. Laid out like Home: the top bar says how many AIs are connected,
  * and each part is a card.
+ *
+ * By space (since 0.11.0; step T4a of Design: Teams, chosen from previews on 2026-12-18): in an
+ * organization, the page shows your AIs as they work there (InOrg): each with its own mode on its
+ * chip, the same everywhere, then the organization's notebooks it may use and what it may do in them
+ * under the organization's rules and each notebook's own; then the organization's rules for AIs and
+ * its instructions for every notebook, which only its Owners and Admins change, in its Settings. In
+ * your own space the page is as before. The space chip on the band switches it, staying on Agents.
  */
-import { type AccessKey, type AgentConnection, type AiMode, MAX_ACCESS_KEYS, type AgentsData, type RightsChange } from '@inklog/core';
+import {
+  type AccessKey,
+  type AgentConnection,
+  type AiMode,
+  AI_RULE_WORDS,
+  MAX_ACCESS_KEYS,
+  type AgentsData,
+  type Org,
+  type OrgInstructions,
+  type RightsChange,
+} from '@inklog/core';
 import { ChevronDown, Ellipsis, Eye, Hourglass, KeyRound, PencilLine, Plus, ShieldCheck, SlidersHorizontal, Trash2, TriangleAlert, Unplug } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { Problem } from '../App';
@@ -22,12 +39,16 @@ import { connectedApps } from '../connect';
 import { Instructions } from '../dialogs/Instructions';
 import { NewKey } from '../dialogs/NewKey';
 import { RightsDialog, type RightsTarget } from '../dialogs/Rights';
+import { follow } from '../frame/Rail';
+import { SpaceChip, useHere } from '../frame/SpaceSwitcher';
 import { Band, TopBar } from '../frame/TopBar';
 import { cn } from '../lib/cn';
-import { byYou, kvWarning, modeName, notebooksText, rightsText } from '../rights';
-import { notebookLabel } from '../spaces';
+import { listed } from '../makers';
+import { type YourAi, aiInOrg, aiInOrgLines, byYou, kvWarning, modeName, notebooksText, rightsText } from '../rights';
+import { href, lookAgain } from '../router';
+import { notebookLabel, rememberSpace } from '../spaces';
 import { loadHome, useShelf } from '../store';
-import { Button } from '../ui/Button';
+import { Button, ButtonLink } from '../ui/Button';
 import { Dialog, DialogActions, Field, inputStyles } from '../ui/Dialog';
 import { AgentMark, Ago } from '../ui/Marks';
 import { MenuButton } from '../ui/Menu';
@@ -49,6 +70,11 @@ export function Agents() {
   const [shared, setShared] = useState<{ text: string; tokens: number }>();
   const cards = useShelf((state) => state.cards);
   const fallback = useShelf((state) => state.default);
+  // The space you are in: in an organization the page shows your AIs as they work there (since 0.11.0).
+  const here = useHere();
+  const org = here.kind === 'org' ? here.org : undefined;
+  // Every space's notebooks are listed together, so an organization's carry its name (since 0.9.0).
+  const orgs = useShelf((state) => state.orgs);
   const load = () =>
     void api.agents().then((found) => {
       setConnections(found.connections);
@@ -70,13 +96,13 @@ export function Agents() {
   const notebooks = cards.filter((card) => !card.archived);
   const chosen = fallback ?? [...notebooks].sort((a, b) => a.createdAt - b.createdAt)[0]?.id;
   const signedIn = connections?.filter((connection) => connection.signedIn).length ?? 0;
-  // Every space's notebooks are listed together, so an organization's carry its name (since 0.9.0).
-  const orgs = useShelf((state) => state.orgs);
   const titleOf = (id: string) => {
     const card = cards.find((each) => each.id === id);
     return card ? notebookLabel(card, orgs) : id;
   };
   const warning = kvWarning(kv);
+  const yours = org && connections && keys ? yourAis(connections, keys).map((ai) => ({ ...ai, found: aiInOrg(ai, org, cards) })) : undefined;
+  const working = yours?.filter(({ found }) => !found.out && (!found.notebooks || found.notebooks.length > 0)).length ?? 0;
 
   return (
     <main className="flex min-h-0 flex-1 flex-col">
@@ -85,158 +111,187 @@ export function Agents() {
           art="/3d/sparkles_3d.png"
           title="Agents"
           figure={
-            connections && (
-              <>
-                <strong>{signedIn}</strong> {signedIn === 1 ? 'AI' : 'AIs'} connected
-                {keys?.length ? (
-                  <>
-                    {' · '}
-                    <strong>{keys.length}</strong> {keys.length === 1 ? 'key' : 'keys'}
-                  </>
-                ) : null}
-              </>
+            org ? (
+              yours && (
+                <>
+                  <strong>{working}</strong> {working === 1 ? 'AI works' : 'AIs work'} in {org.name}
+                </>
+              )
+            ) : (
+              connections && (
+                <>
+                  <strong>{signedIn}</strong> {signedIn === 1 ? 'AI' : 'AIs'} connected
+                  {keys?.length ? (
+                    <>
+                      {' · '}
+                      <strong>{keys.length}</strong> {keys.length === 1 ? 'key' : 'keys'}
+                    </>
+                  ) : null}
+                </>
+              )
             )
           }
         >
-          <p className="truncate text-[12.5px] text-muted-foreground max-md:hidden">Your AIs read and write your notebooks through Quillipi</p>
+          <p className="truncate text-[12.5px] text-muted-foreground max-md:hidden">{org ? `Your AIs as they work in ${org.name}’s notebooks` : 'Your AIs read and write your notebooks through Quillipi'}</p>
         </Context>
       </TopBar>
       <Band>
-        <nav aria-label="Where you are" className="text-[14px] font-medium">
+        <nav aria-label="Where you are" className="flex min-w-0 items-center gap-1.5 text-[14px] font-medium">
+          {/* With organizations, the space chip switches the page between them, staying on Agents (since 0.11.0). */}
+          {orgs.length > 0 && (
+            <>
+              <SpaceChip here={here} />
+              <span className="text-muted-foreground" aria-hidden="true">
+                /
+              </span>
+            </>
+          )}
           <span aria-current="page">Agents</span>
         </nav>
       </Band>
       <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex max-w-[860px] flex-col gap-5 px-6 py-7 max-md:px-4 max-md:py-5">
-          <Card title="Connect your AI" text="Pick the app you use. It then reads and writes your notebooks from any chat or terminal, on your phone too, with your laptop off, and every change it makes carries its name.">
-            <ConnectAi connected={connectedApps(connections, keys)} onNewKey={() => setMaking(true)} />
-          </Card>
+        {org ? (
+          <InOrg
+            org={org}
+            yours={yours}
+            failure={failure}
+            onRights={setChoosing}
+            onRename={setRenaming}
+            onDisconnect={setDisconnecting}
+            onDelete={setDeleting}
+          />
+        ) : (
+          <div className="mx-auto flex max-w-[860px] flex-col gap-5 px-6 py-7 max-md:px-4 max-md:py-5">
+            <Card title="Connect your AI" text="Pick the app you use. It then reads and writes your notebooks from any chat or terminal, on your phone too, with your laptop off, and every change it makes carries its name.">
+              <ConnectAi connected={connectedApps(connections, keys)} onNewKey={() => setMaking(true)} />
+            </Card>
 
-          <Card
-            title="AI instructions for every notebook"
-            text="Your way of working, such as “write completely and correctly”. Your AIs get them at the start of every chat, before a notebook’s own instructions, so you don’t have to say them again. Nobody else’s AIs get yours."
-            action={
-              <Button onClick={() => setInstructing(true)}>
-                <PencilLine className="size-4" aria-hidden="true" /> {shared?.text ? 'Edit' : 'Write them'}
-              </Button>
-            }
-          >
-            {shared?.text ? (
-              <pre className="scroll-quiet max-h-40 overflow-auto rounded-xl border border-border bg-surface px-3.5 py-3 font-mono text-[12.5px] leading-relaxed whitespace-pre-wrap">{shared.text}</pre>
-            ) : (
-              <p className="rounded-xl border border-dashed border-input bg-surface px-3.5 py-3 text-[13.5px] text-muted-foreground">None yet. Your AIs get only each notebook’s own instructions.</p>
-            )}
-            <p className="mt-2.5 flex items-center gap-1.5 text-[12.5px] text-muted-foreground">
-              <ShieldCheck className="size-3.5 text-added" aria-hidden="true" />
-              Only you change these, here. No AI tool can.
-              {shared?.text ? ` About ${shared.tokens.toLocaleString()} tokens in every chat.` : ''}
-            </p>
-          </Card>
-
-          <Card title="Connected AIs" text="Every AI’s changes and commits carry its name. Choose what each may do, rename one to tell two apart, or disconnect one to sign it out.">
-            {warning && (
-              <p role="status" className="mb-3 flex gap-2.5 rounded-xl border border-[#b45309]/25 bg-[#fff7ed] px-3.5 py-3 text-[13px] leading-snug text-[#92400e]">
-                <TriangleAlert className="mt-px size-4 shrink-0" aria-hidden="true" />
-                <span>{warning.text}</span>
+            <Card
+              title="AI instructions for every notebook"
+              text={`Your way of working, such as “write completely and correctly”. Your AIs get them at the start of every chat, before ${orgs.length ? 'an organization’s and a notebook’s' : 'a notebook’s'} own instructions, so you don’t have to say them again. Nobody else’s AIs get yours.`}
+              action={
+                <Button onClick={() => setInstructing(true)}>
+                  <PencilLine className="size-4" aria-hidden="true" /> {shared?.text ? 'Edit' : 'Write them'}
+                </Button>
+              }
+            >
+              {shared?.text ? (
+                <pre className="scroll-quiet max-h-40 overflow-auto rounded-xl border border-border bg-surface px-3.5 py-3 font-mono text-[12.5px] leading-relaxed whitespace-pre-wrap">{shared.text}</pre>
+              ) : (
+                <p className="rounded-xl border border-dashed border-input bg-surface px-3.5 py-3 text-[13.5px] text-muted-foreground">None yet. Your AIs get only each notebook’s own instructions.</p>
+              )}
+              <p className="mt-2.5 flex items-center gap-1.5 text-[12.5px] text-muted-foreground">
+                <ShieldCheck className="size-3.5 text-added" aria-hidden="true" />
+                Only you change these, here. No AI tool can.
+                {shared?.text ? ` About ${shared.tokens.toLocaleString()} tokens in every chat.` : ''}
               </p>
-            )}
-            {!connections ? (
-              <p className="text-muted-foreground">Loading…</p>
-            ) : connections.length ? (
-              <ul aria-label="Connected AIs" className="-mx-2 flex flex-col">
-                {connections.map((connection) => (
-                  <AiRow
-                    key={connection.id}
-                    connection={connection}
-                    notebooks={notebooksText(connection.notebooks, titleOf)}
-                    onRights={() => setChoosing({ id: connection.id, name: connection.app, mode: connection.mode, ...(connection.notebooks ? { notebooks: connection.notebooks } : {}) })}
-                    onRename={() => setRenaming({ id: connection.id, name: connection.app, ...(connection.original ? { original: connection.original } : {}) })}
-                    onDisconnect={() => setDisconnecting(connection)}
-                  />
-                ))}
-              </ul>
-            ) : (
-              <p className="text-[13.5px] text-muted-foreground">No AI is connected yet.</p>
-            )}
-            {failure && (
-              <p className="mt-2 text-[13px] text-removed" role="alert">
-                {failure}
-              </p>
-            )}
-          </Card>
+            </Card>
 
-          <Card
-            title="Access keys"
-            text="For scripts and agents that can’t sign in, such as n8n or an agent on OpenAI’s or Claude’s API. Each key works as an AI with the name you give it."
-            action={
-              <Button onClick={() => setMaking(true)} disabled={keys !== undefined && keys.length >= MAX_ACCESS_KEYS}>
-                <Plus className="size-4" aria-hidden="true" /> New key
-              </Button>
-            }
-          >
-            {!keys ? (
-              <p className="text-muted-foreground">Loading…</p>
-            ) : keys.length ? (
-              <>
-                <ul aria-label="Access keys" className="-mx-2 flex flex-col">
-                  {keys.map((key) => (
-                    <KeyRow
-                      key={key.id}
-                      accessKey={key}
-                      notebooks={notebooksText(key.notebooks, titleOf)}
-                      onRights={() => setChoosing({ id: key.id, name: key.name, mode: key.mode, key: true, ...(key.notebooks ? { notebooks: key.notebooks } : {}) })}
-                      onRename={() => setRenaming({ id: key.id, name: key.name })}
-                      onDelete={() => setDeleting(key)}
+            <Card title="Connected AIs" text="Every AI’s changes and commits carry its name. Choose what each may do, rename one to tell two apart, or disconnect one to sign it out.">
+              {warning && (
+                <p role="status" className="mb-3 flex gap-2.5 rounded-xl border border-[#b45309]/25 bg-[#fff7ed] px-3.5 py-3 text-[13px] leading-snug text-[#92400e]">
+                  <TriangleAlert className="mt-px size-4 shrink-0" aria-hidden="true" />
+                  <span>{warning.text}</span>
+                </p>
+              )}
+              {!connections ? (
+                <p className="text-muted-foreground">Loading…</p>
+              ) : connections.length ? (
+                <ul aria-label="Connected AIs" className="-mx-2 flex flex-col">
+                  {connections.map((connection) => (
+                    <AiRow
+                      key={connection.id}
+                      connection={connection}
+                      notebooks={notebooksText(connection.notebooks, titleOf)}
+                      onRights={() => setChoosing({ id: connection.id, name: connection.app, mode: connection.mode, ...(connection.notebooks ? { notebooks: connection.notebooks } : {}) })}
+                      onRename={() => setRenaming({ id: connection.id, name: connection.app, ...(connection.original ? { original: connection.original } : {}) })}
+                      onDisconnect={() => setDisconnecting(connection)}
                     />
                   ))}
                 </ul>
-                <p className="mt-2 border-t border-border pt-3 text-[12.5px] text-muted-foreground">
-                  {keys.length} of {MAX_ACCESS_KEYS} keys · Delete stops a key at once
+              ) : (
+                <p className="text-[13.5px] text-muted-foreground">No AI is connected yet.</p>
+              )}
+              {failure && (
+                <p className="mt-2 text-[13px] text-removed" role="alert">
+                  {failure}
                 </p>
-              </>
-            ) : (
-              <p className="text-[13.5px] text-muted-foreground">No keys yet. A key is shown once, when you make it; only its fingerprint is kept.</p>
-            )}
-          </Card>
-
-          {notebooks.length > 0 && (
-            <Card title="The notebook AIs use when a chat names none" text="A chat can always name a notebook. This one is used when it doesn’t; new chats are told which it is.">
-              <select
-                aria-label="The notebook AIs use when a chat names none"
-                value={chosen}
-                onChange={(event) => {
-                  const id = event.target.value;
-                  void api.setDefault(id).then(() => useShelf.setState({ default: id }), (problem: Error) => setFailure(problem.message));
-                }}
-                className="h-10 w-full max-w-sm cursor-pointer rounded-xl border border-input bg-background px-3 text-[14px] outline-none transition-[border-color,box-shadow] focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:h-11 touch:text-[16px]"
-              >
-                {notebooks.map((card) => (
-                  <option key={card.id} value={card.id}>
-                    {titleOf(card.id)}
-                  </option>
-                ))}
-              </select>
+              )}
             </Card>
-          )}
 
-          <Card title="Changes to what AIs may do" text="Every AI that connected, every change of mode or notebooks, every disconnect and every key, newest first.">
-            {!rights ? (
-              <p className="text-muted-foreground">Loading…</p>
-            ) : rights.length ? (
-              <ul aria-label="Changes to what AIs may do" className="-mx-2 flex flex-col">
-                {rights.map((change) => (
-                  <RightsRow key={change.id} change={change} text={rightsText(change, titleOf)} />
-                ))}
-              </ul>
-            ) : (
-              <p className="text-[13.5px] text-muted-foreground">No changes yet.</p>
+            <Card
+              title="Access keys"
+              text="For scripts and agents that can’t sign in, such as n8n or an agent on OpenAI’s or Claude’s API. Each key works as an AI with the name you give it."
+              action={
+                <Button onClick={() => setMaking(true)} disabled={keys !== undefined && keys.length >= MAX_ACCESS_KEYS}>
+                  <Plus className="size-4" aria-hidden="true" /> New key
+                </Button>
+              }
+            >
+              {!keys ? (
+                <p className="text-muted-foreground">Loading…</p>
+              ) : keys.length ? (
+                <>
+                  <ul aria-label="Access keys" className="-mx-2 flex flex-col">
+                    {keys.map((key) => (
+                      <KeyRow
+                        key={key.id}
+                        accessKey={key}
+                        notebooks={notebooksText(key.notebooks, titleOf)}
+                        onRights={() => setChoosing({ id: key.id, name: key.name, mode: key.mode, key: true, ...(key.notebooks ? { notebooks: key.notebooks } : {}) })}
+                        onRename={() => setRenaming({ id: key.id, name: key.name })}
+                        onDelete={() => setDeleting(key)}
+                      />
+                    ))}
+                  </ul>
+                  <p className="mt-2 border-t border-border pt-3 text-[12.5px] text-muted-foreground">
+                    {keys.length} of {MAX_ACCESS_KEYS} keys · Delete stops a key at once
+                  </p>
+                </>
+              ) : (
+                <p className="text-[13.5px] text-muted-foreground">No keys yet. A key is shown once, when you make it; only its fingerprint is kept.</p>
+              )}
+            </Card>
+
+            {notebooks.length > 0 && (
+              <Card title="The notebook AIs use when a chat names none" text="A chat can always name a notebook. This one is used when it doesn’t; new chats are told which it is.">
+                <select
+                  aria-label="The notebook AIs use when a chat names none"
+                  value={chosen}
+                  onChange={(event) => {
+                    const id = event.target.value;
+                    void api.setDefault(id).then(() => useShelf.setState({ default: id }), (problem: Error) => setFailure(problem.message));
+                  }}
+                  className="h-10 w-full max-w-sm cursor-pointer rounded-xl border border-input bg-background px-3 text-[14px] outline-none transition-[border-color,box-shadow] focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:h-11 touch:text-[16px]"
+                >
+                  {notebooks.map((card) => (
+                    <option key={card.id} value={card.id}>
+                      {titleOf(card.id)}
+                    </option>
+                  ))}
+                </select>
+              </Card>
             )}
-            <p className="mt-2.5 flex items-center gap-1.5 border-t border-border pt-3 text-[12.5px] text-muted-foreground">
-              <ShieldCheck className="size-3.5 text-added" aria-hidden="true" />
-              Only you change these. No AI tool can.
-            </p>
-          </Card>
-        </div>
+
+            <Card title="Changes to what AIs may do" text="Every AI that connected, every change of mode or notebooks, every disconnect and every key, newest first.">
+              {!rights ? (
+                <p className="text-muted-foreground">Loading…</p>
+              ) : rights.length ? (
+                <ul aria-label="Changes to what AIs may do" className="-mx-2 flex flex-col">
+                  {rights.map((change) => (
+                    <RightsRow key={change.id} change={change} text={rightsText(change, titleOf)} />
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-[13.5px] text-muted-foreground">No changes yet.</p>
+              )}
+              <p className="mt-2.5 flex items-center gap-1.5 border-t border-border pt-3 text-[12.5px] text-muted-foreground">
+                <ShieldCheck className="size-3.5 text-added" aria-hidden="true" />
+                Only you change these. No AI tool can.
+              </p>
+            </Card>
+          </div>
+        )}
       </div>
       {choosing && <RightsDialog target={choosing} cards={cards} onClose={() => setChoosing(undefined)} onDone={load} />}
       {instructing && <Instructions scope="shared" onClose={() => setInstructing(false)} />}
@@ -254,6 +309,230 @@ export function Agents() {
         />
       )}
     </main>
+  );
+}
+
+/** One of your AIs as the page lists it in an organization: a signed-in app or a key, with its own name for the organization's rules. */
+type YourRow = YourAi & { id: string; name: string; used?: number; connection?: AgentConnection; accessKey?: AccessKey };
+
+/** Your AIs that can sign in now, then your keys: an app goes by its own name for an organization's list of apps, a key by its name. */
+function yourAis(connections: readonly AgentConnection[], keys: readonly AccessKey[]): YourRow[] {
+  return [
+    ...connections
+      .filter((connection) => connection.signedIn)
+      .map((connection) => ({
+        id: connection.id,
+        name: connection.app,
+        app: connection.original ?? connection.app,
+        mode: connection.mode,
+        ...(connection.notebooks ? { notebooks: connection.notebooks } : {}),
+        ...(connection.used !== undefined ? { used: connection.used } : {}),
+        connection,
+      })),
+    ...keys.map((accessKey) => ({
+      id: accessKey.id,
+      name: accessKey.name,
+      app: accessKey.name,
+      key: true,
+      mode: accessKey.mode,
+      ...(accessKey.notebooks ? { notebooks: accessKey.notebooks } : {}),
+      ...(accessKey.used !== undefined ? { used: accessKey.used } : {}),
+      accessKey,
+    })),
+  ];
+}
+
+/**
+ * Agents in an organization (since 0.11.0; chosen from previews on 2026-12-18): your AIs as they work
+ * there, the organization's rules for AIs and its instructions for every notebook, read-only, which
+ * its Owners and Admins change in its Settings; and where the rest of the page is.
+ */
+function InOrg({
+  org,
+  yours,
+  failure,
+  onRights,
+  onRename,
+  onDisconnect,
+  onDelete,
+}: {
+  org: Org;
+  yours: (YourRow & { found: ReturnType<typeof aiInOrg> })[] | undefined;
+  failure: string | undefined;
+  onRights(target: RightsTarget): void;
+  onRename(renamed: Renamed): void;
+  onDisconnect(connection: AgentConnection): void;
+  onDelete(accessKey: AccessKey): void;
+}) {
+  const [instructions, setInstructions] = useState<OrgInstructions>();
+  const [problem, setProblem] = useState<string>();
+  // Only a Guest here has no space of their own (since 0.10.2): the rest of the page is then for all their AIs.
+  const own = useShelf((state) => !state.me?.guest || state.cards.some((card) => card.space?.kind !== 'org'));
+  useEffect(() => {
+    let current = true;
+    setInstructions(undefined);
+    setProblem(undefined);
+    api.orgInstructions(org.id).then(
+      (found) => current && setInstructions(found),
+      (failed: Error) => current && setProblem(failed.message),
+    );
+    return () => {
+      current = false;
+    };
+  }, [org.id]);
+  const manager = org.role === 'owner' || org.role === 'admin';
+  // Guests have no Settings (since 0.10.2), so the links to it are for its own people.
+  const settings = (tab: string) => (org.role === 'guest' ? undefined : `${href({ page: 'settings', org: org.slug })}#${tab}`);
+  const rules = AI_RULE_WORDS[org.ai.mode];
+
+  return (
+    <div className="mx-auto flex max-w-[860px] flex-col gap-5 px-6 py-7 max-md:px-4 max-md:py-5">
+      <Card
+        title={`Your AIs in ${org.name}`}
+        text={`What each may do in ${org.name}’s notebooks. Its chip is its own mode, the same everywhere; ${org.name}’s rules and a notebook’s own can only lower it.`}
+      >
+        {!yours ? (
+          <p className="text-muted-foreground">Loading…</p>
+        ) : yours.length ? (
+          <ul aria-label={`Your AIs in ${org.name}`} className="-mx-2 flex flex-col">
+            {yours.map((ai) => (
+              <InOrgRow
+                key={ai.id}
+                ai={ai}
+                lines={aiInOrgLines(ai, ai.found, org)}
+                onRights={() => onRights({ id: ai.id, name: ai.name, mode: ai.mode, ...(ai.key ? { key: true } : {}), ...(ai.notebooks ? { notebooks: [...ai.notebooks] } : {}) })}
+                onRename={() => onRename({ id: ai.id, name: ai.name, ...(ai.connection?.original ? { original: ai.connection.original } : {}) })}
+                onRemove={() => (ai.connection ? onDisconnect(ai.connection) : ai.accessKey && onDelete(ai.accessKey))}
+              />
+            ))}
+          </ul>
+        ) : (
+          <p className="text-[13.5px] text-muted-foreground">None of your AIs is connected. Connect one on this page for {own ? 'Your notebooks' : 'all your AIs'}: it then works in {org.name}’s notebooks too, as its rules let it.</p>
+        )}
+        {failure && (
+          <p className="mt-2 text-[13px] text-removed" role="alert">
+            {failure}
+          </p>
+        )}
+      </Card>
+
+      <Card
+        title={`${org.name}’s rules for AIs`}
+        text={`For every AI in ${org.name}’s notebooks, whoever it works for. Set by its Owners and Admins; everyone in ${org.name} sees them.`}
+        action={
+          settings('ais') && (
+            <ButtonLink href={settings('ais')} onClick={follow}>
+              <SlidersHorizontal className="size-4" aria-hidden="true" /> {manager ? 'Change…' : 'Open in Settings'}
+            </ButtonLink>
+          )
+        }
+      >
+        <dl aria-label={`${org.name}’s rules for AIs`} className="grid grid-cols-[minmax(0,180px)_1fr] gap-x-4 gap-y-2.5 text-[13.5px] max-sm:grid-cols-1 max-sm:gap-y-1">
+          <dt className="text-muted-foreground">What AIs may do</dt>
+          <dd className="max-sm:mb-2">
+            <span className="font-medium">{rules.name}</span> <span className="text-muted-foreground">{rules.text}</span>
+          </dd>
+          <dt className="text-muted-foreground">Which AIs may come in</dt>
+          <dd className="max-sm:mb-2 font-medium">{org.ai.apps ? (org.ai.apps.length ? `Only ${listed(org.ai.apps)}` : 'No app') : 'Every app'}</dd>
+          <dt className="text-muted-foreground">People’s access keys</dt>
+          <dd className="font-medium">{org.ai.keys ? 'Let in' : 'Kept out'}</dd>
+        </dl>
+      </Card>
+
+      <Card
+        title={`${org.name}’s instructions for every notebook`}
+        text={`Your AIs get them in each of ${org.name}’s notebooks, after your own instructions and before the notebook’s; where they differ, the later ones win.`}
+        action={
+          manager &&
+          settings('instructions') && (
+            <ButtonLink href={settings('instructions')} onClick={follow}>
+              <PencilLine className="size-4" aria-hidden="true" /> Edit…
+            </ButtonLink>
+          )
+        }
+      >
+        {problem ? (
+          <p className="text-[13px] text-removed" role="alert">
+            {problem}
+          </p>
+        ) : !instructions ? (
+          <p className="text-muted-foreground">Loading…</p>
+        ) : instructions.text ? (
+          <pre className="scroll-quiet max-h-40 overflow-auto rounded-xl border border-border bg-surface px-3.5 py-3 font-mono text-[12.5px] leading-relaxed whitespace-pre-wrap">{instructions.text}</pre>
+        ) : (
+          <p className="rounded-xl border border-dashed border-input bg-surface px-3.5 py-3 text-[13.5px] text-muted-foreground">None yet. Your AIs get your own instructions and each notebook’s.</p>
+        )}
+        <p className="mt-2.5 flex items-center gap-1.5 text-[12.5px] text-muted-foreground">
+          <ShieldCheck className="size-3.5 shrink-0 text-added" aria-hidden="true" />
+          <span>
+            Only {org.name}’s Owners and Admins change these, in its Settings. No AI tool can.
+            {instructions?.text ? ` About ${instructions.tokens.toLocaleString()} tokens in every chat.` : ''}
+          </span>
+        </p>
+      </Card>
+
+      <p className="flex items-center gap-4 rounded-2xl border border-dashed border-input px-4 py-3 text-[13px] leading-snug text-muted-foreground max-sm:flex-col max-sm:items-start max-sm:gap-2.5">
+        <span className="min-w-0 flex-1">Connecting an AI, your own instructions, access keys and the notebook AIs use when a chat names none are on this page for {own ? 'Your notebooks' : 'all your AIs'}.</span>
+        <Button
+          size="sm"
+          onClick={() => {
+            rememberSpace(undefined);
+            lookAgain();
+          }}
+        >
+          {own ? 'Show Your notebooks' : 'Show all your AIs'}
+        </Button>
+      </p>
+    </div>
+  );
+}
+
+/**
+ * One of your AIs in an organization: its name, the organization's notebooks it may use and what it
+ * may do in them, or why it can't work there; its own mode on its chip; its last use; and its ···
+ * menu, as on its row for Your notebooks.
+ */
+function InOrgRow({ ai, lines, onRights, onRename, onRemove }: { ai: YourRow; lines: ReturnType<typeof aiInOrgLines>; onRights(): void; onRename(): void; onRemove(): void }) {
+  const out = Boolean(lines.out);
+  return (
+    <li className="flex min-h-[60px] items-center gap-3 rounded-xl px-2 py-2 transition-colors hover:bg-surface">
+      <span className={cn('grid size-9 shrink-0 place-items-center rounded-[11px] bg-agent-soft text-[15px]', ai.key && 'text-agent-mark dark:text-[#ff9f5a]', out && 'opacity-55 grayscale')}>
+        {ai.key ? <KeyRound className="size-4" aria-hidden="true" /> : <AgentMark label="" />}
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className={cn('truncate font-medium', out ? 'text-muted-foreground' : 'text-agent')}>{ai.name}</span>
+        {lines.out ? (
+          <span className="text-[12.5px] leading-snug text-[#b45309]">{lines.out}</span>
+        ) : (
+          <>
+            <span className="text-[12.5px] leading-snug text-muted-foreground">
+              {/* On a phone the chip shows only its mark, so the line says its own mode first. */}
+              <span className="md:hidden">{modeName(ai.mode)} · </span>
+              {lines.reach}
+            </span>
+            {lines.lower && <span className="text-[12.5px] leading-snug text-muted-foreground">{lines.lower}</span>}
+          </>
+        )}
+      </span>
+      <ModeChip mode={ai.mode} name={ai.name} onClick={onRights} />
+      <span className="w-[92px] shrink-0 text-right text-[12.5px] whitespace-nowrap text-muted-foreground max-md:hidden">
+        {ai.used === undefined ? (ai.key ? 'Never used' : 'Not used yet') : <>Used <Ago at={ai.used} /></>}
+      </span>
+      <MenuButton
+        label={`More for ${ai.name}`}
+        align="end"
+        items={[
+          { label: 'What it may do…', hint: 'Its mode and notebooks', icon: <SlidersHorizontal />, onSelect: onRights },
+          { label: 'Rename…', hint: 'The name its changes and commits carry', icon: <PencilLine />, onSelect: onRename },
+          ai.key
+            ? { label: 'Delete…', hint: 'It stops at once', icon: <Trash2 />, danger: true, onSelect: onRemove }
+            : { label: 'Disconnect…', hint: 'Sign it out; it can sign in again', icon: <Unplug />, danger: true, onSelect: onRemove },
+        ]}
+        className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent touch:size-10"
+      >
+        <Ellipsis className="size-4" aria-hidden="true" />
+      </MenuButton>
+    </li>
   );
 }
 

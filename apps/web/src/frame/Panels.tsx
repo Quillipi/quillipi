@@ -13,6 +13,7 @@ import { Archive, ArrowRight, ChevronRight, ChevronsLeft, FileText, House, Plus,
 import { type ReactNode, useState } from 'react';
 import { deletedIn } from '../deleting';
 import { cn } from '../lib/cn';
+import { aiCalled } from '../makers';
 import { backupDetail } from '../news';
 import { href, useRoute } from '../router';
 import { addressOf, homeOf, inSpace, spaceName } from '../spaces';
@@ -151,10 +152,12 @@ function NotebookRow({ card }: { card: NotebookCard }) {
 
 /** At the foot: when an AI last worked in any notebook, or how to connect one; both lead to Agents. */
 function HomeStatus({ cards }: { cards: NotebookCard[] }) {
+  const me = useShelf((state) => state.me);
   const last = cards.flatMap((card) => (card.summary?.lastAgent ? [{ card, ...card.summary.lastAgent }] : [])).sort((a, b) => b.at - a.at)[0];
   if (!cards.length) return null;
+  // Someone else's AI with its person's name (since 0.11.0).
   return last ? (
-    <StatusCard art="/3d/sparkles_3d.png" title={last.agent} text={`Worked in ${last.card.title} ${formatAgo(last.at, Date.now())}.`} action={{ label: 'Agents', href: '/agents' }} />
+    <StatusCard art="/3d/sparkles_3d.png" title={aiCalled(last.agent, last.of, me?.id)} text={`Worked in ${last.card.title} ${formatAgo(last.at, Date.now())}.`} action={{ label: 'Agents', href: '/agents' }} />
   ) : (
     <StatusCard art="/3d/sparkles_3d.png" title="Connect an AI" text="Let your AI read and write your notebooks. Every change it makes is marked and committed with its name." action={{ label: 'Set up', href: '/agents' }} />
   );

@@ -21,6 +21,7 @@ const acme: Org = {
   plan: { name: 'teams', state: 'early-access', price: 29, currency: 'USD', members: 10, guests: 10, since: 1 },
   made: 1,
   rules: { makeNotebooks: true, invite: false, newNotebooks: 'edit' },
+  ai: { mode: 'edit', keys: true },
 };
 const beta: Org = { ...acme, id: 'p7q2r9s4', slug: 'beta', name: 'Beta', role: 'guest', members: 4 };
 

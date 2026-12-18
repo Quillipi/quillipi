@@ -36,6 +36,7 @@ const acme: Org = {
   plan: { name: 'teams', state: 'early-access', price: 29, currency: 'USD', members: 10, guests: 10, since: 1 },
   made: 1,
   rules: { makeNotebooks: true, invite: false, newNotebooks: 'edit' },
+  ai: { mode: 'edit', keys: true },
 };
 
 const backup = (state: BackupState['state']): BackupState => ({ state, at: 1 }) as BackupState;

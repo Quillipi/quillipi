@@ -39,7 +39,11 @@ describe('what a connection may do, in the library', () => {
   it('is Read and write for a new app unless the consent page said otherwise, and a connected app keeps its own', async () => {
     const { library } = await shelf();
     expect(library.signedIn(chatgpt, 'web', [chatgpt.client], 'read')).toMatchObject({ label: 'ChatGPT', mode: 'read' });
-    expect(library.access(chatgpt)).toEqual({ actor: { kind: 'agent', agent: 'ChatGPT', connection: expect.any(String), person: { id: OWNER, login: 'OctoCat', name: 'The Octocat', email: '583231+OctoCat@users.noreply.github.com' } }, mode: 'read' });
+    expect(library.access(chatgpt)).toEqual({
+      actor: { kind: 'agent', agent: 'ChatGPT', connection: expect.any(String), person: { id: OWNER, login: 'OctoCat', name: 'The Octocat', email: '583231+OctoCat@users.noreply.github.com' } },
+      mode: 'read',
+      app: 'ChatGPT',
+    });
     // Signing in again with another choice keeps what was chosen for it: the page can't show that before GitHub says who it is.
     expect(library.signedIn(chatgpt, 'web', [chatgpt.client], 'edit')).toMatchObject({ mode: 'read' });
     // A connection made by a call, as for an app that signed in before 0.6.0, may read and write, as it could then.
@@ -59,7 +63,7 @@ describe('what a connection may do, in the library', () => {
     library.setRights(OWNER, id, { mode: 'review', notebooks: ['aiva', 'kimet-docs'] });
     clock.now += 60_000;
     library.setRights(OWNER, id, { notebooks: null });
-    expect(library.access(chatgpt)).toEqual({ actor: expect.objectContaining({ agent: 'ChatGPT' }), mode: 'review' });
+    expect(library.access(chatgpt)).toEqual({ actor: expect.objectContaining({ agent: 'ChatGPT' }), mode: 'review', app: 'ChatGPT' });
     expect(library.rights()).toEqual([
       { id: 4, at: clock.now, connection: id, ai: 'ChatGPT', what: 'notebooks', wasNotebooks: ['aiva', 'kimet-docs'] },
       { id: 3, at: clock.now - 60_000, connection: id, ai: 'ChatGPT', what: 'notebooks', notebooks: ['aiva', 'kimet-docs'] },
@@ -153,8 +157,8 @@ describe('what a connection may do, in the library', () => {
     expect(library.access(chatgpt)).toMatchObject({ mode: 'edit' });
     expect(library.keys(OWNER)).toEqual([expect.objectContaining({ id: 'n8nkey22', mode: 'read' })]);
     // Modes alone left it at 2; 0.9.1 raised it to 3 when people could join, 0.10.0 to 4 with who
-    // may do what in each notebook, and 0.10.2 to 5 with Guests.
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '5' }]);
+    // may do what in each notebook, 0.10.2 to 5 with Guests, and 0.11.0 to 6 with the rules for AIs.
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '6' }]);
     // A list it can't read gives no notebook, never every one.
     sql.exec("UPDATE connections SET notebooks = 'not json' WHERE id = 'chatgpt2'");
     expect(library.access(chatgpt)).toMatchObject({ notebooks: [] });
@@ -199,7 +203,7 @@ describe('what an AI may do, at the door', () => {
     const gpt = await connect(c, new TestApp('ChatGPT', CHATGPT), undefined, 'read');
     expect((await gpt.listTools()).tools.map((tool) => tool.name)).toEqual(['map', 'read', 'search', 'changes', 'compare', 'history']);
     expect(gpt.getInstructions()).toMatch(/You may only read here: you have the tools that read, and none that edit, commit, organize or make notebooks\. Only people change what an AI may do, on the Agents page\.$/);
-    expect(text(await gpt.callTool({ name: 'map', arguments: {} }))).toMatch(/^you: ChatGPT · visit v[0-9a-z]{4} · read only \(pass visit/m);
+    expect(text(await gpt.callTool({ name: 'map', arguments: {} }))).toMatch(/^you: ChatGPT for The Octocat · visit v[0-9a-z]{4} · read only \(pass visit/m);
     const browser = await owner(c);
     const data = await agentsData(browser);
     expect(data.connections).toEqual([expect.objectContaining({ app: 'ChatGPT', mode: 'read' })]);
@@ -215,7 +219,7 @@ describe('what an AI may do, at the door', () => {
     expect((await post(browser, '/api/agents/rights', { id, mode: 'review' })).status).toBe(200);
     const map = text(await gpt.callTool({ name: 'map', arguments: { read: ['about'] } }));
     const visit = /visit (v[0-9a-z]{4})/.exec(map)![1]!;
-    expect(map).toMatch(/^you: ChatGPT · visit v[0-9a-z]{4} · read and write, commits wait for The Octocat's review \(pass visit/m);
+    expect(map).toMatch(/^you: ChatGPT for The Octocat · visit v[0-9a-z]{4} · read and write, commits wait for The Octocat's review \(pass visit/m);
     const ops = [{ op: 'insert', after: block(map, 'About').id, text: 'Waits for review.' }];
     const reply = text(await gpt.callTool({ name: 'patch', arguments: { path: 'about', ops, commit: 'Waiting', visit } }));
     expect(reply).toContain("⏸ held the changes to about for The Octocat to review: every commit of yours here waits for The Octocat's review");
@@ -232,7 +236,7 @@ describe('what an AI may do, at the door', () => {
     expect(text(refused)).toBe('✗ ChatGPT may only read here, so it can’t use commit. Only people change what an AI may do, on the Agents page.');
 
     await post(browser, '/api/agents/rights', { id, mode: 'edit' });
-    expect(text(await gpt.callTool({ name: 'map', arguments: { visit } }))).toMatch(/^you: ChatGPT · visit v[0-9a-z]{4} · read and write$/m);
+    expect(text(await gpt.callTool({ name: 'map', arguments: { visit } }))).toMatch(/^you: ChatGPT for The Octocat · visit v[0-9a-z]{4} · read and write$/m);
     expect((await agentsData(browser)).rights.map(({ what, mode, was }) => `${what} ${was ?? ''}→${mode}`)).toEqual(['mode read→edit', 'mode review→read', 'mode edit→review', 'connected →edit']);
   });
 
