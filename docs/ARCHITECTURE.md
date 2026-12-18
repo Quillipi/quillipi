@@ -115,7 +115,8 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
                     since 0.10.0), a notebook's Settings (NotebookSettings, since 0.10.0) and a
                     space's Recently deleted (Deleted, since 0.10.3)
   components/       the tabs, the toolbar, the line above a notebook you can only view (ViewOnly),
-                    the breadcrumb and the views
+                    the breadcrumb and the views; an access key's row and dialogs (Keys, since
+                    0.11.2), for your keys on Agents and an organization's in its Settings
 
 apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner's own account
   src/index.ts           the Worker: workers-oauth-provider in front, /status, and the /dev/
@@ -139,7 +140,8 @@ apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner'
                          notebook; since 0.10.2 sharing by GitHub username, which invites Guests;
                          since 0.10.3 deleting, Recently deleted, Restore and erasing; since
                          0.11.0 what AIs may do in each space, which may come in, and the
-                         instructions in layers
+                         instructions in layers; since 0.11.2 an organization's own keys, which
+                         work for it rather than a person
   src/orgs.ts            organizations, their members and roles, the addresses they gave up, and
                          their audit logs (since 0.9.0); invites, joining, leaving and removal
                          (since 0.9.1); Guests' invites with their notebooks, and guest places
@@ -1235,6 +1237,59 @@ Priya's Claude ─► patch acme/roadmap ─► door: library.route ─► aiIn:
 - **Storage**: the library moves to 6, since 0.10.3 knows no rules for AIs and would let AIs write
   where an organization said Read only; rooms stay 3.
 
+### Organization keys (since 0.11.2)
+
+Step T4b of Design: Teams. The company's own franking machine: a manager buys it, it is labelled
+"n8n (Acme)", it stays when that manager leaves, and its letters are signed by the company.
+
+```
+Acme's key ─► /mcp (Bearer qpk_…) ─► keys.ts: resolveKey ─► library.keyCaller: person = org:<id>
+                                                    │
+               library.access ─► orgKeyAccess: Acme here? (deleted: who, until when) · key live?
+                     actor = { agent: n8n, connection, org: { id, name: Acme, email } }
+                                                    │
+               route: levelsOf(org:<id>) = Can edit in Acme's notebooks, nothing else
+                     mode = lowest of  its own mode · Acme's rule for AIs · the notebook's own
+                     (People's access keys and the list of apps don't cover it)
+                                                    │
+               room ─► "n8n (Acme)" to people · "Acme's n8n" to AIs · commits authored by Acme
+```
+
+- **Whose it is** (`library.ts`): an organization's key is a row of `connections` whose `person` is
+  the organization's space key, `org:<id>`, as its instructions and audit log are kept, with `by`,
+  the GitHub number of the Owner or Admin who made it. `keyOrg(person)` tells such a caller apart;
+  a person is always a GitHub number. It is made, renamed, changed and deleted by the
+  organization's Owners and Admins (`makeOrgKey`, `changeOrgKey`, `deleteOrgKey`; `POST
+  /api/orgs/<id>/keys`, `/keys/<key>`, `/keys/<key>/delete`), each change in its audit log ('org
+  key made', 'org key renamed', 'org key mode', 'org key notebooks', 'org key deleted', with the
+  notebooks' titles then), at most 20 per organization. Its notebooks are chosen when it is made.
+- **What it reaches** (`levelsOf`, `findFor`, `aiOutOf`): every notebook of its organization as Can
+  edit would, those closed to Members too, as an Admin's AI would, and nothing else; a name alone
+  is one of its organization's. `aiAccess` takes `own`, so the rule for people's keys doesn't keep
+  it out, and keys are never judged by the list of apps. It gets its organization's instructions
+  and the notebook's own, with no person's part (`hostInstructions`), and never makes notebooks: the
+  door doesn't list `create_notebook` for it, and `create` refuses one.
+- **While its organization is deleted** `orgKeyAccess` refuses it with who deleted it and until
+  when it can be restored; restored, it works again; erasing the organization deletes its keys'
+  rows. A deleted key's fingerprint goes at once, as a person's does.
+- **In the engine** (`engine.ts`): `AgentActor.org` says an AI works for an organization; its
+  `aiPeople` entry is then `org:<id>` and `people` keeps the organization's name and email, so
+  `aiCalled` gives "n8n (Acme)" to everyone, `aiAs` "Acme's n8n" to other AIs, and a commit's Git
+  author is the organization (`personOf`). `AiPerson.id` is `org:<id>` for it, which no GitHub
+  number can be, so nobody takes it for their own: `heldIsTheirs` and `aiIsTheirs` are false for
+  everyone, so approving its held commits and undoing its changes need Can review, and its replies
+  say "someone in Acme who can review it" (`orgNameOf`, `heldFor`). Its email is its ID and
+  address at this Quillipi's own host (`orgEmail`), which receives no mail, so GitHub links its
+  commits to nobody. The laptop has no organizations, and nothing there changes.
+- **The screens** were chosen from previews on 2026-12-19: **Acme's keys**, a card in an
+  organization's **Settings → AIs** above **AIs in Acme**, which lists them too, "for Acme"; **New
+  key** (`dialogs/NewKey.tsx` with `org`) with the notebooks chosen in it, reaching none until
+  chosen; the key's rows and dialogs shared with Agents (`components/Keys.tsx`).
+- **Storage**: none raised. The library adds the column `by`, which 0.11.1 never reads; 0.11.1
+  refuses an organization's key as someone not let in (`standing('org:<id>')` is none) and lists it
+  nowhere. A room keeps the organization in `people` and `aiPeople`, which 0.11.1 reads as whom an
+  AI works for.
+
 ### The editor's addresses
 
 `EditorApi` (`packages/engine/src/editor-api.ts`) answers everything the editor asks of a
@@ -2173,6 +2228,7 @@ are remembered per notebook in local storage.
 | AI instructions for every notebook are each person's (since 0.9.1) | One person's rules shouldn't steer another's AI; an organization's own came in 0.11.0, as a layer of their own, signed |
 | An AI's mode is the lowest of its own, its person's level and the rules (since 0.11.0) | Each one who may say no can, and none can raise what another lowered; the reply names the rule that decided, and who changes it |
 | Apps told apart by the name they sign in with (since 0.11.0) | Nobody can rename it, so a rule can't be dodged by a label; an app without a published identity names itself, so the list is a team rule, not a lock |
+| An organization's key works for the organization, its commits authored by it (since 0.11.2) | A bot's key shouldn't stop when the person who made it leaves, nor carry their name; kept under the organization's space key, so an older release refuses it and the library's storage stays 6 |
 | Settings kept in the library, a Worker variable winning when it holds a value | A fresh deploy works with no file to edit, the public repo holds nobody's values, and anyone can still keep a key as a Worker secret |
 | Renaming a notebook is a commit of its own | The title lives in `inklog.json` so it travels with the history; committing it at once, like renaming a repository, says when it was called what and leaves other work uncommitted |
 | Tailwind CSS and Radix for the app's screens | Contributors know them, the supplied tree component uses Tailwind's classes as they are, and Radix gives menus, dialogs and tooltips their keyboard and focus behaviour; hand-written CSS copies of both had drifted and gone wrong |

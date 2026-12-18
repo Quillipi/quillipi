@@ -9,7 +9,10 @@
  *                                                its person's level there (Can view: read only),
  *                                                its organization's rule for AIs,
  *                                                the notebook's own rule for AIs )
- *   and in an organization nothing at all for an app, or an access key, that it doesn't let in
+ *   and in an organization nothing at all for an app, or a person's access key, that it doesn't let in
+ *
+ * An organization's own key (since 0.11.2), for a bot that works for it, has no person: it reaches
+ * the organization's notebooks as Can edit would, so only its own mode and the rules cap it.
  *
  * One pure function, aiAccess, works it out with what limited it, so the door, the rooms and the app
  * say the same thing. A rule can only lower what an AI may do, never raise it: an AI never does more
@@ -100,6 +103,11 @@ export interface AiPlace {
   app: string;
   /** It is an access key, which the organization's keys rule decides on, not its list of apps. */
   key?: boolean;
+  /**
+   * It is the organization's own key (since 0.11.2), for a bot that works for it: its Owners and
+   * Admins made it themselves, so the rule for people's keys doesn't cover it.
+   */
+  own?: boolean;
 }
 
 /**
@@ -109,9 +117,9 @@ export interface AiPlace {
  */
 export type AiAccess = { mode: AiMode; limits: AiLimit[] } | { out: 'app' | 'key' };
 
-export function aiAccess({ level, mode, rules, notebook, app, key = false }: AiPlace): AiAccess | undefined {
+export function aiAccess({ level, mode, rules, notebook, app, key = false, own = false }: AiPlace): AiAccess | undefined {
   if (level === undefined) return undefined;
-  if (rules && key && !rules.keys) return { out: 'key' };
+  if (rules && key && !own && !rules.keys) return { out: 'key' };
   if (rules && !key && rules.apps && !rules.apps.includes(app)) return { out: 'app' };
   const caps: [AiLimit, AiMode][] = [];
   if (level === 'view') caps.push(['person', 'read']);

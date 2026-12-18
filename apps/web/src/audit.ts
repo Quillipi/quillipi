@@ -3,7 +3,9 @@
  * first; since 0.9.1 people's invites, joining, leaving, removal and roles too; since 0.10.0 who can
  * see each notebook, the Members' rules and archiving; since 0.10.2 Guests; since 0.10.3 deleting,
  * restoring and, by Quillipi itself, erasing; since 0.11.0 the rules for AIs, a notebook's own rule
- * for AIs and the instructions for every notebook. Pure, so it is tested without a browser.
+ * for AIs and the instructions for every notebook; since 0.11.2 the organization's own keys, made,
+ * renamed, changed and deleted, and a plain sentence for any entry a later release wrote. Pure, so it
+ * is tested without a browser.
  */
 import {
   AI_RULE_WORDS,
@@ -12,6 +14,7 @@ import {
   LEVEL_WORDS,
   MEMBERS_WORDS,
   NOTEBOOK_RULE_WORDS,
+  ORG_KEY_MODE_WORDS,
   ROLE_WORDS,
   type OrgRole,
   isAiMode,
@@ -31,8 +34,11 @@ export function auditWho(who: AuditWho, me?: string): string {
   return who.personName ? `${who.name} (${who.personName})` : who.name;
 }
 
-/** What happened, after who did it: "made Acme, on Teams (free during early access)". */
-export function auditWhat(entry: AuditEntry, me?: string): string {
+/**
+ * What happened, after who did it: "made Acme, on Teams (free during early access)". `org` is the
+ * organization's name now, for its own keys (since 0.11.2): "made Acme’s key n8n".
+ */
+export function auditWhat(entry: AuditEntry, me?: string, org?: string): string {
   const name = entry.name ?? '';
   switch (entry.what) {
     case 'org made':
@@ -108,7 +114,43 @@ export function auditWhat(entry: AuditEntry, me?: string): string {
         : `set ${name}’s own rule for AIs to ${notebookRuleWords(entry.now)}${entry.was && entry.was !== 'none' ? `, was ${notebookRuleWords(entry.was)}` : ''}`;
     case 'org instructions':
       return 'changed the instructions for every notebook in it, which every AI here gets';
+    // Its own keys, for bots (since 0.11.2)
+    case 'org key made':
+      return `made ${keyOf(org)} ${name}: ${orgKeyModeWords(entry.now)}, in ${keyNotebooks(entry.notebooks, org)}`;
+    case 'org key renamed':
+      return `renamed ${keyOf(org)} ${entry.was ?? '?'} to ${entry.now ?? name}`;
+    case 'org key mode':
+      return `changed what ${name} may do to ${orgKeyModeWords(entry.now)}${entry.was ? `, was ${orgKeyModeWords(entry.was)}` : ''}`;
+    case 'org key notebooks':
+      return `changed the notebooks ${name} may use to ${keyNotebooks(entry.notebooks, org)}, was ${keyNotebooks(entry.wasNotebooks, org)}`;
+    case 'org key deleted':
+      return `deleted ${keyOf(org)} ${name}; it stopped at once`;
+    // An entry a later Quillipi wrote, which this one can't word, as after going back to an earlier release.
+    default:
+      return 'made a change that this version of Quillipi can’t describe';
   }
+}
+
+/** Whose key it is, before its name: "Acme’s key". */
+function keyOf(org: string | undefined): string {
+  return `${whoseOrg(org)} key`;
+}
+
+/** Whose it is: "Acme’s", or "the organization’s" where its name isn't known. */
+function whoseOrg(org: string | undefined): string {
+  return org ? `${org}’s` : 'the organization’s';
+}
+
+/** What an organization's key may do, as its dialog names it: "Commits wait for review". */
+function orgKeyModeWords(value: string | undefined): string {
+  return isAiMode(value) ? ORG_KEY_MODE_WORDS[value].name : (value ?? '?');
+}
+
+/** The notebooks an organization's key may use: "Roadmap and Pricing", or "all of Acme’s notebooks". */
+function keyNotebooks(titles: readonly string[] | undefined, org: string | undefined): string {
+  if (!titles) return `all of ${whoseOrg(org)} notebooks`;
+  if (titles.length < 2) return titles[0] ?? 'no notebook';
+  return `${titles.slice(0, -1).join(', ')} and ${titles.at(-1)}`;
 }
 
 /** A change to the rules for AIs (since 0.11.0), as Settings → AIs words each part. */
@@ -173,6 +215,6 @@ function aRole(role: string | undefined): string {
 }
 
 /** An entry in one sentence: "You made Acme, on Teams (free during early access)." */
-export function auditText(entry: AuditEntry, me?: string): string {
-  return `${auditWho(entry.who, me)} ${auditWhat(entry, me)}.`;
+export function auditText(entry: AuditEntry, me?: string, org?: string): string {
+  return `${auditWho(entry.who, me)} ${auditWhat(entry, me, org)}.`;
 }

@@ -22,7 +22,6 @@
 import {
   type AccessKey,
   type AgentConnection,
-  type AiMode,
   AI_RULE_WORDS,
   MAX_ACCESS_KEYS,
   type AgentsData,
@@ -30,11 +29,12 @@ import {
   type OrgInstructions,
   type RightsChange,
 } from '@inklog/core';
-import { ChevronDown, Ellipsis, Eye, Hourglass, KeyRound, PencilLine, Plus, ShieldCheck, SlidersHorizontal, Trash2, TriangleAlert, Unplug } from 'lucide-react';
+import { Ellipsis, KeyRound, PencilLine, Plus, ShieldCheck, SlidersHorizontal, Trash2, TriangleAlert, Unplug } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { Problem } from '../App';
 import { api } from '../api';
 import { ConnectAi } from '../components/ConnectAi';
+import { DeleteKeyDialog, KeyRow, ModeChip, RenameDialog } from '../components/Keys';
 import { connectedApps } from '../connect';
 import { Instructions } from '../dialogs/Instructions';
 import { NewKey } from '../dialogs/NewKey';
@@ -49,7 +49,7 @@ import { href, lookAgain } from '../router';
 import { notebookLabel, rememberSpace } from '../spaces';
 import { loadHome, useShelf } from '../store';
 import { Button, ButtonLink } from '../ui/Button';
-import { Dialog, DialogActions, Field, inputStyles } from '../ui/Dialog';
+import { Dialog, DialogActions } from '../ui/Dialog';
 import { AgentMark, Ago } from '../ui/Marks';
 import { MenuButton } from '../ui/Menu';
 import { Context } from './Home';
@@ -236,7 +236,10 @@ export function Agents() {
                     {keys.map((key) => (
                       <KeyRow
                         key={key.id}
-                        accessKey={key}
+                        name={key.name}
+                        mode={key.mode}
+                        made={<>Made <Ago at={key.made} /></>}
+                        {...(key.used !== undefined ? { used: key.used } : {})}
                         notebooks={notebooksText(key.notebooks, titleOf)}
                         onRights={() => setChoosing({ id: key.id, name: key.name, mode: key.mode, key: true, ...(key.notebooks ? { notebooks: key.notebooks } : {}) })}
                         onRename={() => setRenaming({ id: key.id, name: key.name })}
@@ -295,9 +298,25 @@ export function Agents() {
       </div>
       {choosing && <RightsDialog target={choosing} cards={cards} onClose={() => setChoosing(undefined)} onDone={load} />}
       {instructing && <Instructions scope="shared" onClose={() => setInstructing(false)} />}
-      {renaming && <RenameDialog renamed={renaming} onClose={() => setRenaming(undefined)} onDone={load} />}
+      {renaming && (
+        <RenameDialog
+          name={renaming.name}
+          {...(renaming.original ? { original: renaming.original } : {})}
+          save={(name) => api.renameAgent(renaming.id, name)}
+          onClose={() => setRenaming(undefined)}
+          onDone={load}
+        />
+      )}
       {making && <NewKey onClose={() => setMaking(false)} onMade={load} />}
-      {deleting && <DeleteKeyDialog accessKey={deleting} onClose={() => setDeleting(undefined)} onDone={load} />}
+      {deleting && (
+        <DeleteKeyDialog
+          name={deleting.name}
+          kept="Its uncommitted changes stay in your notebooks, marked with its name, for you to commit or undo."
+          remove={() => api.deleteKey(deleting.id)}
+          onClose={() => setDeleting(undefined)}
+          onDone={load}
+        />
+      )}
       {disconnecting && (
         <DisconnectDialog
           connection={disconnecting}
@@ -616,109 +635,6 @@ interface Renamed {
   original?: string;
 }
 
-/** Renaming a connected AI or a key: new changes and commits carry the new name; commits made before keep theirs. */
-function RenameDialog({ renamed, onClose, onDone }: { renamed: Renamed; onClose(): void; onDone(): void }) {
-  const [name, setName] = useState(renamed.name);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const save = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setBusy(true);
-    try {
-      await api.renameAgent(renamed.id, name.trim());
-      onDone();
-      onClose();
-    } catch (failure) {
-      setError((failure as Error).message);
-      setBusy(false);
-    }
-  };
-  return (
-    <Dialog title={`Rename ${renamed.name}`} description="Its changes and commits carry this name from now on. Commits made before keep the name they were made with." onClose={onClose}>
-      <form onSubmit={(event) => void save(event)}>
-        <Field label="Name" hint={renamed.original ? `It is ${renamed.original}` : undefined}>
-          <input autoFocus required maxLength={60} value={name} placeholder="Such as Claude Code · laptop" onChange={(event) => setName(event.target.value)} className={inputStyles} />
-        </Field>
-        {error && (
-          <p className="mt-3 text-[13px] text-removed" role="alert">
-            {error}
-          </p>
-        )}
-        <DialogActions>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" disabled={busy || !name.trim() || name.trim() === renamed.name}>
-            Rename
-          </Button>
-        </DialogActions>
-      </form>
-    </Dialog>
-  );
-}
-
-/**
- * One access key: its name in an AI's orange, since its work shows as an AI's; what it may do and
- * when it was made; when it was last used; and its ··· menu.
- */
-function KeyRow({ accessKey, notebooks, onRights, onRename, onDelete }: { accessKey: AccessKey; notebooks: string; onRights(): void; onRename(): void; onDelete(): void }) {
-  const { name, mode, made, used } = accessKey;
-  const lastUse = used === undefined ? 'Never used' : <>Used <Ago at={used} /></>;
-  return (
-    <li className="flex min-h-[60px] items-center gap-3 rounded-xl px-2 py-2 transition-colors hover:bg-surface">
-      <span className="grid size-9 shrink-0 place-items-center rounded-[11px] bg-agent-soft text-agent-mark dark:text-[#ff9f5a]">
-        <KeyRound className="size-4" aria-hidden="true" />
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate font-medium text-agent">{name}</span>
-        <span className="truncate text-[12.5px] text-muted-foreground max-md:hidden">
-          Made <Ago at={made} /> · {notebooks}
-        </span>
-        {/* On a phone the chip shows only its mark, so this line says the mode and notebooks first, and the last use if there is room. */}
-        <span className="truncate text-[12.5px] text-muted-foreground md:hidden">
-          {modeName(mode)} · {notebooks} · {used === undefined ? 'never used' : <>used <Ago at={used} /></>}
-        </span>
-      </span>
-      <ModeChip mode={mode} name={name} onClick={onRights} />
-      <span className="w-[92px] shrink-0 text-right text-[12.5px] whitespace-nowrap text-muted-foreground max-md:hidden">{lastUse}</span>
-      <MenuButton
-        label={`More for ${name}`}
-        align="end"
-        items={[
-          { label: 'What it may do…', hint: 'Its mode and notebooks', icon: <SlidersHorizontal />, onSelect: onRights },
-          { label: 'Rename…', hint: 'The name its changes and commits carry', icon: <PencilLine />, onSelect: onRename },
-          { label: 'Delete…', hint: 'It stops at once', icon: <Trash2 />, danger: true, onSelect: onDelete },
-        ]}
-        className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent touch:size-10"
-      >
-        <Ellipsis className="size-4" aria-hidden="true" />
-      </MenuButton>
-    </li>
-  );
-}
-
-const MODE_ICONS: Record<AiMode, typeof Eye> = { edit: PencilLine, review: Hourglass, read: Eye };
-
-/** An AI's mode on its row, which opens the dialog that changes it and its notebooks. */
-function ModeChip({ mode, name, onClick }: { mode: AiMode; name: string; onClick(): void }) {
-  const Icon = MODE_ICONS[mode];
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={`${modeName(mode)}. Change what ${name} may do`}
-      className={cn(
-        'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12.5px] font-medium whitespace-nowrap outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring touch:h-9',
-        mode === 'edit' && 'border-border bg-background text-foreground hover:bg-accent',
-        mode === 'review' && 'border-agent-mark/30 bg-agent-soft text-agent hover:brightness-[0.98]',
-        mode === 'read' && 'border-border bg-muted text-muted-foreground hover:text-foreground',
-      )}
-    >
-      <Icon className="size-3.5" aria-hidden="true" />
-      <span className="max-sm:sr-only">{modeName(mode)}</span>
-      <ChevronDown className="size-3.5 opacity-60" aria-hidden="true" />
-    </button>
-  );
-}
-
 /** One change to what an AI may do: what it was, and when; "you" for the owner's own changes on this page. */
 function RightsRow({ change, text }: { change: RightsChange; text: string }) {
   const Icon = change.what === 'connected' ? undefined : change.what === 'disconnected' ? Unplug : change.key ? KeyRound : ShieldCheck;
@@ -733,39 +649,6 @@ function RightsRow({ change, text }: { change: RightsChange; text: string }) {
         <Ago at={change.at} />
       </span>
     </li>
-  );
-}
-
-/** Deleting a key: whatever uses it is refused from its next request; what it hasn't committed stays, with its name. */
-function DeleteKeyDialog({ accessKey, onClose, onDone }: { accessKey: AccessKey; onClose(): void; onDone(): void }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const remove = async () => {
-    setBusy(true);
-    try {
-      await api.deleteKey(accessKey.id);
-      onDone();
-      onClose();
-    } catch (failure) {
-      setError((failure as Error).message);
-      setBusy(false);
-    }
-  };
-  return (
-    <Dialog title={`Delete ${accessKey.name}?`} description="Whatever uses this key is refused from its next request. This can’t be undone; you can make a new key." onClose={onClose}>
-      <p className="text-[14px] leading-relaxed">Its uncommitted changes stay in your notebooks, marked with its name, for you to commit or undo.</p>
-      {error && (
-        <p className="mt-3 text-[13px] text-removed" role="alert">
-          {error}
-        </p>
-      )}
-      <DialogActions>
-        <Button onClick={onClose}>Keep</Button>
-        <Button variant="danger" disabled={busy} onClick={() => void remove()}>
-          Delete
-        </Button>
-      </DialogActions>
-    </Dialog>
   );
 }
 

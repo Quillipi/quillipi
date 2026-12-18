@@ -4,6 +4,45 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.11.2 (2026-12-19)
+
+**Organization keys** (Teams, step T4b): an organization's Owners and Admins make access keys of
+its own, for bots that work for it, such as n8n or CI, rather than for a person. Such a key keeps
+working when whoever made it leaves, and its work goes as the organization's. Nothing to set up,
+and storage stays at version 6 for the library and 3 for each notebook, so going back to 0.11.1
+still works; there, organization keys are refused.
+
+- **Acme's keys**, a card of their own in an organization's **Settings → AIs**, for its Owners
+  and Admins: **New key** asks for its name, what it may do (**Read and write**, **Commits wait
+  for review** or **Read only**) and its notebooks, all of the organization's, new ones too, or
+  only those ticked; it reaches none until they choose. The key is shown once, with examples, and
+  only its fingerprint is kept, as for a person's key; its curl example maps one of the notebooks it
+  may use, since it has no default of its own. Each row says who made it and when, its
+  notebooks and when it was last used, with **What it may do…**, **Rename…** and **Delete…**, which
+  stops it at once. At most 20 per organization. **AIs in Acme** lists them too, "for Acme".
+- **It works for the organization.** It reaches only that organization's notebooks, those closed
+  to Members too, and never anyone's own notebooks or another organization's; a notebook moved out
+  leaves its reach at once. It may do the lowest of its own mode, the organization's rule for AIs
+  and each notebook's own rule. The switch for people's access keys and the list of apps that may
+  come in don't cover it, since Owners and Admins made it themselves.
+- **Its work goes as the organization's**: "n8n (Acme)" in History, the margin, the tabs, the
+  tree, Home and the bell, for everyone, and "Acme's n8n" to other AIs. Its own
+  `you:` line says "n8n for Acme". Its commits are authored by the organization, with an email at
+  this Quillipi's own address that receives no mail, so GitHub links them to nobody; when a person
+  commits its changes, the organization is a co-author.
+- **With no person of its own**, its held commits wait for anyone who can review them there, and
+  undoing its changes needs Can review. It gets the organization's instructions and each notebook's
+  own, with no person's part. It makes no notebooks: a new notebook needs a person to set it up
+  and share it.
+- **When the organization is deleted** its keys stop, and whatever uses one is told who deleted it
+  and until when it can be restored; restored, they work again; once it is erased, they go.
+- **The audit log** keeps each key made, renamed, changed (its mode or its notebooks) and deleted,
+  with who did it. An entry that a later release wrote reads as a plain sentence, rather than
+  "undefined", after going back to this one.
+- **Going back to 0.11.1** keeps everything, and an organization key there is refused, as if the
+  person it worked for had left; 0.11.1 shows it nowhere, and its audit log can't word the entries
+  for organization keys.
+
 ## 0.11.1 (2026-12-19)
 
 **A security fix for developers.** Vite, which builds the app and serves it while Quillipi is

@@ -13,6 +13,10 @@
  *   library; a key the library doesn't know, never made or deleted, is refused with what to do.
  * - Deleting a key takes its fingerprint out of the library, so its next request is refused at
  *   once: nothing is cached, unlike an app's sign-in in Workers KV.
+ * - Since 0.11.2 an organization's Owners and Admins make keys of its own, in its Settings → AIs, for
+ *   bots that work for it rather than for a person. Such a key is checked here the same way; the
+ *   library knows it by the organization it belongs to (`org:<id>` as its person) and lets it reach
+ *   only that organization's notebooks.
  */
 import { ExternalTokenError, type ResolveExternalTokenResult } from '@cloudflare/workers-oauth-provider';
 import { type DoorProps, library } from './door.js';
@@ -44,7 +48,7 @@ export async function resolveKey(token: string, env: Env, resource: string): Pro
   const key = await library(env).keyCaller(await fingerprint(token));
   if (!key) {
     throw new ExternalTokenError('invalid_token', {
-      description: 'This access key isn’t known here: it was deleted, or it is mistyped. Make a new one on the Agents page of your Quillipi.',
+      description: 'This access key isn’t known here: it was deleted, or it is mistyped. Make a new one on the Agents page of your Quillipi, or for an organization’s key in its Settings → AIs.',
       statusCode: 401,
     });
   }

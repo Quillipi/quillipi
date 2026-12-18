@@ -63,6 +63,13 @@ describe('an AI’s mode in a notebook (TD9)', () => {
     // Outside an organization, no list applies.
     expect(aiAccess({ level: 'full', mode: 'edit', app: 'Cursor' })).toEqual({ mode: 'edit', limits: [] });
   });
+
+  it('lets the organization’s own key in whatever its rule for people’s keys says, and caps it by its rule for AIs (since 0.11.2)', () => {
+    const rules: AiRules = { mode: 'review', apps: [], keys: false };
+    expect(aiAccess({ level: 'edit', mode: 'edit', app: 'n8n', rules, key: true, own: true })).toEqual({ mode: 'review', limits: ['org'] });
+    expect(aiAccess({ level: 'edit', mode: 'edit', app: 'n8n', rules, key: true, own: true, notebook: 'read' })).toEqual({ mode: 'read', limits: ['notebook'] });
+    expect(aiAccess({ level: 'edit', mode: 'edit', app: 'n8n', rules, key: true })).toEqual({ out: 'key' });
+  });
 });
 
 describe('rules as kept', () => {

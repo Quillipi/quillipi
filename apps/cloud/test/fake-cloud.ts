@@ -266,6 +266,10 @@ function libraryStub(library: Library) {
     setAiRules: async (...args: Parameters<Library['setAiRules']>) => library.setAiRules(...args),
     setNotebookAi: async (...args: Parameters<Library['setNotebookAi']>) => library.setNotebookAi(...args),
     orgAis: async (...args: Parameters<Library['orgAis']>) => library.orgAis(...args),
+    // An organization's own keys (since 0.11.2)
+    makeOrgKey: async (...args: Parameters<Library['makeOrgKey']>) => library.makeOrgKey(...args),
+    changeOrgKey: async (...args: Parameters<Library['changeOrgKey']>) => library.changeOrgKey(...args),
+    deleteOrgKey: async (...args: Parameters<Library['deleteOrgKey']>) => library.deleteOrgKey(...args),
     orgInstructions: async (...args: Parameters<Library['orgInstructions']>) => library.orgInstructions(...args),
     setOrgInstructions: async (...args: Parameters<Library['setOrgInstructions']>) => library.setOrgInstructions(...args),
     hostInstructionsFor: async (...args: Parameters<Library['hostInstructionsFor']>) => library.hostInstructionsFor(...args),

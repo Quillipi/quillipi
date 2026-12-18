@@ -111,7 +111,10 @@ people's access keys may; it lists every AI at work there with its person. A not
 **Settings → AIs** can be stricter still, for a sensitive one. **Settings → Instructions** holds
 the organization's instructions for every notebook in it, which every AI there gets after its
 person's own and before the notebook's. **Agents** shows your AIs as they work in the space you're
-in.
+in. For bots that work for the organization rather than a person, such as n8n or CI, its Owners
+and Admins make **Acme's keys** on that same Settings → AIs page: each reaches only the
+organization's notebooks they choose, keeps working when whoever made it leaves, and its work goes
+as "n8n (Acme)", with its commits authored by the organization.
 
 **Deleting**: a notebook's Settings, its overview's ··· and its card's ··· on Home have
 **Delete…**, for people with Full access; an organization's Settings has **Delete this
@@ -127,11 +130,14 @@ Some AIs can't open a browser to sign in: an agent built on OpenAI's or Anthropi
 GitHub Action. Give them an access key instead. In your Quillipi, open **Agents**, then **New key**:
 name it, since its changes and commits carry that name, and choose what it may do (**Read and
 write**, **Commits wait for you** or **Read only**, as for any AI). The key is shown once, with these examples filled in; Quillipi keeps only its fingerprint.
-**Delete**, in the key's ··· menu, stops it at once.
+**Delete**, in the key's ··· menu, stops it at once. A key on Agents is yours: it works as you, and
+stops if you leave. For a bot that works for an organization, make one of its own keys instead, in
+its **Settings → AIs** (Owners and Admins); it is sent the same way.
 
 Send the key in a header to your Quillipi's address followed by `/mcp`:
 
-- **curl**, which asks for the map of your default notebook:
+- **curl**, which asks for the map of your default notebook (with an organization's key, one of
+  the organization's notebooks it may use, since it has no default of its own):
 
   ```sh
   curl https://<your address>/mcp -H "Authorization: Bearer qpk_…" -H "Content-Type: application/json" \

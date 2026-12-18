@@ -10,6 +10,7 @@ import {
   type Activity,
   type Actor,
   type AgentActor,
+  type AiOrg,
   type AiPerson,
   type AgentRef,
   type Block,
@@ -198,9 +199,14 @@ const MAX_CHANGES_COMMITS = 50;
  * `ai:<connection>`. A person known by their GitHub account is `person:<its number>` (since 0.8.0);
  * plain `person` is a laptop's one person, known only by the folder's Git settings, and was every
  * person's key before 0.8.0, which a cloud room renames to its owner's when it opens (upgradeState).
+ *
+ * Whose an AI's work is goes by the same keys: its person's, or since 0.11.2 an organization's,
+ * `org:<its ID>`, for an organization key, which works for the organization and never makes a
+ * change of its own as a person would.
  */
 const PERSON_KEY = 'person';
 const PERSON_PREFIX = 'person:';
+const ORG_PREFIX = 'org:';
 /** Why an AI's change is held when its commits wait for the person (since 0.7.4), as the History panel says it: "It is set to …". */
 const REVIEW_REASON = 'is set to Commits wait for you';
 /**
@@ -240,9 +246,16 @@ interface LocalState {
   instructions?: string[];
   /** The name each AI maker last worked under, by its key, so its changes are named in the app. */
   names?: Record<string, string>;
-  /** Each person's name, email and GitHub username as last seen, by their maker key, so commits and replies name them (since 0.8.0). */
+  /**
+   * Each person's name, email and GitHub username as last seen, by their maker key, so commits and
+   * replies name them (since 0.8.0); and each organization an organization key works for, by
+   * `org:<id>`, with the name and email its commits carry (since 0.11.2).
+   */
   people?: Record<string, Person>;
-  /** The person each AI app works for, by the app's maker key (its connection's), as that person's maker key (since 0.8.0). */
+  /**
+   * The person each AI app works for, by the app's maker key (its connection's), as that person's
+   * maker key (since 0.8.0); or the organization, as `org:<id>`, for an organization key (since 0.11.2).
+   */
   aiPeople?: Record<string, string>;
   /** Changes each person left out of their next commit, by their maker key, as `section key` (since 0.8.0). */
   leftOut?: Record<string, string[]>;
@@ -1568,8 +1581,11 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
         const hold = this.holdsNow(now).find((candidate) => candidate.section === path && candidate.block === op.id);
         if (!hold) return;
         const why = `held for AIs for ${minutesLeft(hold.until, now)}, since ${this.pair(hold.between, me)} kept undoing each other in it`;
+        // An organization key has no person of its own: anyone in its organization can still edit it (since 0.11.2).
+        const org = this.orgNameOf(me);
         const person = this.personNameOf(me);
-        blocked.push({ number: numbers[index]!, held: true, line: `✗ ${label}^${op.id}: ${why}${count > 1 ? '.' : `, so nothing changed. ${person} can still edit it: edit other blocks, or ask ${person}.`}` });
+        const ask = org ? `People in ${org} can still edit it: edit other blocks, or ask one of them.` : `${person} can still edit it: edit other blocks, or ask ${person}.`;
+        blocked.push({ number: numbers[index]!, held: true, line: `✗ ${label}^${op.id}: ${why}${count > 1 ? '.' : `, so nothing changed. ${ask}`}` });
       });
     }
     if (blocked.length) {
@@ -1714,6 +1730,8 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const app = connectionKey(me);
     const adoptable = pending.filter(({ keys }) => !madeAny(keys) && !byPeople(keys) && connectionKey(last(keys)) === app);
     const reviewer = this.personNameOf(me);
+    // An organization key's work waits for anyone who can review it, since it has no person (since 0.11.2).
+    const org = this.orgNameOf(me);
     const lines: string[] = [];
     const included = new Set<string>();
 
@@ -1734,11 +1752,17 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
         const place = layout ? 'the folders and order' : section;
         const also = reasons.length > 1 ? `, and it ${reasons.slice(1).join('; ')}` : '';
         lines.push(
-          !options.review
-            ? `⏸ held the changes to ${section} for ${reviewer} to review: ${reasons.join('; ')}`
-            : options.rule
-              ? `⏸ held the changes to ${place} for review: every AI commit here waits under ${options.rule}, until ${reviewer} or someone who can review it approves${also}`
-              : `⏸ held the changes to ${place} for ${reviewer} to review: every commit of yours here waits for ${reviewer}'s review${also}`,
+          org
+            ? !options.review
+              ? `⏸ held the changes to ${section} for someone in ${org} who can review it: ${reasons.join('; ')}`
+              : options.rule
+                ? `⏸ held the changes to ${place} for review: every AI commit here waits under ${options.rule}, until someone who can review it approves${also}`
+                : `⏸ held the changes to ${place} for review: every commit of yours here waits for someone in ${org} who can review it${also}`
+            : !options.review
+              ? `⏸ held the changes to ${section} for ${reviewer} to review: ${reasons.join('; ')}`
+              : options.rule
+                ? `⏸ held the changes to ${place} for review: every AI commit here waits under ${options.rule}, until ${reviewer} or someone who can review it approves${also}`
+                : `⏸ held the changes to ${place} for ${reviewer} to review: every commit of yours here waits for ${reviewer}'s review${also}`,
         );
       } else {
         for (const change of items) included.add(`${section} ${change.key}`);
@@ -1919,7 +1943,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       const entry = change.change === 'moved' ? undefined : this.changeLog.last(section, blockIdOf(change.key));
       const when = entry && entry.by === keys.at(-1) ? ` ${formatAgo(entry.at, now)}` : '';
       const before = [...new Set(keys.slice(0, -1).map((key) => this.whoFor(key, me)))].filter((who) => who !== last);
-      return `^${blockIdOf(change.key)} ${CHANGE_WORDS[change.change]} by ${last}${when}${before.length ? `, ${andList(before)} before` : ''}${change.held ? `, held for ${this.heldReviewer(section, change.key)}'s review` : ''}`;
+      return `^${blockIdOf(change.key)} ${CHANGE_WORDS[change.change]} by ${last}${when}${before.length ? `, ${andList(before)} before` : ''}${change.held ? `, ${this.heldFor(section, change.key)}` : ''}`;
     });
     if (!parts.length) return '';
     const shown = parts.slice(0, MAX_LISTED);
@@ -2413,12 +2437,13 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    * The maker keys an AI goes by, from its name as the app shows it to `viewer` (a person's maker key):
    * every chat of its app, and 'AI (before the update)' by that name. Since 0.11.0 someone else's AI
    * goes by its name with its person's, so the same name never reaches two people's AIs; `of`, the
-   * GitHub number of the person it works for, picks it out even where two people share a name.
+   * GitHub number of the person it works for, picks it out even where two people share a name, as
+   * `org:<id>` picks out an organization's key (since 0.11.2).
    */
   private keysNamed(name: string, viewer: string = this.ownKey, of?: string): Set<string> {
     const known = new Set([...Object.values(this.state.makers).flatMap((blocks) => Object.values(blocks).flat()), ...(this.state.layout ?? []), ...this.changeLog.makers()]);
     return new Set(
-      [...known].filter((key) => (isAi(key) || key === EARLIER_AI) && this.nameFor(key, viewer) === name && (of === undefined || personIdOf(this.personOf(key)) === of)),
+      [...known].filter((key) => (isAi(key) || key === EARLIER_AI) && this.nameFor(key, viewer) === name && (of === undefined || whoseIdOf(this.personOf(key)) === of)),
     );
   }
 
@@ -2496,9 +2521,9 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   /** Every tool call: who called, for the presence line in the editor and Home's status card. */
   noteAgentCall(agent: AgentRef): void {
     const actor = agentActor(agent);
-    this.seeAgent(actor);
-    const of = actor.person?.id ? { of: { id: actor.person.id, name: actor.person.name } } : {};
-    this.state.lastAgent = { agent: actor.agent, at: Date.now(), ...of };
+    const key = this.seeAgent(actor);
+    const whose = this.aiPerson(key);
+    this.state.lastAgent = { agent: actor.agent, at: Date.now(), ...(whose ? { of: whose } : {}) };
     this.repoChanged();
   }
 
@@ -2551,24 +2576,38 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     return details ? `${name} (${details.name})` : name;
   }
 
-  /** The person an AI works for, by GitHub number and name, where that is known (since 0.11.0). */
+  /** The person an AI works for, by GitHub number and name, where that is known (since 0.11.0), or its organization, as `org:<id>` (since 0.11.2). */
   private aiPerson(key: string): AiPerson | undefined {
     if (!isAi(key)) return undefined;
     const person = this.personOf(key);
-    const id = personIdOf(person);
+    const id = whoseIdOf(person);
     const details = this.personDetails(person);
     return id && details ? { id, name: details.name } : undefined;
   }
 
-  /** Whose review a held change waits for, as an AI reads it: the person the AI that held it works for (since 0.11.0; before, the own person). */
-  private heldReviewer(section: string, key: string): string {
+  /**
+   * Whose review a held change waits for, as an AI reads it: "held for Priya Shah's review", the person
+   * the AI that held it works for (since 0.11.0; before, the own person); or for an organization key's,
+   * which has no person, anyone who can review it there (since 0.11.2).
+   */
+  private heldFor(section: string, key: string): string {
     const held = this.state.held.find((item) => item.section === section && item.keys.includes(key));
-    return held?.by ? this.personNameOf(held.by) : this.own.name;
+    if (held?.by && this.orgNameOf(held.by)) return 'held for review by someone who can review it';
+    return `held for ${held?.by ? this.personNameOf(held.by) : this.own.name}'s review`;
   }
 
   /** The person an AI works for, as they are named, for its own replies: who reviews its held commits and whom to ask. */
   private personNameOf(agentKey: string): string {
     return this.personDetails(this.personOf(agentKey))?.name ?? this.own.name;
+  }
+
+  /**
+   * The organization an AI works for, by name, when it is an organization key (since 0.11.2): it has no
+   * person to review its work or to ask, so its replies name the organization's people instead.
+   */
+  private orgNameOf(agentKey: string): string | undefined {
+    const whose = this.personOf(agentKey);
+    return isOrg(whose) ? (this.personDetails(whose)?.name ?? 'its organization') : undefined;
   }
 
   /** A maker's name as people read it. */
@@ -2825,8 +2864,10 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       for (const id of ids) blocks.add(`${section} ${id}`);
       // The person who did it (since 0.8.0); a note from before names the own person. A hold's
       // note names the other AI, and it is the own person who can still edit the block until T3.
-      // Who can still edit a held block is told as the AI's own person (since 0.11.0; before, the own person).
+      // Who can still edit a held block is told as the AI's own person (since 0.11.0; before, the own person),
+      // or for an organization key the organization's people (since 0.11.2).
       const person = what === 'held' || what === 'moved' ? this.personNameOf(me) : this.nameOf(by ?? this.ownKey);
+      const org = this.orgNameOf(me);
       // The folders and order have no section: undoing an AI's changes to them is told as such.
       const place = !section ? 'the folders and order' : ids.length ? `${section} ${ids.map((id) => `^${id}`).join(', ')}` : section;
       const one = ids.length === 1;
@@ -2834,7 +2875,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
         case 'held':
           // Told only while the hold lasts.
           return until !== undefined && until > now && by
-            ? [`${place} is held for AIs for ${minutesLeft(until, now)}: ${this.pair([me, by], me)} kept undoing each other there. ${person} can still edit it, and is told.`]
+            ? [`${place} is held for AIs for ${minutesLeft(until, now)}: ${this.pair([me, by], me)} kept undoing each other there. ${org ? `People in ${org} can still edit it.` : `${person} can still edit it, and is told.`}`]
             : [];
         case 'moved':
           return by ? [`${this.whoFor(by, me)} moved ${section} after you moved it; it is ${to ? `in ${to}/` : 'at the top'} now.`] : [];
@@ -3669,25 +3710,29 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /**
    * An actor's maker key, keeping what the host says of them: a person's name, email and username,
-   * so commits and replies name them; and for an AI, the person it works for.
+   * so commits and replies name them; and for an AI, whom it works for: its person, or since 0.11.2
+   * the organization an organization key works for, with the name and email its commits carry.
    */
   private noteActor(actor: Actor): string {
     const key = this.keyOf(actor);
-    const person = actor.person;
-    const personKey = actor.kind === 'agent' ? (person ? this.personKey(person) : undefined) : key;
+    const org = actor.kind === 'agent' ? actor.org : undefined;
+    const person = org ? undefined : actor.person;
+    const whose = org ? orgKeyOf(org) : actor.kind === 'agent' ? (person ? this.personKey(person) : undefined) : key;
+    const fresh: Person | undefined = org
+      ? { name: org.name, email: org.email }
+      : person && { name: person.name, email: person.email, ...(person.id ? { id: person.id } : {}), ...(person.login ? { login: person.login } : {}) };
     // The own person's details are the host's, kept as the notebook opens (upgradeState).
-    if (person && personKey && personKey !== this.ownKey) {
-      const kept = this.state.people?.[personKey];
-      const fresh: Person = { name: person.name, email: person.email, ...(person.id ? { id: person.id } : {}), ...(person.login ? { login: person.login } : {}) };
+    if (fresh && whose && whose !== this.ownKey) {
+      const kept = this.state.people?.[whose];
       if (!kept || JSON.stringify(kept) !== JSON.stringify(fresh)) {
-        this.state.people = { ...this.state.people, [personKey]: fresh };
+        this.state.people = { ...this.state.people, [whose]: fresh };
         this.repoChanged();
       }
     }
-    if (actor.kind === 'agent' && personKey) {
+    if (actor.kind === 'agent' && whose) {
       const app = connectionKey(key);
-      if (this.state.aiPeople?.[app] !== personKey) {
-        this.state.aiPeople = { ...this.state.aiPeople, [app]: personKey };
+      if (this.state.aiPeople?.[app] !== whose) {
+        this.state.aiPeople = { ...this.state.aiPeople, [app]: whose };
         this.repoChanged();
       }
     }
@@ -4277,10 +4322,28 @@ function personIdOf(key: string): string | undefined {
   return key.startsWith(PERSON_PREFIX) ? key.slice(PERSON_PREFIX.length) : undefined;
 }
 
-/** An AI as its app's shared visit, v0, whatever visit it came with. */
+/** Whether whose an AI's work is, by its key, is an organization's (since 0.11.2). */
+function isOrg(key: string): boolean {
+  return key.startsWith(ORG_PREFIX);
+}
+
+/**
+ * Whom an AI works for as the app names them (core's AiPerson): a person's GitHub number, or an
+ * organization as `org:<id>` (since 0.11.2), its key as it is; none for plain `person`.
+ */
+function whoseIdOf(key: string): string | undefined {
+  return isOrg(key) ? key : personIdOf(key);
+}
+
+/** Whose key an organization's work goes by (since 0.11.2): `org:<id>`, the same as AiPerson's `id` for it. */
+function orgKeyOf(org: AiOrg): string {
+  return `${ORG_PREFIX}${org.id}`;
+}
+
+/** An AI as its app's shared visit, v0, whatever visit it came with, still working for whom it works for. */
 function sharedVisit(agent: AgentRef): AgentActor {
-  const { agent: name, connection, person } = agentActor(agent);
-  return { kind: 'agent', agent: name, connection, ...(person ? { person } : {}) };
+  const { agent: name, connection, person, org } = agentActor(agent);
+  return { kind: 'agent', agent: name, connection, ...(person ? { person } : {}), ...(org ? { org } : {}) };
 }
 
 /** The app a maker key belongs to: the key of its connection's shared visit, v0. */

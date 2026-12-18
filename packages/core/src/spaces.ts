@@ -14,7 +14,7 @@
  */
 import type { Level, OrgRules } from './access.js';
 import type { AiRules } from './ai-rules.js';
-import type { AiMode } from './protocol.js';
+import type { AiMode, OrgKey } from './protocol.js';
 
 /** A person's own notebooks, by their GitHub account's number, or an organization's, by its permanent ID. */
 export type Space = { kind: 'person'; id: string } | { kind: 'org'; id: string };
@@ -124,9 +124,11 @@ export interface Org {
 export interface OrgAi {
   /** Its connection's ID. */
   id: string;
-  person: { id: string; name: string; login?: string };
-  /** Their role in the organization. */
-  role: OrgRole;
+  /** The person it works for, and their role in the organization; missing for the organization's own key (since 0.11.2). */
+  person?: { id: string; name: string; login?: string };
+  role?: OrgRole;
+  /** The organization's own key, which works for it rather than for a person (since 0.11.2). */
+  own?: true;
   /** The app's own name, as it signed in, which the organization's list of apps goes by; for an access key, its name. */
   app: string;
   /** It is an access key. */
@@ -145,6 +147,8 @@ export interface OrgAis {
   ais: OrgAi[];
   /** The apps its people have signed in with, by their own names, each once, for the list of apps that may come in. */
   apps: string[];
+  /** Its own access keys that can be used, for bots that work for it, the one used most recently first (since 0.11.2). */
+  keys: OrgKey[];
 }
 
 /** An organization's instructions for every notebook in it (since 0.11.0), as its Settings → Instructions shows them. */
@@ -226,9 +230,22 @@ export interface AuditEntry {
      */
     | 'ai rules'
     | 'notebook ai rule'
-    | 'org instructions';
-  /** The organization's name, or a notebook's title, as it was then. */
+    | 'org instructions'
+    /**
+     * Since 0.11.2 (T4b): the organization's own keys, for bots, each by its name then: made, with its
+     * mode (`now`) and its notebooks; renamed (`was`, `now`); what it may do changed, its mode (`was`,
+     * `now`) or its notebooks (`notebooks`, `wasNotebooks`); and deleted.
+     */
+    | 'org key made'
+    | 'org key renamed'
+    | 'org key mode'
+    | 'org key notebooks'
+    | 'org key deleted';
+  /** The organization's name, a notebook's title, or since 0.11.2 one of its keys' names, as it was then. */
   name?: string;
+  /** For an organization key, the titles of the notebooks it may use then, after and before a change; missing for all of them (since 0.11.2). */
+  notebooks?: string[];
+  wasNotebooks?: string[];
   /**
    * Before and after, for a rename, an address, a colour or a role; for a move, the space it came from
    * or went to; for an invite, its role; for a notebook's access, what everyone or the person gets

@@ -46,6 +46,10 @@ export interface PersonActor {
  *
  * An AI works for a person (since 0.8.0): `person`, the one whose sign-in or access key it is. Without
  * one, as on the laptop, it works for the notebook's own person.
+ *
+ * Or for an organization (since 0.11.2, step T4b of Design: Teams): `org`, for a key its Owners and
+ * Admins made for a bot, such as n8n or CI. It then has no person: its work is the organization's,
+ * and so are its commits.
  */
 export interface AgentActor {
   kind: 'agent';
@@ -53,6 +57,14 @@ export interface AgentActor {
   connection: string;
   visit?: string;
   person?: Person;
+  org?: AiOrg;
+}
+
+/** An organization an AI works for (since 0.11.2): its permanent ID, its name, and the email its commits carry. */
+export interface AiOrg {
+  id: string;
+  name: string;
+  email: string;
 }
 
 export type Actor = PersonActor | AgentActor;
@@ -81,10 +93,19 @@ export interface Maker {
   of?: AiPerson;
 }
 
-/** The person an AI works for, by their GitHub number and their name (since 0.11.0). */
+/**
+ * The person an AI works for, by their GitHub number and their name (since 0.11.0); or the
+ * organization an organization key works for (since 0.11.2), with `org:` and its permanent ID as
+ * `id`, which no GitHub number can be, so nobody takes its AI for their own.
+ */
 export interface AiPerson {
   id: string;
   name: string;
+}
+
+/** The `id` of AiPerson for an organization, `org:<id>` (since 0.11.2). */
+export function orgWhose(org: string): string {
+  return `org:${org}`;
 }
 
 /**
@@ -636,8 +657,33 @@ export interface AccessKey {
   used?: number;
 }
 
-/** Access keys one person may have at once; deleting one makes room. */
+/** Access keys one person may have at once, and since 0.11.2 one organization; deleting one makes room. */
 export const MAX_ACCESS_KEYS = 20;
+
+/**
+ * An organization's own access key (since 0.11.2, step T4b of Design: Teams), for a bot that works
+ * for the organization rather than for a person, such as n8n or CI. Its Owners and Admins make,
+ * change and delete it, in its Settings → AIs; it works on when whoever made it leaves, and its work
+ * goes as "n8n (Acme)". Like any key it is shown once, and only its fingerprint is kept.
+ */
+export interface OrgKey {
+  id: string;
+  name: string;
+  mode: AiMode;
+  /** The organization's notebooks it may use, by ID; missing for all of them, new ones too. */
+  notebooks?: string[];
+  made: number;
+  /** Who made it, by GitHub number, with their name as it is now. */
+  by: { id: string; name: string; login?: string };
+  used?: number;
+}
+
+/** What an organization key may do, as its dialog names each mode: with no person of its own, its commits wait for anyone who can review them. */
+export const ORG_KEY_MODE_WORDS: Record<AiMode, { name: string; text: string }> = {
+  edit: { name: 'Read and write', text: 'Reads, edits and commits.' },
+  review: { name: 'Commits wait for review', text: 'Edits; every commit waits in History for someone who can review it.' },
+  read: { name: 'Read only', text: 'Only reads. Can’t edit or commit.' },
+};
 
 /** The Agents page's data: the AI apps' connections, and the access keys. */
 export interface AgentsData {

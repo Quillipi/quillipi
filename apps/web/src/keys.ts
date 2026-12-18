@@ -1,7 +1,8 @@
 /**
  * What New key shows once, beside a new access key (0.6.3): examples with this Quillipi's door and
  * the key filled in, ready to paste. The README gives the same examples with placeholders. Each
- * says where it goes, then either a block to paste as it is, or values to copy one by one.
+ * says where it goes, then either a block to paste as it is, or values to copy one by one. Since
+ * 0.11.2 also for an organization's own key, which has no person and so no person's default notebook.
  */
 export interface KeyExample {
   id: 'curl' | 'n8n' | 'openai' | 'claude';
@@ -16,15 +17,15 @@ export interface KeyExample {
 /** The beta header Claude's Messages API needs for MCP servers, as Anthropic's docs give it (checked 2026-12-01). */
 export const CLAUDE_MCP_BETA = 'mcp-client-2025-11-20';
 
-/** `door` is this Quillipi's address followed by /mcp. */
-export function keyExamples(door: string, key: string): KeyExample[] {
+/** `door` is this Quillipi's address followed by /mcp; `org` names the organization whose own key it is. */
+export function keyExamples(door: string, key: string, org?: string): KeyExample[] {
   // One line that Command Prompt, macOS and Linux terminals all take as it is.
   const call = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'map', arguments: {} } }).replaceAll('"', '\\"');
   return [
     {
       id: 'curl',
       label: 'curl',
-      intro: 'Try it in a terminal: it asks for the map of your default notebook.',
+      intro: `Try it in a terminal: it asks for the map of ${org ? `one of ${org}’s notebooks it may use` : 'your default notebook'}.`,
       code: `curl ${door} -H "Authorization: Bearer ${key}" -H "Content-Type: application/json" -d "${call}"`,
     },
     {

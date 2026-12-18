@@ -262,7 +262,7 @@ export const TOOLS = {
       const heard = engine.heardBy(agent);
       const caller = [
         // Held commits wait for the person the AI works for (since 0.9.1, when there are several), whom the line names (since 0.11.0).
-        youLine(agent, context.offer, modeWords(context.mode, limitNames(engine, agent, context), context.limits)),
+        youLine(agent, context.offer, modeWords(context.mode, limitNames(engine, agent, context), context.limits, agent.org !== undefined)),
         heard.line,
         engine.hereNow(agent),
         engine.sinceRead(agent, heard.blocks),
@@ -452,7 +452,7 @@ export async function runTool(engine: Engine, agent: AgentRef, name: string, arg
     throw new UserError(
       context.limits?.length
         ? limitRefusal(context.limits, limitNames(engine, agentActor(agent), context), name, 'you')
-        : `You may only read here, so you can’t use ${name}. Only people change what an AI may do, on the Agents page.`,
+        : `You may only read here, so you can’t use ${name}. ${whoChanges(agentActor(agent))}`,
     );
   }
   const { visit, ...own } = isRecord(args) ? args : { visit: undefined };
@@ -560,16 +560,26 @@ function waits(engine: Engine, agent: AgentActor, context: ToolContext): { revie
 
 /** What the sentences about an AI's limits name: its person, the notebook's address and its organization (since 0.11.0). */
 function limitNames(engine: Engine, agent: AgentActor, context: ToolContext): LimitNames {
-  return { person: agent.person?.name ?? engine.personName, address: context.address ?? context.notebooks?.here ?? engine.name, ...(context.org ? { org: context.org } : {}) };
+  return { person: agent.person?.name ?? agent.org?.name ?? engine.personName, address: context.address ?? context.notebooks?.here ?? engine.name, ...(context.org ? { org: context.org } : {}) };
 }
 
 /**
- * map's line about who calls: the AI's name, whom it works for where the host says (since 0.11.0),
- * and its visit, with how to pass one map just handed out, and what it may do when the host says.
+ * Who changes what an AI may do, for its refusals: people, on the Agents page; or for an organization
+ * key (since 0.11.2) its organization's Owners and Admins, in its Settings → AIs.
+ */
+function whoChanges(agent: AgentActor): string {
+  return agent.org ? `${agent.org.name}’s Owners and Admins change what it may do, in its Settings → AIs.` : 'Only people change what an AI may do, on the Agents page.';
+}
+
+/**
+ * map's line about who calls: the AI's name, whom it works for where the host says (since 0.11.0;
+ * an organization for its key, since 0.11.2), and its visit, with how to pass one map just handed
+ * out, and what it may do when the host says.
  */
 function youLine(agent: AgentActor, offer: string | undefined, mode: string): string {
   const may = mode ? ` · ${mode}` : '';
-  const who = agent.person ? `${agent.agent} for ${agent.person.name}` : agent.agent;
+  const whose = agent.org?.name ?? agent.person?.name;
+  const who = whose ? `${agent.agent} for ${whose}` : agent.agent;
   if (offer) return `you: ${who} · visit ${offer}${may} (pass visit: "${offer}" with every call, so this chat's changes, commits and notes stay its own)`;
   return agent.visit ? `you: ${who} · visit ${agent.visit}${may}` : '';
 }
@@ -580,10 +590,11 @@ function youLine(agent: AgentActor, offer: string | undefined, mode: string): st
  * its person's level (since 0.10.0), its organization's rule or the notebook's own (since 0.11.0);
  * nothing on the laptop.
  */
-function modeWords(mode: AiMode | undefined, names: LimitNames, limits: readonly AiLimit[] = []): string {
+function modeWords(mode: AiMode | undefined, names: LimitNames, limits: readonly AiLimit[] = [], org = false): string {
   const why = limitLine(limits, names);
   if (mode === 'read') return why ? `read only${why.startsWith('since') ? ', ' : ' '}${why}` : 'read only';
-  if (mode === 'review') return why ? `read and write, commits wait for review ${why}` : `read and write, commits wait for ${names.person}'s review`;
+  // An organization key's commits wait for anyone who can review them, since it has no person (since 0.11.2).
+  if (mode === 'review') return why ? `read and write, commits wait for review ${why}` : org ? 'read and write, commits wait for review by someone who can review them' : `read and write, commits wait for ${names.person}'s review`;
   return mode === 'edit' ? 'read and write' : '';
 }
 

@@ -12,7 +12,7 @@
  * unless a release from before 0.10.3, rolled back to, has since started one there, which knows
  * nothing of marks: then the room is that notebook's, and the mark no longer counts.
  */
-import { type Actor, type AgentRef, type AiLimit, type AiMode, type AiPerson, type BackupState, type Hold, type HostInstructions, type Level, type NotebookSummary, type PendingChange, type Person, type RecentEdit, type RepoInfo, type SectionMark, type ServerMessage, type TreeItem, onGitHub } from '@inklog/core';
+import { type Actor, type AgentRef, type AiLimit, type AiMode, type AiPerson, type BackupState, type Hold, type HostInstructions, type Level, type NotebookSummary, type PendingChange, type Person, type RecentEdit, type RepoInfo, type SectionMark, type ServerMessage, type TreeItem, onGitHub, orgWhose } from '@inklog/core';
 import { EditorApi, type EditorCall, type EditorReply, Engine, LAYOUT, type Update, UserError, initNotebook, runTool } from '@inklog/engine';
 import type { DurableStore } from './durable-store.js';
 import type { Directory } from './library.js';
@@ -361,11 +361,14 @@ export class NotebookHost {
     return engine;
   }
 
-  /** Remembers who edited a section and when, in the room's own storage, so a nap doesn't forget it; for an AI, whom it works for (since 0.11.0). */
+  /**
+   * Remembers who edited a section and when, in the room's own storage, so a nap doesn't forget it;
+   * for an AI, whom it works for (since 0.11.0): its person, or its organization for an organization key (since 0.11.2).
+   */
   private noteEdit(id: string, actor: Actor): void {
     const by = actor.kind === 'agent' ? actor.agent : (actor.person ?? this.person).name;
-    const of = actor.kind === 'agent' && actor.person?.id ? { of: { id: actor.person.id, name: actor.person.name } } : {};
-    const edit = { id, by, agent: actor.kind === 'agent', at: (this.options.now ?? Date.now)(), ...of };
+    const whose = actor.kind !== 'agent' ? undefined : actor.org ? { id: orgWhose(actor.org.id), name: actor.org.name } : actor.person?.id ? { id: actor.person.id, name: actor.person.name } : undefined;
+    const edit = { id, by, agent: actor.kind === 'agent', at: (this.options.now ?? Date.now)(), ...(whose ? { of: whose } : {}) };
     const kept = [edit, ...this.recentEdits().filter((earlier) => earlier.id !== id)].slice(0, RECENT_KEPT);
     this.store.setMeta(RECENT_KEY, JSON.stringify(kept));
   }

@@ -178,7 +178,7 @@ function mcpRequest(c: Cloud, authorization: string | undefined, method = 'tools
   return c.fetch(MCP, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
 }
 
-const UNKNOWN = 'This access key isn’t known here: it was deleted, or it is mistyped. Make a new one on the Agents page of your Quillipi.';
+const UNKNOWN = 'This access key isn’t known here: it was deleted, or it is mistyped. Make a new one on the Agents page of your Quillipi, or for an organization’s key in its Settings → AIs.';
 
 describe('an access key at the door', () => {
   it('works as a connection the owner named: its own visits, its work and commits credited by its name, and no Workers KV', async () => {

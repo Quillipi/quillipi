@@ -52,6 +52,14 @@
  *   in `route` for every call); an organization's instructions for every notebook in it, which come
  *   with its person's own and the notebook's, each signed (`hostInstructions`); and for its Owners and
  *   Admins the AIs at work in it (`orgAis`).
+ * - And, since 0.11.2 (step T4b), an organization's own keys, for bots such as n8n or CI: access keys
+ *   its Owners and Admins make, kept as connections whose `person` is the organization (`org:<id>`,
+ *   as its instructions and audit log are kept), with who made each (`by`). Such a key works for the
+ *   organization, not a person: it reaches only the organization's notebooks, as Can edit would,
+ *   under its own mode and notebooks, the organization's rule for AIs and each notebook's own rule;
+ *   it works on when whoever made it leaves, stops while the organization is deleted, and goes when
+ *   it is erased. A release before 0.11.2 refuses such a key as someone not let in, and lists it
+ *   nowhere, so the library's storage stays 6.
  * - And, since 0.10.3 (step T3c), deleting: a notebook, by anyone with Full access to it, or an
  *   organization, by its Owners, with its name typed. It leaves the live tables whole, to wait 30
  *   days in Recently deleted (trash.ts), and everyone who could see it loses it at once; the people
@@ -84,6 +92,7 @@ import {
   onGitHub,
   spaceFromKey,
   type AccessKey,
+  type OrgKey,
   type AccessPerson,
   type AgentActor,
   type AuditEntry,
@@ -431,10 +440,15 @@ export interface Access {
    */
   app: string;
   key?: boolean;
+  /** For an organization's own key (since 0.11.2): the organization it works for, by its permanent ID. */
+  org?: string;
 }
 
-/** What an organization's rules for AIs decide on: the app's own name, and whether it is an access key (since 0.11.0). */
-type AiWho = Pick<Access, 'app' | 'key'>;
+/**
+ * What an organization's rules for AIs decide on: the app's own name, whether it is an access key
+ * (since 0.11.0), and whether it is the organization's own (since 0.11.2), which they never keep out.
+ */
+type AiWho = Pick<Access, 'app' | 'key' | 'org'>;
 
 /** A change to what a connection may do, from the Agents page: either part, or both. */
 export interface Rights {
@@ -445,7 +459,10 @@ export interface Rights {
 
 /** Who is calling through the door: the person an app works for, and the app's sign-in or access key. */
 export interface Caller {
-  /** The person's GitHub account number, which stays the same when they rename the account. */
+  /**
+   * The person's GitHub account number, which stays the same when they rename the account; or for
+   * an organization's own key (since 0.11.2), the organization, as `org:<id>`.
+   */
   person: string;
   /** The app's client ID: its published identity (an https address), or what it registered as; for an access key, `key:` and its connection's ID. */
   client: string;
@@ -468,6 +485,7 @@ export type KeyCaller = Caller;
  */
 export interface Connection {
   id: string;
+  /** Whose it is: a person's GitHub number, or for an organization's own key the organization, `org:<id>` (since 0.11.2). */
   person: string;
   client: string;
   /** The app's own name, as its sign-in credits it. */
@@ -484,6 +502,8 @@ export interface Connection {
   notebooks?: string[];
   /** When it was disconnected, until it signs in again (since 0.7.4). */
   out?: number;
+  /** For an organization's own key: who made it, by GitHub number (since 0.11.2). */
+  by?: string;
 }
 
 /**
@@ -593,6 +613,8 @@ export class Library {
     // Since 0.10.0: a level given to one person in one notebook, by its room, and who gave it when.
     sql.exec('CREATE TABLE IF NOT EXISTS grants (room TEXT NOT NULL, person TEXT NOT NULL, level TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (room, person))');
     sql.exec('CREATE INDEX IF NOT EXISTS grants_person ON grants (person)');
+    // Since 0.11.2: who made an organization's own key, by GitHub number; its `person` is the organization, `org:<id>`.
+    addColumns(sql, 'connections', { by: 'TEXT' });
     this.signIns = new SignInLimits(sql, this.now);
     this.orgs = new Orgs(sql, this.now);
     this.trash = new Trash(sql);
@@ -655,14 +677,14 @@ export class Library {
     if (!card || (only && !only.includes(card.id))) {
       const known = () => this.directory(only, person, access).notebooks.map((notebook) => notebook.name);
       if (name === undefined) {
-        if (only) throw new UserError(`${access!.actor.agent} may use no notebook now. Only people choose which, on the Agents page.`);
+        if (only) throw new UserError(`${access!.actor.agent} may use no notebook now. ${this.chooser(access!)}`);
         // An organization whose rules keep it out says so (since 0.11.0), so "no notebooks yet" never hides a rule.
         const out = access ? this.keptOutOf(person, access) : [];
         if (out.length) throw new UserError(`${out.join(' ')} There is no other notebook it may use here.`);
         throw new UserError('There are no notebooks yet. Make one with create_notebook.');
       }
       if (card && only) {
-        throw new UserError(`${access!.actor.agent} may use only these notebooks: ${known().join(', ')}. Only people choose which, on the Agents page.`);
+        throw new UserError(`${access!.actor.agent} may use only these notebooks: ${known().join(', ')}. ${this.chooser(access!)}`);
       }
       const list = known();
       const gone = this.goneFrom(person, name);
@@ -702,7 +724,13 @@ export class Library {
    */
   private aiIn(person: string, card: NotebookCard, ai: AiWho & { mode: AiMode }): AiAccess | undefined {
     const org = this.orgOf(card);
-    return aiAccess({ level: this.levelOf(person, card), mode: ai.mode, ...(org ? { rules: org.ai } : {}), ...(card.ai ? { notebook: card.ai } : {}), app: ai.app, ...(ai.key ? { key: true } : {}) });
+    return aiAccess({ level: this.levelOf(person, card), mode: ai.mode, ...(org ? { rules: org.ai } : {}), ...(card.ai ? { notebook: card.ai } : {}), app: ai.app, ...(ai.key ? { key: true } : {}), ...(ai.org ? { own: true } : {}) });
+  }
+
+  /** Who chooses an AI's notebooks, as its refusals say: people, on the Agents page; for an organization's own key, its Owners and Admins (since 0.11.2). */
+  private chooser(access: Access): string {
+    const org = access.org === undefined ? undefined : this.orgs.record(access.org);
+    return org ? `${org.name}’s Owners and Admins choose which, in its Settings → AIs.` : 'Only people choose which, on the Agents page.';
   }
 
   /** Why each of the person's organizations keeps this AI out, if any does (since 0.11.0), in the words a refusal uses. */
@@ -749,6 +777,8 @@ export class Library {
     if (name.length > MAX_TITLE) throw new UserError(`A title can be at most ${MAX_TITLE} characters.`);
     if (colour !== undefined && !isNotebookColour(colour)) throw new UserError(`"${colour}" is not a colour; give one as #rrggbb.`);
     const line = about === undefined ? '' : aboutLine(about);
+    // A new notebook needs a person to set it up and share it, which an organization's own key isn't (since 0.11.2).
+    if (person !== undefined && keyOrg(person) !== undefined) throw new UserError('An organization’s key can’t make notebooks: a new notebook needs a person to set it up and share it.');
     const who = person ?? this.ownerId() ?? '';
     // Before the owner is known (only under wrangler dev's routes) a notebook is theirs once they are (fillSpaces).
     const where: Space | undefined = space ?? (who ? { kind: 'person', id: who } : undefined);
@@ -1106,7 +1136,8 @@ export class Library {
    * notebooks, with its person, its app's own name (never a name its person gave it, but a key's
    * name), what it may do there under the organization's rule, how many of its notebooks when it is
    * limited to some, and whether the rules keep it out; and the apps its people sign in with, for the
-   * list of apps that may come in.
+   * list of apps that may come in. Since 0.11.2 the organization's own keys too, in the list with
+   * no person, and on their own for its card of keys.
    */
   orgAis(person: string, id: string): OrgAis {
     const org = this.orgs.manage(person, id);
@@ -1136,8 +1167,23 @@ export class Library {
         });
       }
     }
-    ais.sort((a, b) => (b.used ?? 0) - (a.used ?? 0) || a.person.name.localeCompare(b.person.name) || a.app.localeCompare(b.app));
-    return { ais, apps: [...apps].sort((a, b) => a.localeCompare(b)) };
+    // The organization's own keys too (since 0.11.2): they work for it, so they have no person.
+    const keys = this.orgKeysOf(id);
+    for (const key of keys) {
+      if (key.notebooks && !key.notebooks.length) continue;
+      ais.push({
+        id: key.id,
+        own: true,
+        app: key.name,
+        key: true,
+        mode: lowerMode(key.mode, org.ai.mode),
+        ...(key.notebooks ? { notebooks: key.notebooks.length } : {}),
+        ...(key.used !== undefined ? { used: key.used } : {}),
+      });
+    }
+    const whose = (ai: OrgAi) => ai.person?.name ?? org.name;
+    ais.sort((a, b) => (b.used ?? 0) - (a.used ?? 0) || whose(a).localeCompare(whose(b)) || a.app.localeCompare(b.app));
+    return { ais, apps: [...apps].sort((a, b) => a.localeCompare(b)), keys };
   }
 
   /**
@@ -1156,8 +1202,12 @@ export class Library {
     }
   }
 
-  /** Whether an organization's rules keep an AI out (since 0.11.0): its app, by its own name, or as an access key. */
-  private aiOutOf(org: OrgRecord, { app, key }: AiWho): 'app' | 'key' | undefined {
+  /**
+   * Whether an organization's rules keep an AI out (since 0.11.0): its app, by its own name, or as a
+   * person's access key; never the organization's own key (since 0.11.2), which its Owners and Admins made.
+   */
+  private aiOutOf(org: OrgRecord, { app, key, org: own }: AiWho): 'app' | 'key' | undefined {
+    if (own === org.id) return undefined;
     if (key) return org.ai.keys ? undefined : 'key';
     return org.ai.apps && !org.ai.apps.includes(app) ? 'app' : undefined;
   }
@@ -1269,14 +1319,13 @@ export class Library {
    */
   hostInstructions(person: string, card: NotebookCard): HostInstructions {
     const org = this.orgOf(card);
-    const mine = this.instructions(person);
     const theirs = org ? this.instructions(spaceKey({ kind: 'org', id: org.id })) : '';
+    const space = org ? { org: { name: org.name, ...(theirs ? { text: theirs } : {}) } } : {};
+    // An organization's own key works for no person, so it gets no person's part (since 0.11.2).
+    if (keyOrg(person) !== undefined) return { address: this.addressOf(card), ...space };
+    const mine = this.instructions(person);
     const name = this.personName(person);
-    return {
-      address: this.addressOf(card),
-      person: { ...(name ? { name } : {}), ...(mine ? { text: mine } : {}) },
-      ...(org ? { org: { name: org.name, ...(theirs ? { text: theirs } : {}) } } : {}),
-    };
+    return { address: this.addressOf(card), person: { ...(name ? { name } : {}), ...(mine ? { text: mine } : {}) }, ...space };
   }
 
   /** The same for the editor's calls in a notebook's room, by its room: its AI instructions' preview shows what an AI of this person gets. */
@@ -1716,8 +1765,14 @@ export class Library {
     });
   }
 
-  /** A person's level in any notebook, with their roles and their own levels read once, for answers that hold many cards. */
+  /**
+   * A person's level in any notebook, with their roles and their own levels read once, for answers
+   * that hold many cards. An organization's own key (since 0.11.2) reaches every notebook of its
+   * organization as Can edit would, and nothing else: an AI never does more than edit, whatever its level.
+   */
   private levelsOf(person: string): LevelOf {
+    const org = keyOrg(person);
+    if (org !== undefined) return (card) => (sameSpace(this.spaceOf(card), { kind: 'org', id: org }) ? 'edit' : undefined);
     const roles = this.orgs.rolesOf(person);
     const grants = new Map(
       this.sql
@@ -2376,7 +2431,11 @@ export class Library {
         this.sql.exec('DELETE FROM defaults WHERE room = ?', room);
         this.sql.exec('DELETE FROM old_names WHERE room = ?', room);
       }
-      if (entry.kind === 'org') this.orgs.forget(entry.id.slice('org:'.length));
+      if (entry.kind === 'org') {
+        this.orgs.forget(entry.id.slice('org:'.length));
+        // Its own keys stopped when it was deleted, and go with it now (since 0.11.2).
+        this.sql.exec('DELETE FROM connections WHERE person = ?', entry.id);
+      }
       if (org) this.orgs.log(org, { kind: 'quillipi' }, { what: 'notebook erased', name: entry.notebook!.card.title, now: github[entry.id] ? 'backed up' : 'not backed up' });
     });
     if (org) await this.dropIdleGuests(org, { kind: 'quillipi' });
@@ -2415,6 +2474,9 @@ export class Library {
   private levelThere(person: string, entry: TrashEntry): Level | undefined {
     const space = spaceFromKey(entry.space);
     if (!space || !entry.notebook) return undefined;
+    // An organization's own key reaches its organization's notebooks, as it would this one (since 0.11.2).
+    const org = keyOrg(person);
+    if (org !== undefined) return space.kind === 'org' && space.id === org ? 'edit' : undefined;
     if (space.kind === 'person') return space.id === person ? 'full' : undefined;
     const { card, grants } = entry.notebook;
     return levelIn({ role: this.orgs.role(person, space.id), members: card.members, grant: grants.find((grant) => grant.person === person)?.level });
@@ -2481,7 +2543,10 @@ export class Library {
       restore,
       address,
     });
-    for (const space of [`person:${person}`, ...[...this.orgs.rolesOf(person).keys()].map((org) => `org:${org}`)]) {
+    // An organization's own key looks only in its organization (since 0.11.2), whose deleted notebooks it is told of.
+    const keyOf = keyOrg(person);
+    const spaces = keyOf !== undefined ? [person] : [`person:${person}`, ...[...this.orgs.rolesOf(person).keys()].map((org) => `org:${org}`)];
+    for (const space of spaces) {
       for (const entry of this.trash.notebooksIn(space)) {
         if (named(entry.notebook!) && this.couldSee(person, entry)) return notice(entry, entry.notebook!.card.title, entry.notebook!.address, this.mayRestore(person, entry));
       }
@@ -2621,7 +2686,9 @@ export class Library {
       const moved = this.oldName(space, wanted, visible);
       return moved ? { card: moved, how: 'old' } : undefined;
     }
-    const mine: Space = { kind: 'person', id: person };
+    // A name alone is one of the person's own; for an organization's key, one of its organization's (since 0.11.2).
+    const keyOf = keyOrg(person);
+    const mine: Space = keyOf !== undefined ? { kind: 'org', id: keyOf } : { kind: 'person', id: person };
     const lower = text.toLowerCase();
     const ownNamed = (wanted: string) => visible.find((card) => sameSpace(this.spaceOf(card), mine) && this.nameOf(card) === wanted);
     const byRoom = (wanted: string) => visible.find((card) => card.id === wanted);
@@ -2759,6 +2826,9 @@ export class Library {
    * request, so a change on the Agents page applies from the AI's very next call.
    */
   access(caller: Caller): Access {
+    // An organization's own key works for it, not for a person (since 0.11.2).
+    const org = keyOrg(caller.person);
+    if (org !== undefined) return this.orgKeyAccess(caller, org);
     // Someone no longer let in here, by leaving or being removed from every organization, gets
     // nothing, whatever token or key their AI still holds (since 0.9.1).
     if (!mayEnter(this.standing(caller.person))) {
@@ -3036,6 +3106,166 @@ export class Library {
     return { person: key.person, client: key.client, app: key.label };
   }
 
+  // An organization's own keys (since 0.11.2, step T4b of Design: Teams) -------------------------------
+
+  /**
+   * What an organization's own key may do, as the door asks on every request: it works for the
+   * organization, not for a person, so it stops while the organization waits in Recently deleted,
+   * saying who deleted it and until when it can come back, and one deleted since the door checked it
+   * is refused. Its commits carry the organization's name.
+   */
+  private orgKeyAccess(caller: Caller, id: string): Access {
+    const org = this.orgs.record(id);
+    if (!org) {
+      const waiting = this.trash.get(spaceKey({ kind: 'org', id }));
+      if (waiting?.org) {
+        throw new UserError(
+          `${String(waiting.org.rows.org.name)} was deleted by ${this.person(waiting.by)?.name ?? 'someone'} on ${isoDay(waiting.at)}, so its key ${caller.app} can’t use its notebooks. Its Owners can restore it from Recently deleted until ${isoDay(waiting.until)} (UTC).`,
+        );
+      }
+      throw new UserError(`${caller.app} is a key of an organization that isn’t here any more.`);
+    }
+    const key = this.byClient(caller.person, caller.client);
+    if (!key?.live) throw new UserError(`This key of ${org.name} was deleted. Its Owners and Admins make keys in its Settings → AIs.`);
+    this.markUsed(key);
+    return {
+      actor: { kind: 'agent', agent: key.label, connection: key.id, org: { id: org.id, name: org.name, email: this.orgEmail(org) } },
+      mode: key.mode,
+      ...(key.notebooks ? { notebooks: key.notebooks } : {}),
+      app: key.label,
+      key: true,
+      org: org.id,
+    };
+  }
+
+  /**
+   * The email an organization's commits carry: its permanent ID and its address, at this Quillipi's
+   * own address, where no mailbox is, so GitHub links them to no account, and two organizations are
+   * never taken for one. Before that address is known, under `quillipi.invalid`, which never resolves.
+   */
+  private orgEmail(org: OrgRecord): string {
+    const address = own(this.worker, 'PUBLIC_URL') ?? own(this.settings(), 'PUBLIC_URL');
+    let host = 'quillipi.invalid';
+    try {
+      if (address) host = new URL(address).hostname || host;
+    } catch {
+      // A setting that isn't an address leaves the one that never resolves.
+    }
+    return `${org.id}+${org.slug}@${host}`;
+  }
+
+  /** An organization's own keys that can be used, the one used most recently first: for its Owners and Admins, in its Settings → AIs. */
+  orgKeys(person: string, id: string): OrgKey[] {
+    this.orgs.manage(person, id);
+    return this.orgKeysOf(id);
+  }
+
+  /**
+   * Makes one of an organization's own keys, for a bot that works for it: its Owners and Admins, from
+   * the key's fingerprint (`secret`; the key itself never reaches the library). It is named by the
+   * same rules as a person's key, among the organization's keys, may do what `mode` says, and uses the
+   * organization's `notebooks`, by ID, or with null all of them, new ones too. At most 20 at once.
+   * The audit log says who made it, and what it may do where.
+   */
+  makeOrgKey(person: string, id: string, made: { name: string; mode: AiMode; notebooks: readonly string[] | null }, secret: string, people: readonly (string | undefined)[]): OrgKey {
+    const org = this.orgs.manage(person, id);
+    if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error('An access key is kept as its SHA-256, in hex.');
+    if (!isAiMode(made.mode)) throw new UserError('Choose Read and write, Commits wait for review, or Read only.');
+    if (this.orgKeysOf(id).length >= MAX_ACCESS_KEYS) throw new UserError(`${org.name} can have at most ${MAX_ACCESS_KEYS} keys. Delete one it no longer uses, then make this one.`);
+    const owner = spaceKey({ kind: 'org', id });
+    const label = this.nameFor(owner, made.name, people);
+    const rooms = made.notebooks === null ? undefined : this.notebookList(made.notebooks, owner);
+    const key = newId(this.takenIds());
+    this.sql.transaction(() => {
+      this.sql.exec(
+        'INSERT INTO connections (id, person, client, app, label, via, made, secret, mode, notebooks, by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        key,
+        owner,
+        `${KEY_CLIENT}${key}`,
+        label,
+        label,
+        'key',
+        this.now(),
+        secret,
+        made.mode,
+        rooms ? JSON.stringify(rooms) : null,
+        person,
+      );
+      this.orgs.log(id, this.auditWho(person), { what: 'org key made', name: label, now: made.mode, ...(rooms ? { notebooks: this.titlesOf(rooms) } : {}) });
+    });
+    return this.orgKeysOf(id).find((each) => each.id === key)!;
+  }
+
+  /**
+   * Changes one of an organization's own keys, for its Owners and Admins: its name, its mode, its
+   * notebooks (null for all of the organization's, new ones too), or any of them. Each part that
+   * changed goes into the audit log; the key is held to it from its next request.
+   */
+  changeOrgKey(person: string, id: string, keyId: string, change: { name?: string; mode?: AiMode; notebooks?: readonly string[] | null }, people: readonly (string | undefined)[]): OrgKey {
+    this.orgs.manage(person, id);
+    const owner = spaceKey({ kind: 'org', id });
+    const key = this.connection(owner, keyId);
+    if (key?.via !== 'key' || !key.live) throw new UserError('That key was deleted.');
+    if (change.mode !== undefined && !isAiMode(change.mode)) throw new UserError('Choose Read and write, Commits wait for review, or Read only.');
+    // Everything is checked before anything is written, so a refused part changes nothing.
+    const label = change.name === undefined ? key.label : this.nameFor(owner, change.name, people, keyId);
+    const mode = change.mode ?? key.mode;
+    const rooms = change.notebooks === undefined ? key.notebooks : change.notebooks === null ? undefined : this.notebookList(change.notebooks, owner);
+    const who = this.auditWho(person);
+    this.sql.transaction(() => {
+      if (label !== key.label) {
+        this.sql.exec('UPDATE connections SET label = ? WHERE id = ?', label, keyId);
+        this.orgs.log(id, who, { what: 'org key renamed', name: label, was: key.label, now: label });
+      }
+      if (mode !== key.mode) {
+        this.sql.exec('UPDATE connections SET mode = ? WHERE id = ?', mode, keyId);
+        this.orgs.log(id, who, { what: 'org key mode', name: label, was: key.mode, now: mode });
+      }
+      if (!sameList(rooms, key.notebooks)) {
+        this.sql.exec('UPDATE connections SET notebooks = ? WHERE id = ?', rooms ? JSON.stringify(rooms) : null, keyId);
+        this.orgs.log(id, who, { what: 'org key notebooks', name: label, ...(rooms ? { notebooks: this.titlesOf(rooms) } : {}), ...(key.notebooks ? { wasNotebooks: this.titlesOf(key.notebooks) } : {}) });
+      }
+    });
+    return this.orgKeysOf(id).find((each) => each.id === keyId)!;
+  }
+
+  /**
+   * Deletes one of an organization's own keys, for its Owners and Admins: its fingerprint goes, so its
+   * very next request is refused. Its connection stays, so its uncommitted work keeps its name.
+   */
+  deleteOrgKey(person: string, id: string, keyId: string): void {
+    this.orgs.manage(person, id);
+    const key = this.connection(spaceKey({ kind: 'org', id }), keyId);
+    if (key?.via !== 'key' || !key.live) throw new UserError('That key is already deleted.');
+    this.sql.transaction(() => {
+      this.sql.exec('UPDATE connections SET secret = NULL WHERE id = ?', keyId);
+      this.orgs.log(id, this.auditWho(person), { what: 'org key deleted', name: key.label });
+    });
+  }
+
+  /** An organization's own keys that can be used, as its Settings list them: only its notebooks, and who made each, by their name now. */
+  private orgKeysOf(id: string): OrgKey[] {
+    const rooms = new Set(this.cardsIn({ kind: 'org', id }).map((card) => card.id));
+    return this.connectionsOf(spaceKey({ kind: 'org', id }))
+      .filter((key) => key.via === 'key' && key.live)
+      .sort(byLastUse)
+      .map((key) => ({
+        id: key.id,
+        name: key.label,
+        mode: key.mode,
+        // A notebook moved out of the organization leaves the list; one deleted, until it is restored.
+        ...(key.notebooks ? { notebooks: key.notebooks.filter((room) => rooms.has(room)) } : {}),
+        made: key.made,
+        by: key.by ? this.aboutPerson(key.by) : { id: '', name: 'Someone' },
+        ...(key.used !== undefined ? { used: key.used } : {}),
+      }));
+  }
+
+  /** Notebooks' titles now, by their rooms, for the audit log, which keeps them as they were. */
+  private titlesOf(rooms: readonly string[]): string[] {
+    return rooms.map((room) => this.card(room)?.title ?? room);
+  }
+
   // Inside the connections --------------------------------------------------------------------
 
   /**
@@ -3149,7 +3379,8 @@ export class Library {
    * The notebook tools use when a call names none: the person's own default (since 0.9.1; before,
    * one for the owner), when they may see it and, for an AI limited to some notebooks (`only`), use
    * it; else, limited, the first of its own by title (since 0.7.4); else the first the person can see
-   * that was made (since 0.9.0).
+   * that was made (since 0.9.0). An organization's own key (since 0.11.2) has no person to choose a
+   * default, so it always gets one of the latter two.
    */
   private defaultFor(person: string, only?: readonly string[], ai?: AiWho): string | undefined {
     const levelOf = this.levelsOf(person);
@@ -3200,7 +3431,17 @@ function connectionOf(row: Record<string, unknown>): Connection {
     mode: isAiMode(row.mode) ? row.mode : 'edit',
     ...(typeof row.notebooks === 'string' ? { notebooks: notebooksOf(row.notebooks) } : {}),
     ...(row.out === null || row.out === undefined ? {} : { out: Number(row.out) }),
+    ...(row.by === null || row.by === undefined ? {} : { by: String(row.by) }),
   };
+}
+
+/**
+ * The organization whose own key this is, by its permanent ID, when `person` names one (`org:<id>`,
+ * since 0.11.2): the one kind of caller that isn't a person. A person is a GitHub number, never this.
+ */
+export function keyOrg(person: string): string | undefined {
+  const space = spaceFromKey(person);
+  return space?.kind === 'org' ? space.id : undefined;
 }
 
 /** A connection's notebooks as kept, a JSON list of IDs. Anything else would be a bug, and gives no notebook rather than every one. */

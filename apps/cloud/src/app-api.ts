@@ -29,7 +29,9 @@
  * - Guests (since 0.10.2): Share takes a GitHub username, which invites someone outside the
  *   organization as a Guest of the notebook, and changes or takes back a Guest's invite there.
  * - AIs in teams (since 0.11.0): an organization's rules for AIs and the AIs at work in it, its
- *   instructions for every notebook in it, and a notebook's own rule for AIs.
+ *   instructions for every notebook in it, and a notebook's own rule for AIs. Since 0.11.2 its own
+ *   keys, for bots that work for it: made, each sent this once, renamed, changed and deleted by its
+ *   Owners and Admins.
  * - Deleting (since 0.10.3): what the Delete dialogs say, deleting a notebook or an organization with
  *   its name typed, Recently deleted and Restore, and retrying a notebook's backup to GitHub. A
  *   deleted notebook's calls answer 410, saying what happened, to those who could see it.
@@ -112,6 +114,13 @@ export async function appApi(request: Request, env: Served): Promise<Response> {
     response.headers.append('set-cookie', signedIn.renew);
   }
   return response;
+}
+
+/** Notebooks sent for a key as a list of IDs, or null for every one; undefined when none were sent. */
+function notebookIds(value: unknown): string[] | null | undefined {
+  if (value === undefined || value === null) return value;
+  if (Array.isArray(value) && value.every((each) => typeof each === 'string')) return value;
+  throw new Error('Send the notebooks as a list of IDs, or null for all of them.');
 }
 
 /** A response that also signs this browser out, for a session that has ended. */
@@ -369,7 +378,23 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     await library(env).cancelInvite(user, decodeURIComponent(cancel[1]!), decodeURIComponent(cancel[2]!));
     return json({ ok: true });
   }
-  const org = /^\/api\/orgs\/([^/]+)(\/delete|\/audit|\/people|\/invites|\/link|\/leave|\/rules|\/ai|\/ais|\/instructions)?$/.exec(path);
+  // One of an organization's own keys (since 0.11.2), for its Owners and Admins: its name, mode or notebooks changed, or deleted.
+  const orgKey = /^\/api\/orgs\/([^/]+)\/keys\/([^/]+)(\/delete)?$/.exec(path);
+  if (orgKey && method === 'POST') {
+    const [id, key] = [decodeURIComponent(orgKey[1]!), decodeURIComponent(orgKey[2]!)];
+    if (orgKey[3]) {
+      await library(env).deleteOrgKey(user, id, key);
+      return json({ ok: true });
+    }
+    const { name, mode, notebooks } = await body<{ name?: unknown; mode?: unknown; notebooks?: unknown }>(request);
+    if (name !== undefined && typeof name !== 'string') throw new Error('Send the key’s name as text.');
+    if (mode !== undefined && !isAiMode(mode)) throw new Error('Send the mode as edit, review or read.');
+    const rooms = notebookIds(notebooks);
+    return json(
+      await library(env).changeOrgKey(user, id, key, { ...(name !== undefined ? { name } : {}), ...(mode !== undefined ? { mode } : {}), ...(rooms !== undefined ? { notebooks: rooms } : {}) }, [me.name, me.login, ...(await library(env).peopleNames())]),
+    );
+  }
+  const org = /^\/api\/orgs\/([^/]+)(\/delete|\/audit|\/people|\/invites|\/link|\/leave|\/rules|\/ai|\/ais|\/instructions|\/keys)?$/.exec(path);
   if (org) {
     const id = decodeURIComponent(org[1]!);
     if (method === 'GET' && org[2] === '/audit') return json({ entries: await library(env).auditLog(user, id) });
@@ -422,8 +447,20 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
       const { mode, apps, keys } = await body<{ mode?: unknown; apps?: unknown; keys?: unknown }>(request);
       return json(await library(env).setAiRules(user, id, { ...(mode !== undefined ? { mode } : {}), ...(apps !== undefined ? { apps } : {}), ...(keys !== undefined ? { keys } : {}) }));
     }
-    // The AIs at work in it, for its Owners and Admins (since 0.11.0).
+    // The AIs at work in it, for its Owners and Admins (since 0.11.0), its own keys among them (since 0.11.2).
     if (method === 'GET' && org[2] === '/ais') return json(await library(env).orgAis(user, id));
+    // A key of its own, for a bot that works for it (since 0.11.2): made here, kept by the library only
+    // as its fingerprint, and sent this once. Its notebooks: a list of its notebooks' IDs, or null for all.
+    if (method === 'POST' && org[2] === '/keys') {
+      const { name, mode, notebooks } = await body<{ name?: unknown; mode?: unknown; notebooks?: unknown }>(request);
+      if (typeof name !== 'string') throw new Error('Send the key’s name as text.');
+      if (!isAiMode(mode)) throw new Error('Send the mode as edit, review or read.');
+      const rooms = notebookIds(notebooks);
+      if (rooms === undefined) throw new Error('Send the notebooks as a list of IDs, or null for all of them.');
+      const key = newKey();
+      const made = await library(env).makeOrgKey(user, id, { name, mode, notebooks: rooms }, await fingerprint(key), [me.name, me.login, ...(await library(env).peopleNames())]);
+      return json({ key: made, secret: key });
+    }
     // Its instructions for every notebook in it (since 0.11.0): everyone in it reads them; its Owners and Admins change them.
     if (method === 'GET' && org[2] === '/instructions') return json(await library(env).orgInstructions(user, id));
     if (method === 'POST' && org[2] === '/instructions') {

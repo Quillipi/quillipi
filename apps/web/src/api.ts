@@ -6,6 +6,7 @@ import {
   type NotebookAiRule,
   type OrgAis,
   type OrgInstructions,
+  type OrgKey,
   type AuditEntry,
   type Block,
   CLOSE_NO_ACCESS,
@@ -272,6 +273,14 @@ export const api = {
   setAiRules: (id: string, change: { mode?: AiMode; apps?: string[] | null; keys?: boolean }) => post<Org>(`/api/orgs/${encodeURIComponent(id)}/ai`, change),
   /** The AIs at work in an organization, for its Owners and Admins, with the apps its people use. */
   orgAis: (id: string) => request<OrgAis>(`/api/orgs/${encodeURIComponent(id)}/ais`),
+  /**
+   * An organization's own keys, for bots that work for it (since 0.11.2): its Owners and Admins make
+   * one, sent this once, with its notebooks (IDs, or null for all of them); change its name, mode or
+   * notebooks; and delete it.
+   */
+  makeOrgKey: (id: string, made: { name: string; mode: AiMode; notebooks: string[] | null }) => post<{ key: OrgKey; secret: string }>(`/api/orgs/${encodeURIComponent(id)}/keys`, made),
+  changeOrgKey: (id: string, key: string, change: { name?: string; mode?: AiMode; notebooks?: string[] | null }) => post<OrgKey>(`/api/orgs/${encodeURIComponent(id)}/keys/${encodeURIComponent(key)}`, change),
+  deleteOrgKey: (id: string, key: string) => post(`/api/orgs/${encodeURIComponent(id)}/keys/${encodeURIComponent(key)}/delete`, {}),
   /** An organization's instructions for every notebook in it: everyone in it reads them, its Owners and Admins change them. */
   orgInstructions: (id: string) => request<OrgInstructions>(`/api/orgs/${encodeURIComponent(id)}/instructions`),
   setOrgInstructions: (id: string, text: string) => post<OrgInstructions>(`/api/orgs/${encodeURIComponent(id)}/instructions`, { text }),

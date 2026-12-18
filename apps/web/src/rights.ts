@@ -2,7 +2,8 @@
  * What each AI may do (0.7.4), as the Agents page and the bell say it: a connection's mode and
  * notebooks, each change to them, and a warning when Workers KV's free daily operations run low.
  * Since 0.11.0 (step T4a of Design: Teams) also what one of your AIs may do in an organization, under
- * its rules for AIs and each notebook's own (aiInOrg), as the Agents page says it there.
+ * its rules for AIs and each notebook's own (aiInOrg), as the Agents page says it there; and since
+ * 0.11.2 which notebooks an organization's own key may use (orgKeyReach).
  * Kept apart from the components, so it is tested in Node.
  */
 import { type AiLimit, type AiMode, KV_FREE_A_DAY, type KvUsage, MODE_WORDS, type NotebookCard, type Org, type RightsChange, aiAccess, lowerMode, outText } from '@inklog/core';
@@ -25,6 +26,15 @@ export function notebooksText(ids: readonly string[] | undefined, titleOf: (id: 
   const titles = ids.map(titleOf);
   const more = titles.length - shown;
   return more > 0 ? `${titles.slice(0, shown).join(', ')} and ${more} more` : titles.join(', ');
+}
+
+/**
+ * Which of an organization's notebooks one of its own keys may use, as its row says it (since 0.11.2):
+ * "All of Acme’s notebooks", or their titles; none left once those it had moved out or were deleted.
+ */
+export function orgKeyReach(notebooks: readonly string[] | undefined, org: string, cards: readonly Pick<NotebookCard, 'id' | 'title'>[]): string {
+  if (notebooks && !notebooks.length) return 'No notebook now: What it may do… adds some';
+  return notebooksText(notebooks, (id) => cards.find((card) => card.id === id)?.title ?? id, { all: `All of ${org}’s notebooks` });
 }
 
 /** One change, as "Changes to what AIs may do" lists it: "ChatGPT: Read and write → Read only". */

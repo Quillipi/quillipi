@@ -35,7 +35,10 @@ import {
   type AiRules,
   type AuditEntry,
   LEVEL_WORDS,
+  MAX_ACCESS_KEYS,
+  ORG_KEY_MODE_WORDS,
   type OrgAis,
+  type OrgKey,
   type OrgDeletePreview,
   nameTyped,
   MAX_ORG_NAME,
@@ -61,14 +64,18 @@ import { Notice, Problem } from '../App';
 import { api } from '../api';
 import { auditText } from '../audit';
 import { aloneLine, orgEraseLine, orgLosesLine, orgNotBackedUp, orgWaitsLine } from '../deleting';
+import { DeleteKeyDialog, KeyRow, RenameDialog } from '../components/Keys';
 import { InstructionsEditor } from '../dialogs/Instructions';
-import { CopyButton, InviteLink, PrivateApp } from '../dialogs/Invite';
+import { CopyButton, InviteLink, PrivateApp, dayOf } from '../dialogs/Invite';
+import { NewKey } from '../dialogs/NewKey';
+import { RightsDialog } from '../dialogs/Rights';
 import { ShareDialog } from '../dialogs/Share';
 import { AddressNote, useAddressCheck } from '../dialogs/address';
 import { SpaceChip } from '../frame/SpaceSwitcher';
 import { Band, TopBar } from '../frame/TopBar';
 import { cn } from '../lib/cn';
 import { MEMBERS_CHOICES, shareText } from '../levels';
+import { orgKeyReach } from '../rights';
 import { navigate } from '../router';
 import { inSpace, rememberSpace } from '../spaces';
 import { loadHome, useShelf } from '../store';
@@ -837,11 +844,25 @@ const MODE_ICONS: Record<AiMode, typeof Eye> = { edit: PencilLine, review: Hourg
  * AIs (since 0.11.0; TD9, chosen from previews on 2026-12-18): what AIs may do in its notebooks,
  * which may come in, and for its Owners and Admins the AIs at work in it. Everyone in it sees the
  * rules; its Owners and Admins change them, and a change applies from each AI's next call.
+ *
+ * Since 0.11.2 (step T4b, chosen from previews on 2026-12-19) its Owners and Admins also have its own
+ * keys, for bots that work for it, on a card of their own above the AIs at work, which lists them too:
+ * New key, each key's mode and notebooks, who made it and when, Rename and Delete.
  */
 function Ais({ org }: { org: Org }) {
   const manager = org.role === 'owner' || org.role === 'admin';
+  const me = useShelf((state) => state.me);
+  const cards = useShelf((state) => state.cards);
   const [found, setFound] = useState<OrgAis>();
   const [failure, setFailure] = useState<string>();
+  // Its own keys' dialogs, and a count that loads the list again after one of them changed it.
+  const [making, setMaking] = useState(false);
+  const [choosing, setChoosing] = useState<OrgKey>();
+  const [renaming, setRenaming] = useState<OrgKey>();
+  const [deleting, setDeleting] = useState<OrgKey>();
+  const [changes, setChanges] = useState(0);
+  const reload = () => setChanges((count) => count + 1);
+  const theirs = cards.filter((card) => card.space?.kind === 'org' && card.space.id === org.id);
   // The rules as last chosen, saved in turn.
   const { shown: rules, error: refused, choose } = useChosen<AiRules>(org.ai);
   const error = refused ?? failure;
@@ -855,7 +876,7 @@ function Ais({ org }: { org: Org }) {
     return () => {
       current = false;
     };
-  }, [org.id, manager, org.ai]);
+  }, [org.id, manager, org.ai, changes]);
 
   // Each change shows at once and is saved after the one before it, the apps worked out from the list as last chosen.
   const change = (next: { mode?: AiMode; apps?: string[] | null; keys?: boolean }) => {
@@ -954,6 +975,50 @@ function Ais({ org }: { org: Org }) {
       </Card>
 
       {manager && (
+        <Card
+          title={`${org.name}’s keys`}
+          text={`For bots that work for ${org.name}, such as n8n or CI. They stay when whoever made them leaves, and their work goes as ${org.name}’s: “n8n (${org.name})”.`}
+          action={
+            <Button onClick={() => setMaking(true)} disabled={!found || found.keys.length >= MAX_ACCESS_KEYS}>
+              <Plus className="size-4" aria-hidden="true" /> New key
+            </Button>
+          }
+        >
+          {!found ? (
+            <p className="text-[13.5px] text-muted-foreground">{error ? '' : 'Opening…'}</p>
+          ) : found.keys.length ? (
+            <>
+              <ul aria-label={`${org.name}’s keys`} className="-mx-2 flex flex-col">
+                {found.keys.map((key) => (
+                  <KeyRow
+                    key={key.id}
+                    name={key.name}
+                    mode={key.mode}
+                    words={ORG_KEY_MODE_WORDS}
+                    made={
+                      <>
+                        Made by {key.by.id === me?.id ? 'you' : key.by.name}, {dayOf(key.made)}
+                      </>
+                    }
+                    notebooks={orgKeyReach(key.notebooks, org.name, theirs)}
+                    {...(key.used !== undefined ? { used: key.used } : {})}
+                    onRights={() => setChoosing(key)}
+                    onRename={() => setRenaming(key)}
+                    onDelete={() => setDeleting(key)}
+                  />
+                ))}
+              </ul>
+              <p className="mt-2 border-t border-border pt-3 text-[12.5px] text-muted-foreground">
+                {found.keys.length} of {MAX_ACCESS_KEYS} keys · Delete stops a key at once
+              </p>
+            </>
+          ) : (
+            <p className="text-[13.5px] text-muted-foreground">No keys yet. A key is shown once, when it is made; only its fingerprint is kept.</p>
+          )}
+        </Card>
+      )}
+
+      {manager && (
         <Card title={found ? `AIs in ${org.name} · ${found.ais.length}` : `AIs in ${org.name}`} text={`Everyone’s AIs that can work in ${org.name}’s notebooks, with whom each works for and what it may do here. Only its Owners and Admins see this.`}>
           {!found ? (
             <p className="text-[13.5px] text-muted-foreground">{error ? '' : 'Opening…'}</p>
@@ -972,9 +1037,9 @@ function Ais({ org }: { org: Org }) {
                         {ai.key && <span className="font-normal text-muted-foreground"> · key</span>}
                       </span>
                       <span className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
-                        <Face name={ai.person.name} login={ai.person.login} size={16} className="ring-0" />
+                        {ai.person ? <Face name={ai.person.name} login={ai.person.login} size={16} className="ring-0" /> : <OrgTile org={org} size={16} />}
                         <span className="truncate">
-                          for {ai.person.name} · {ROLE_WORDS[ai.role]} · {ai.notebooks === undefined ? 'all its notebooks' : ai.notebooks === 1 ? '1 notebook' : `${ai.notebooks} notebooks`}
+                          for {ai.person ? `${ai.person.name} · ${ai.role ? ROLE_WORDS[ai.role] : ''}` : `${org.name} · ${org.name}’s key`} · {ai.notebooks === undefined ? 'all its notebooks' : ai.notebooks === 1 ? '1 notebook' : `${ai.notebooks} notebooks`}
                         </span>
                       </span>
                     </span>
@@ -1002,6 +1067,26 @@ function Ais({ org }: { org: Org }) {
         <ShieldCheck className="size-3.5 shrink-0 text-added" aria-hidden="true" />
         Everyone in {org.name} sees the rules; its Owners and Admins change them. No AI tool can.
       </p>
+      {making && <NewKey org={org} cards={theirs} onClose={() => setMaking(false)} onMade={reload} />}
+      {choosing && (
+        <RightsDialog
+          target={{ id: choosing.id, name: choosing.name, mode: choosing.mode, key: true, ...(choosing.notebooks ? { notebooks: choosing.notebooks } : {}) }}
+          cards={theirs}
+          org={org}
+          onClose={() => setChoosing(undefined)}
+          onDone={reload}
+        />
+      )}
+      {renaming && <RenameDialog name={renaming.name} placeholder="Such as n8n" save={(name) => api.changeOrgKey(org.id, renaming.id, { name })} onClose={() => setRenaming(undefined)} onDone={reload} />}
+      {deleting && (
+        <DeleteKeyDialog
+          name={deleting.name}
+          kept={`Its uncommitted changes stay in ${org.name}’s notebooks, marked with its name, for someone there to commit or undo.`}
+          remove={() => api.deleteOrgKey(org.id, deleting.id)}
+          onClose={() => setDeleting(undefined)}
+          onDone={reload}
+        />
+      )}
     </div>
   );
 }
@@ -1036,7 +1121,7 @@ function Audit({ org }: { org: Org }) {
         <ol aria-label="Audit log" className="flex flex-col">
           {entries.map((entry) => (
             <li key={entry.id} className="flex items-start gap-3 border-t border-border py-2.5 first:border-t-0 first:pt-0">
-              <span className="min-w-0 flex-1 text-[13.5px] leading-snug">{auditText(entry, me?.id)}</span>
+              <span className="min-w-0 flex-1 text-[13.5px] leading-snug">{auditText(entry, me?.id, org.name)}</span>
               <span className="shrink-0 text-[12px] text-muted-foreground">
                 <Ago at={entry.at} />
               </span>

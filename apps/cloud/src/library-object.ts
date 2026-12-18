@@ -25,6 +25,7 @@ import type {
   NotebookAiRule,
   OrgAis,
   OrgInstructions,
+  OrgKey,
   AuditEntry,
   DeletePreview,
   DeletedItem,
@@ -80,7 +81,7 @@ import type { Admission } from './sign-in-limits.js';
 export class LibraryObject extends DurableObject<Env> {
   private library?: Library;
 
-  directory(only?: readonly string[], person?: string, ai?: Pick<Access, 'app' | 'key'>): Directory {
+  directory(only?: readonly string[], person?: string, ai?: Pick<Access, 'app' | 'key' | 'org'>): Directory {
     return this.open().directory(only, person, ai);
   }
 
@@ -284,6 +285,19 @@ export class LibraryObject extends DurableObject<Env> {
 
   orgAis(person: string, id: string): OrgAis {
     return this.open().orgAis(person, id);
+  }
+
+  /** An organization's own keys, for bots (since 0.11.2): made from a key's fingerprint, changed and deleted by its Owners and Admins. */
+  makeOrgKey(person: string, id: string, made: { name: string; mode: AiMode; notebooks: readonly string[] | null }, secret: string, people: readonly (string | undefined)[]): OrgKey {
+    return this.open().makeOrgKey(person, id, made, secret, people);
+  }
+
+  changeOrgKey(person: string, id: string, key: string, change: { name?: string; mode?: AiMode; notebooks?: readonly string[] | null }, people: readonly (string | undefined)[]): OrgKey {
+    return this.open().changeOrgKey(person, id, key, change, people);
+  }
+
+  deleteOrgKey(person: string, id: string, key: string): void {
+    this.open().deleteOrgKey(person, id, key);
   }
 
   orgInstructions(person: string, id: string): OrgInstructions {

@@ -26,9 +26,13 @@
  * left out for an app or an access key it doesn't let in, and every refusal says which rule and who
  * changes it. The instructions an AI gets in a notebook come in layers, each signed: its person's own,
  * its organization's, the notebook's.
+ *
+ * An organization's own key (since 0.11.2, keys.ts) works for the organization, not for a person: it
+ * reaches only its notebooks, is told that its organization's Owners and Admins change what it may
+ * do, and makes no notebook, since a new one needs a person to set it up and share it.
  */
 import type { OAuthResourceContext } from '@cloudflare/workers-oauth-provider';
-import { type AgentRef, type AiLimit, type AiMode, type LimitNames, agentActor, limitRefusal } from '@inklog/core';
+import { type AgentRef, type AiLimit, type AiMode, type LimitNames, agentActor, limitRefusal, spaceKey } from '@inklog/core';
 import { TOOLS, type ToolName, UserError, VISIT_ARG, createMcpServer, instructions } from '@inklog/engine';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { z } from 'zod';
@@ -40,7 +44,10 @@ import { type Access, type Caller, type Directory, LIBRARY_NAME, MAX_TITLE } fro
 export interface DoorProps {
   /** The app's name, as its sign-in credits it, such as "Claude via claude.ai" or "ChatGPT": its connection's first name. For a key, the name it has now. */
   agent: string;
-  /** For an access key: the person who made it, and its connection's client ID (`key:` and its ID). */
+  /**
+   * For an access key: the person who made it, or since 0.11.2 for an organization's own key the
+   * organization (`org:<id>`), and its connection's client ID (`key:` and its ID).
+   */
   key?: { person: string; client: string };
 }
 
@@ -92,7 +99,8 @@ export const door = {
       text = await instructionsFor(env, access);
       // One line per connection, so Cloudflare's logs show which app came, as what, and how.
       const who = typeof caller === 'string' ? caller : caller.app;
-      console.log(`Connected: ${who}${byKey ? ' (access key)' : ''}${mode === 'edit' ? '' : `, ${mode}`}, as ${describeApp(opening)}.`);
+      const kind = !byKey ? '' : access?.actor.org ? ` (${access.actor.org.name}’s key)` : ' (access key)';
+      console.log(`Connected: ${who}${kind}${mode === 'edit' ? '' : `, ${mode}`}, as ${describeApp(opening)}.`);
     }
     // Calls are made as the caller's connection, which the library names (callTool).
     const server = createMcpServer({ call: (tool, args) => callTool(env, caller, tool, args) }, pkg.version, {
@@ -127,8 +135,8 @@ export async function callTool(env: Env, who: Caller | AgentRef, tool: string, a
   const { id, name, renamed, shared, directory, actor, mode, limits, org } = await library(env).route(notebook, tool === 'map', isCaller(who) ? who : undefined);
   const agent = actor ?? agentActor(who as AgentRef);
   // What limited it, for the sentences that say why (since 0.11.0): its person, the notebook and its organization.
-  const names: LimitNames = { person: agent.person?.name ?? 'The person it works for', address: name, ...(org ? { org } : {}) };
-  const refusal = mode && refusalFor(tool, { name: agent.agent, mode }, limits ? { limits, names } : undefined);
+  const names: LimitNames = { person: agent.person?.name ?? agent.org?.name ?? 'The person it works for', address: name, ...(org ? { org } : {}) };
+  const refusal = mode && refusalFor(tool, { name: agent.agent, mode, ...(agent.org ? { org: agent.org.name } : {}) }, limits ? { limits, names } : undefined);
   if (refusal) throw new UserError(refusal);
   const reply = await room(env, id).runTool(id, agent, tool, toolArgs, { shared, directory, name, ...(mode ? { mode } : {}), ...(limits ? { limits } : {}), ...(org ? { org } : {}) });
   // An old name still works, and the AI is told the new one first, so it uses that from now on.
@@ -138,14 +146,18 @@ export async function callTool(env: Env, who: Caller | AgentRef, tool: string, a
 /**
  * Why this connection may not use a tool, or undefined when it may. `why` says what made it lower
  * than its own mode here, when that isn't its own mode: its person's level (since 0.10.0), its
- * organization's rule for AIs or the notebook's own (since 0.11.0).
+ * organization's rule for AIs or the notebook's own (since 0.11.0). `org` is the organization an
+ * organization's own key works for, by name (since 0.11.2).
  */
-function refusalFor(tool: string, who: { name: string; mode: AiMode; notebooks?: string[] }, why?: { limits: AiLimit[]; names: LimitNames }): string | undefined {
-  const { name } = who;
-  if (tool === 'create_notebook') return canMakeNotebooks(who) ? undefined : `${name} can’t make notebooks: ${whyNoNewNotebooks(who.mode)} ${CHOSEN_BY_PEOPLE}`;
+function refusalFor(tool: string, who: { name: string; mode: AiMode; notebooks?: string[]; org?: string }, why?: { limits: AiLimit[]; names: LimitNames }): string | undefined {
+  const { name, org } = who;
+  if (tool === 'create_notebook') {
+    if (org !== undefined) return `${name} can’t make notebooks: it is ${org}’s key, and a new notebook needs a person to set it up and share it. Someone in ${org} can make it.`;
+    return canMakeNotebooks(who) ? undefined : `${name} can’t make notebooks: ${whyNoNewNotebooks(who.mode)} ${CHOSEN_BY_PEOPLE}`;
+  }
   const known = TOOLS[tool as ToolName];
   if (known && !known.readOnly && who.mode === 'read') {
-    return why?.limits.length ? limitRefusal(why.limits, why.names, tool, name) : `${name} may only read here, so it can’t use ${tool}. ${CHOSEN_BY_PEOPLE}`;
+    return why?.limits.length ? limitRefusal(why.limits, why.names, tool, name) : `${name} may only read here, so it can’t use ${tool}. ${chosenBy(org)}`;
   }
   return undefined;
 }
@@ -163,7 +175,7 @@ async function refusedCall(request: Request, access: Access): Promise<object | u
   }
   const call = body as { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: { name?: unknown } } | null;
   if (!call || Array.isArray(call) || call.method !== 'tools/call' || typeof call.params?.name !== 'string') return undefined;
-  const refusal = refusalFor(call.params.name, { name: access.actor.agent, mode: access.mode, ...(access.notebooks ? { notebooks: access.notebooks } : {}) });
+  const refusal = refusalFor(call.params.name, { name: access.actor.agent, mode: access.mode, ...(access.notebooks ? { notebooks: access.notebooks } : {}), ...(access.actor.org ? { org: access.actor.org.name } : {}) });
   if (!refusal) return undefined;
   return { jsonrpc: '2.0', id: call.id ?? null, result: { content: [{ type: 'text', text: `✗ ${refusal}` }], isError: true } };
 }
@@ -171,13 +183,19 @@ async function refusedCall(request: Request, access: Access): Promise<object | u
 /** Said whenever an AI is refused for what it may do, so it asks the person rather than trying another way. */
 const CHOSEN_BY_PEOPLE = 'Only people change what an AI may do, on the Agents page.';
 
+/** The same for an organization's own key (since 0.11.2), named by its organization: its Owners and Admins change it. */
+function chosenBy(org: string | undefined): string {
+  return org === undefined ? CHOSEN_BY_PEOPLE : `Only ${org}’s Owners and Admins change what it may do, in its Settings → AIs.`;
+}
+
 /**
  * Only an AI that may read and write every notebook can make one: a new notebook would widen what it
  * may use, and its first commit can't wait for review. In an organization its rules for AIs must let
- * AIs read and write too, which the library checks (since 0.11.0).
+ * AIs read and write too, which the library checks (since 0.11.0). An organization's own key never
+ * makes one (since 0.11.2): a new notebook needs a person to set it up and share it.
  */
-function canMakeNotebooks(access: Pick<Access, 'mode' | 'notebooks'> | undefined): boolean {
-  return !access || (access.mode === 'edit' && !access.notebooks);
+function canMakeNotebooks(access: (Pick<Access, 'mode' | 'notebooks'> & { org?: unknown }) | undefined): boolean {
+  return !access || (access.mode === 'edit' && !access.notebooks && access.org === undefined);
 }
 
 interface NewNotebook {
@@ -196,7 +214,7 @@ interface NewNotebook {
 async function createNotebook(env: Env, who: Caller | AgentRef, { title, about, github, in: org, visit }: NewNotebook): Promise<string> {
   const access = isCaller(who) ? await library(env).access(who) : undefined;
   const actor = access?.actor ?? agentActor(who as AgentRef);
-  const refusal = access && refusalFor('create_notebook', { name: actor.agent, mode: access.mode, ...(access.notebooks ? { notebooks: access.notebooks } : {}) });
+  const refusal = access && refusalFor('create_notebook', { name: actor.agent, mode: access.mode, ...(access.notebooks ? { notebooks: access.notebooks } : {}), ...(actor.org ? { org: actor.org.name } : {}) });
   if (refusal) throw new UserError(refusal);
   const person = isCaller(who) ? who.person : undefined;
   if (github !== undefined) {
@@ -255,8 +273,10 @@ function isCaller(who: Caller | AgentRef): who is Caller {
  * notebook.
  */
 async function instructionsFor(env: Env, access: Access | undefined): Promise<string> {
-  // Never an organization's notebooks that keep its app, or access keys, out (since 0.11.0).
-  const directory = await library(env).directory(access?.notebooks, access?.actor.person?.id, access ? { app: access.app, ...(access.key ? { key: true } : {}) } : undefined);
+  // Never an organization's notebooks that keep its app, or access keys, out (since 0.11.0); an
+  // organization's own key is told of its organization's alone (since 0.11.2).
+  const whose = access?.org !== undefined ? spaceKey({ kind: 'org', id: access.org }) : access?.actor.person?.id;
+  const directory = await library(env).directory(access?.notebooks, whose, access ? { app: access.app, ...(access.key ? { key: true } : {}), ...(access.org !== undefined ? { org: access.org } : {}) } : undefined);
   const text = instructions(notebooksOf(directory));
   const list = directory.notebooks.map((notebook) => `${notebook.name} ("${notebook.title}")`).join(', ');
   const here = list ? `Notebooks here: ${list}. Tools work in ${directory.defaultName} unless you pass \`notebook\`.` : '';
@@ -264,17 +284,24 @@ async function instructionsFor(env: Env, access: Access | undefined): Promise<st
   return [text, here, limits(access!)].filter(Boolean).join('\n\n');
 }
 
-/** What an AI that may do less than read and write every notebook is told when it connects; its commits wait for the person it works for (since 0.9.1). */
+/**
+ * What an AI that may do less than read and write every notebook is told when it connects; its
+ * commits wait for the person it works for (since 0.9.1), or for an organization's own key for
+ * anyone in it who can review them (since 0.11.2), which never makes notebooks.
+ */
 function limits({ mode, notebooks, actor }: Access): string {
   const person = actor.person?.name;
+  const org = actor.org?.name;
+  const waitsFor = org ? `review by someone in ${org} who can review it` : `${person ? `${person}’s` : 'the owner’s'} review`;
+  const noNotebooks = org ? `You can’t make notebooks: you are ${org}’s key, and a new notebook needs a person to set it up and share it.` : 'You can’t make notebooks.';
   const what =
     mode === 'read'
       ? 'You may only read here: you have the tools that read, and none that edit, commit, organize or make notebooks.'
       : mode === 'review'
-        ? `Every commit you make here waits for ${person ? `${person}’s` : 'the owner’s'} review before it goes into the history: patch and commit as usual, and the reply says what is held. You can’t make notebooks.`
-        : 'You can’t make notebooks.';
+        ? `Every commit you make here waits for ${waitsFor} before it goes into the history: patch and commit as usual, and the reply says what is held. ${noNotebooks}`
+        : noNotebooks;
   const only = notebooks ? ' You may use only the notebooks listed above.' : '';
-  return `${what}${only} ${CHOSEN_BY_PEOPLE}`;
+  return `${what}${only} ${chosenBy(org)}`;
 }
 
 function notebooksOf({ notebooks, defaultName }: Directory) {

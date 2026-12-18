@@ -65,6 +65,12 @@ updates it at once.
   for themselves, from Quillipi's own page. Each is 32 random bytes, shown once and kept only as its SHA-256; a
   key that may only read gets only the tools that read, and a deleted key is refused from its very
   next request.
+- An organization's own keys, for bots that work for it, are made, changed and deleted only by its
+  Owners and Admins, each change in its audit log. Such a key reaches only that organization's
+  notebooks, those chosen when it was made or since, under the organization's rule for AIs and
+  each notebook's own; never anyone's own notebooks or another organization's. It never approves,
+  changes settings, deletes sections or makes notebooks, and it stops while its organization is
+  deleted and goes when it is erased. Deleting it refuses its very next request.
 - Strangers can start only a limited number of sign-ins, per visitor and per day, so they can't
   use up the Cloudflare account's daily storage writes; someone signed in is never limited.
 - What a notebook holds is shown as content, never run as page code: its text and drawings are
