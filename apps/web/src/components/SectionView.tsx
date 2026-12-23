@@ -1,15 +1,19 @@
 /** One open section: the live editor with its margin, or the File, AI or past-commit view of it. */
-import { type Block, type SectionData, can, removalKey, sameBlocks, stagedBlocks, takeBack } from '@inklog/core';
+import { type Actor, type Block, type Caret, type SectionData, can, removalKey, sameBlocks, stagedBlocks, takeBack } from '@inklog/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { type Live, api, snapshot, untilAnswered } from '../api';
 import type { Editor } from '@tiptap/core';
+import { Carets } from '../editor/Carets';
 import { FROM_ELSEWHERE, blocksToDoc, docToBlocks, showBlocks, touchedBlocks } from '../editor/convert';
 import { type SectionDraft, drafts } from '../editor/drafts';
 import { Margin } from '../editor/Margin';
+import { posOf } from '../editor/presence';
 import { editorExtensions } from '../editor/schema';
 import { SectionSync } from '../editor/sync';
+import { TogetherInSection } from '../editor/together';
 import { Notice, Unsaved } from '../App';
+import { isMine, useHere, watched } from '../here';
 import { useApp, useCan } from '../store';
 import type { Heading } from '../tree/model';
 import { AgentView } from './AgentView';
@@ -81,6 +85,7 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
   const [toolError, setToolError] = useState<string>();
   const [tookBack, setTookBack] = useState(() => !sameBlocks(opened.shown, initial.blocks));
   const sync = useRef<SectionSync>(undefined);
+  const together = useRef<TogetherInSection>(undefined);
   const scrollerRef = useRef<HTMLElement>(null);
   // What you may do here (since 0.10.0): someone who can only view reads it, live, with nothing to edit.
   const writes = useCan('write');
@@ -95,12 +100,17 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
     shouldRerenderOnTransaction: false,
     onUpdate: ({ editor: current, transaction }) => {
       if (!transaction.getMeta(FROM_ELSEWHERE)) {
-        sync.current?.edited();
-        // AIs leave the blocks the person is typing in alone.
+        // AIs leave the blocks the person is typing in alone; and the blocks go first in live words (since 0.12.0).
         sync.current?.typing(touchedBlocks(transaction));
+        sync.current?.edited();
       }
       if (transaction.docChanged) publishOutline(id, current);
     },
+    // A cursor moved without the text changing goes out by itself; a change of text carries it (since 0.12.0).
+    onSelectionUpdate: ({ transaction }) => {
+      if (!transaction.docChanged && !transaction.getMeta(FROM_ELSEWHERE)) together.current?.caretMoved();
+    },
+    onFocus: () => together.current?.caretMoved(),
   });
 
   // The tree shows this section's headings, and which one is being read as the page scrolls.
@@ -133,15 +143,24 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
   useEffect(() => {
     if (!editor) return;
     const writesNow = () => can(useApp.getState().info?.level ?? 'full', 'write');
-    const current = new SectionSync(id, editor, initial, live, useApp.getState().setSaveState, { draft: opened.draft, pins: opened.pins, writes: writesNow });
+    const me = () => useApp.getState().info?.person;
+    // Someone else has this section in front of them: words and the cursor go out as you type (since 0.12.0).
+    const watchedNow = () => watched(useHere.getState().entries, id, me());
+    const current = new SectionSync(id, editor, initial, live, useApp.getState().setSaveState, { draft: opened.draft, pins: opened.pins, writes: writesNow, watched: watchedNow, onLive: () => together.current?.liveChanged() });
     sync.current = current;
+    const people = new TogetherInSection(id, editor, current, live, me, (caret) => keepInSight(editor, scrollerRef.current, caret));
+    together.current = people;
+    people.presence(useHere.getState().entries);
+    const stopHere = useHere.subscribe((state, before) => state.entries !== before.entries && people.presence(state.entries));
     // This window keeps the words taken back now, so the drafts they came from can go; then they are saved.
     void drafts.then((kept) => kept?.forget(opened.taken.filter((key) => key !== opened.draft?.key)));
     if (!sameBlocks(opened.shown, initial.blocks)) void current.save();
     const stop = live.subscribe((event) => {
-      if (event.type === 'section' && event.section === id) current.receive(event.version, event.blocks);
+      // A person's save brings in the words their pages showed live, which go then.
+      if (event.type === 'section' && event.section === id) current.receive(event.version, event.blocks, pagesOf(event.actor));
       // Back after the connection dropped, or after a while away: what changed meanwhile comes as a save's answer.
-      if (event.type === 'connected' || event.type === 'back') void current.catchUp();
+      else if (event.type === 'connected' || event.type === 'back') void current.catchUp();
+      else people.receive(event);
     });
     const saveNow = () => void current.save();
     // A drawing open in the drawing editor is being worked on too (FigureView).
@@ -150,13 +169,36 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
     window.addEventListener('inklog:typing', drawing);
     return () => {
       stop();
+      stopHere();
       window.removeEventListener('pagehide', saveNow);
       window.removeEventListener('inklog:typing', drawing);
+      people.close();
+      together.current = undefined;
       current.close();
       sync.current = undefined;
       useApp.getState().setSaveState('saved');
     };
   }, [editor]);
+
+  // Following someone (since 0.12.0) stops when you move yourself: scroll, click or type here.
+  const following = useHere((state) => state.following);
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!following || !scroller) return;
+    const stop = () => {
+      const { entries, following: now } = useHere.getState();
+      const whose = entries.find((entry) => entry.id === now);
+      if (now) useHere.getState().follow(undefined, `You stopped following ${whose?.person.name ?? 'them'}.`);
+    };
+    const keys = (event: KeyboardEvent) => !['Shift', 'Control', 'Alt', 'Meta'].includes(event.key) && stop();
+    const events = ['wheel', 'touchmove', 'pointerdown'] as const;
+    for (const name of events) scroller.addEventListener(name, stop, { passive: true });
+    scroller.addEventListener('keydown', keys);
+    return () => {
+      for (const name of events) scroller.removeEventListener(name, stop);
+      scroller.removeEventListener('keydown', keys);
+    };
+  }, [following]);
 
   // A change pressed in the History panel: its block scrolls into view and flashes once.
   useEffect(() => {
@@ -258,6 +300,7 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
             <Breadcrumb section={id} />
             <Margin editor={editor} base={base} section={id} pending={pending ?? []} conflicts={conflicts ?? []} holds={holds ?? []} readOnly={!writes} onRevert={revert} />
             <EditorContent editor={editor} className="document" />
+            <Carets editor={editor} />
             {writes && <SelectionMenu editor={editor} />}
           </div>
         </div>
@@ -303,4 +346,34 @@ function headingInView(scroller: HTMLElement | null): string | undefined {
     reading = element.dataset.blockId;
   }
   return reading;
+}
+
+/** The pages of the person whose save this is (since 0.12.0): their live words came in with it. An AI's change brings none. */
+function pagesOf(actor: Actor): string[] {
+  if (actor.kind !== 'person' || !actor.person) return [];
+  const person = actor.person;
+  return useHere
+    .getState()
+    .entries.filter((entry) => isMine(entry.person, person))
+    .map((entry) => entry.id);
+}
+
+/** Keeps the cursor of the person you follow in sight, scrolling only when it has left the view. */
+function keepInSight(editor: Editor, scroller: HTMLElement | null, caret: Caret): void {
+  if (!scroller || editor.isDestroyed) return;
+  requestAnimationFrame(() => {
+    const pos = posOf(editor.state.doc, caret.head);
+    if (pos === undefined || editor.isDestroyed) return;
+    let box: { top: number; bottom: number };
+    try {
+      box = editor.view.coordsAtPos(pos);
+    } catch {
+      return;
+    }
+    const view = scroller.getBoundingClientRect();
+    const margin = 96;
+    if (box.top >= view.top + margin && box.bottom <= view.bottom - margin) return;
+    const top = scroller.scrollTop + box.top - view.top - view.height / 3;
+    scroller.scrollTo({ top, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  });
 }

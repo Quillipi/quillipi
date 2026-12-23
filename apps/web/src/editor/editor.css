@@ -858,3 +858,93 @@ del {
     opacity: 0;
   }
 }
+
+/*
+ * Other people in the page (since 0.12.0): each person's text cursor, a line in their colour with
+ * their name flag above it, drawn over the page; their selection washed in their colour; and a
+ * paragraph they are typing in outlined in it, with a tag at its top right, while it waits for you.
+ * Their colours keep white text readable (core/live.ts, PEOPLE_COLOURS).
+ */
+.together-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.their-caret {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--who);
+  transition: transform 0.11s ease-out, opacity 0.2s;
+}
+
+.their-caret.away {
+  opacity: 0.5;
+}
+
+.their-flag {
+  position: absolute;
+  bottom: 100%;
+  left: -1px;
+  padding: 0 6px;
+  border-radius: 5px 5px 5px 0;
+  background: var(--who);
+  color: #fff;
+  font: 600 11.5px/18px var(--sans);
+  white-space: nowrap;
+  transition: transform 0.11s ease-out;
+}
+
+.ProseMirror .their-selection {
+  background: color-mix(in srgb, var(--who) 20%, transparent);
+  border-radius: 2px;
+}
+
+.ProseMirror .their-figure {
+  outline: 2px solid var(--who);
+  outline-offset: 3px;
+}
+
+.ProseMirror > .their-paragraph {
+  outline: 2px solid var(--who);
+  outline-offset: 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--who) 5%, transparent);
+}
+
+.waiting-tag {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: 320px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--who);
+  color: #fff;
+  font: 600 11.5px/18px var(--sans);
+  white-space: nowrap;
+  box-shadow: 0 2px 8px -2px rgb(27 24 38 / 30%);
+}
+
+.waiting-tag.refused {
+  white-space: normal;
+  animation: waiting-pulse 0.5s ease-out 2;
+}
+
+@keyframes waiting-pulse {
+  50% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--who) 25%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .waiting-tag.refused {
+    animation: none;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--who) 30%, transparent);
+  }
+}

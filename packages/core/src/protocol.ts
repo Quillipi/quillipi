@@ -8,6 +8,7 @@ import type { Block } from './blocks.js';
 import type { DeletedItem } from './deleting.js';
 import type { Change } from './diff.js';
 import type { TreeItem } from './layout.js';
+import type { LiveServerMessage, NotebookHere } from './live.js';
 import type { Org, PeopleNews, Space, WaitingInvite } from './spaces.js';
 
 export type Author = 'person' | 'agent';
@@ -423,7 +424,9 @@ export type ServerMessage =
   /** A save that failed; `denied` when the person may no longer write here (since 0.10.0), so the editor stops trying and keeps the words on the device. */
   | { type: 'error'; request: number; error: string; denied?: true }
   | { type: 'section'; section: string; version: string; blocks: Block[]; actor: Actor }
-  | { type: 'repo'; info: RepoInfo };
+  | { type: 'repo'; info: RepoInfo }
+  /** Who is where, their cursors and their live words, passed on by the room and never stored (since 0.12.0, live.ts). */
+  | LiveServerMessage;
 
 // ---------------------------------------------------------------------------
 // The library: the cloud's list of notebooks, one card each (step 3.3)
@@ -547,6 +550,11 @@ export interface NotebookCard {
    * own modes.
    */
   ai?: NotebookAiRule;
+  /**
+   * Who has it open now, as its room last said (since 0.12.0, live.ts): people, not where they are,
+   * and only until `until`, so a room that stopped without saying goodbye leaves no faces behind.
+   */
+  here?: NotebookHere;
 }
 
 /** What one person may do with a notebook, on its card as the library sends it to them (since 0.10.0). */

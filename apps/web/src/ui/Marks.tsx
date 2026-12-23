@@ -88,9 +88,10 @@ export function Who({ name, agent, className }: { name: string; agent: boolean; 
  * A round face: a person by their GitHub picture when their login is known (falling back to their
  * initial), anyone else by their initial, an AI by its mark on orange.
  */
-export function Face({ name, agent = false, login, size = 26, className }: { name: string; agent?: boolean; login?: string; size?: number; className?: string }) {
+export function Face({ name, agent = false, login, size = 26, ring, className }: { name: string; agent?: boolean; login?: string; size?: number; ring?: string; className?: string }) {
   const [broken, setBroken] = useState(false);
-  const style = { width: size, height: size, fontSize: Math.round(size * 0.42) };
+  // A person's colour (since 0.12.0) takes the place of the ring in the page's background colour.
+  const style = { width: size, height: size, fontSize: Math.round(size * 0.42), ...(ring ? { boxShadow: `0 0 0 2px ${ring}` } : {}) };
   if (agent) {
     return (
       <span className={cn('grid shrink-0 place-items-center rounded-full bg-linear-to-br from-[#ffb072] to-[#f0661a] text-white ring-2 ring-background', className)} style={style} title={name} aria-hidden="true">

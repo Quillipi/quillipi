@@ -21,27 +21,31 @@ const AGENT = 'Claude via claude.ai';
 function room(worker: Settings, stored: Settings = {}, sockets: LiveConnection[] = []) {
   const sql = nodeSql();
   let alarm: number | null = null;
+  const kv = new Map<string, unknown>();
   const ctx = {
     storage: {
       sql: { exec: (query: string, ...bindings: never[]) => sql.exec(query, ...bindings) },
       transactionSync: <T>(body: () => T) => sql.transaction(body),
       getAlarm: async () => alarm,
       setAlarm: async (time: number) => void (alarm = time),
+      kv: { get: (key: string) => kv.get(key), put: (key: string, value: unknown) => void kv.set(key, value), delete: (key: string) => kv.delete(key) },
     },
     acceptWebSocket: () => {},
-    getWebSockets: () => sockets,
+    getWebSockets: (tag?: string) => (tag ? sockets.filter((socket) => socket.tags.includes(tag)) : sockets),
     getTags: (socket: LiveConnection) => socket.tags,
   };
   const asked = { count: 0 };
+  const here: unknown[] = [];
   const library = {
     settings: async () => {
       asked.count++;
       return { ...stored };
     },
     update: async () => {},
+    here: async (_room: string, said: unknown) => void here.push(said),
   };
   const env = { COMMIT: 'abc1234', ...worker, LIBRARY: { idFromName: (name: string) => name, get: () => library } } as unknown as Env;
-  return { object: new NotebookObject(ctx as never, env), sql, asked };
+  return { object: new NotebookObject(ctx as never, env), sql, asked, here };
 }
 
 /** A hibernating WebSocket as a room sees it: its tags, what it keeps through a nap, and what it was sent. */
@@ -54,6 +58,9 @@ class LiveConnection {
   ) {}
   deserializeAttachment(): unknown {
     return this.attachment;
+  }
+  serializeAttachment(value: unknown): void {
+    this.attachment = structuredClone(value);
   }
   send(text: string): void {
     this.sent.push(JSON.parse(text));
@@ -208,5 +215,53 @@ describe("a notebook's room and its people (0.8.0)", () => {
     // Before 0.10.0 this threw, and the error was logged for every phone that lost its network.
     await expect(object.webSocketClose(dropped as never, 1006)).resolves.toBeUndefined();
     expect([clean!.closed, unsaid!.closed, dropped!.closed]).toEqual([{ code: 1001, reason: 'Closed' }, { code: 1000, reason: 'Closed' }, undefined]);
+  });
+});
+
+describe("a notebook's room and who is where (0.12.0)", () => {
+  const SET_UP: Settings = { ...OWNER, GITHUB_USER_ID: '583231', GITHUB_USER_LOGIN: 'OctoCat' };
+  const KARAN = { id: '583231', login: 'OctoCat', name: 'The Octocat', email: OWNER.OWNER_EMAIL };
+  const PRIYA = { id: '9001', login: 'priya', name: 'Priya', email: 'priya@example.com' };
+  const page = (person: typeof KARAN, id: string, level = 'edit') => ({ person, level, conn: `c${id}`, id, since: Date.now() });
+
+  it('passes on where pages are and their cursors without opening the notebook', async () => {
+    const karan = new LiveConnection(['gym', 'person:583231'], page(KARAN, 'pkaran'));
+    const priya = new LiveConnection(['gym', 'person:9001'], page(PRIYA, 'ppriya'));
+    const { object, asked, here } = room(SET_UP, {}, [karan, priya]);
+    await object.webSocketMessage(karan as never, JSON.stringify({ type: 'here', section: 'plan', active: true }));
+    await object.webSocketMessage(priya as never, JSON.stringify({ type: 'here', section: 'plan', active: true }));
+    await object.webSocketMessage(karan as never, JSON.stringify({ type: 'caret', section: 'plan', caret: { anchor: { block: 'b1', offset: 3 }, head: { block: 'b1', offset: 3 } } }));
+    expect(priya.sent.filter((message) => message.type === 'caret')).toEqual([{ type: 'caret', from: 'pkaran', section: 'plan', caret: { anchor: { block: 'b1', offset: 3 }, head: { block: 'b1', offset: 3 } } }]);
+    const presence = karan.sent.filter((message) => message.type === 'presence').at(-1) as { here: { id: string; section?: string }[] };
+    expect(presence.here.map((entry) => [entry.id, entry.section])).toEqual([['pkaran', 'plan'], ['ppriya', 'plan']]);
+    // Neither the room's settings nor its notebook were needed; the library heard who has it open.
+    expect(asked.count).toBe(0);
+    expect(here.at(-1)).toMatchObject({ people: [{ name: 'The Octocat' }, { name: 'Priya' }] });
+  });
+
+  it('passes the typing signal to the others and to the engine, which keeps AIs off the block', async () => {
+    const karan = new LiveConnection(['gym', 'person:583231'], page(KARAN, 'pkaran'));
+    const priya = new LiveConnection(['gym', 'person:9001'], page(PRIYA, 'ppriya'));
+    const { object } = room(SET_UP, {}, [karan, priya]);
+    await object.runTool('gym', AGENT, 'map', {});
+    const section = (await (await object.fetch(withPerson(new Request('https://quillipi.example.workers.dev/api/n/gym/section?id=overview'), KARAN, 'full'))).json()) as { blocks: { id: string }[] };
+    const block = section.blocks.at(-1)!.id;
+    for (const socket of [karan, priya]) await object.webSocketMessage(socket as never, JSON.stringify({ type: 'here', section: 'overview', active: true }));
+    await object.webSocketMessage(karan as never, JSON.stringify({ type: 'typing', section: 'overview', blocks: [block] }));
+    expect(priya.sent.filter((message) => message.type === 'typing')).toEqual([{ type: 'typing', from: 'pkaran', section: 'overview', blocks: [block] }]);
+    const read = await object.runTool('gym', AGENT, 'read', { path: ['overview'] });
+    const hash = read.split('\n').find((line) => line.startsWith(`^${block} `))!.split(' ')[2]!.slice(1);
+    expect(await object.runTool('gym', AGENT, 'patch', { path: 'overview', ops: [{ op: 'replace', id: block, base: hash, text: 'Changed by the AI.' }] })).toContain('is typing in it now');
+  });
+
+  it('keeps a page’s place when its person’s level changes, and tells everyone', async () => {
+    const karan = new LiveConnection(['gym', 'person:583231'], page(KARAN, 'pkaran'));
+    const priya = new LiveConnection(['gym', 'person:9001'], page(PRIYA, 'ppriya'));
+    const { object } = room(SET_UP, {}, [karan, priya]);
+    await object.webSocketMessage(priya as never, JSON.stringify({ type: 'here', section: 'plan', active: true }));
+    await object.accessFor('9001', 'view', 'Lowered');
+    expect(priya.deserializeAttachment()).toMatchObject({ id: 'ppriya', section: 'plan', level: 'view' });
+    const presence = karan.sent.filter((message) => message.type === 'presence').at(-1) as { here: { id: string; viewer?: true }[] };
+    expect(presence.here).toEqual([expect.objectContaining({ id: 'ppriya', viewer: true })]);
   });
 });

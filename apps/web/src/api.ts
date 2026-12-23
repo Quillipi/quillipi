@@ -9,6 +9,8 @@ import {
   type OrgKey,
   type AuditEntry,
   type Block,
+  type Caret,
+  type CaretMessage,
   CLOSE_NO_ACCESS,
   CLOSE_SIGNED_OUT,
   type CommitDetails,
@@ -17,10 +19,14 @@ import {
   type DeletePreview,
   type DeletedItem,
   type DeletedNotice,
+  HERE_EVERY_MS,
+  type HereMessage,
   type HomeData,
   type InviteRole,
   type Level,
   type LibraryMessage,
+  type LiveMessage,
+  type LiveWords,
   type Me,
   type MembersGet,
   type NotebookAccess,
@@ -39,6 +45,7 @@ import {
   type UndoPlan,
   type Updates,
 } from '@inklog/core';
+import { drafts } from './editor/drafts';
 
 /** The notebook whose calls go out now, by its address; the app sets it when an address in a notebook opens. */
 let notebook: string | undefined;
@@ -375,6 +382,8 @@ export type LiveEvent = ServerMessage | { type: 'connected' } | { type: 'back' }
 const SAVE_WAIT_MS = 10_000;
 /** Back on the screen after at least this long away, a page checks it is still in step. */
 const AWAY_MS = 5_000;
+/** How long a page waits for its window's own ID before it says where it is without one. */
+const WINDOW_WAIT_MS = 2_000;
 
 /** Quillipi closed a live connection on purpose, saying why: its person signed out everywhere, or may not be here any more (since 0.9.1). */
 export interface Closed {
@@ -512,18 +521,74 @@ export class Live extends Socket<ServerMessage> {
   private nextRequest = 1;
   private waiting = new Map<number, { resolve: (saved: Saved) => void; reject: (error: Error) => void }>();
   private listeners = new Set<(event: LiveEvent) => void>();
+  /** Where this page is in the notebook (since 0.12.0): said again each time the connection opens, and every few minutes. */
+  private place?: string;
+  private heartbeat?: ReturnType<typeof setInterval>;
+  /**
+   * This browser window's own ID (editor/drafts.ts), which it keeps when it reloads, so the others
+   * know it for the same page after a reconnection; nothing is said until it is known.
+   */
+  private window?: string;
+  private windowKnown = false;
 
   constructor(id: string, onStatus: (online: boolean) => void) {
     super(`${calls(id)}/ws`, onStatus);
+    document.addEventListener('visibilitychange', this.sayHere);
+    // The room's word to Home that someone is here runs out unless it is renewed (core/live.ts).
+    this.heartbeat = setInterval(this.sayHere, HERE_EVERY_MS);
+    // Should the window's ID be slow to come, the page says where it is without it.
+    const slow = setTimeout(() => known(), WINDOW_WAIT_MS);
+    const known = (window?: string) => {
+      clearTimeout(slow);
+      if (this.windowKnown) return;
+      this.window = window;
+      this.windowKnown = true;
+      this.sayHere();
+    };
+    drafts.then((kept) => known(kept?.window), () => known());
     this.start();
   }
 
   protected override opened(again: boolean): void {
+    this.sayHere();
     if (again) this.emit({ type: 'connected' });
+  }
+
+  override close(): void {
+    document.removeEventListener('visibilitychange', this.sayHere);
+    clearInterval(this.heartbeat);
+    super.close();
   }
 
   protected override back(): void {
     this.emit({ type: 'back' });
+  }
+
+  /** The section this page has open now, or none: everyone else in the notebook sees where you are (since 0.12.0). */
+  here(section: string | undefined): void {
+    if (this.place === section) return;
+    this.place = section;
+    this.sayHere();
+  }
+
+  /** Your text cursor moved in the open section; null when it left the page. */
+  caret(section: string, caret: Caret | null): void {
+    this.sendIfOpen({ type: 'caret', section, caret } satisfies CaretMessage);
+  }
+
+  /** Your words as you type them, before they are saved, for the others in the section (core/live.ts). */
+  liveWords(section: string, base: string, words: LiveWords, caret?: Caret): void {
+    this.sendIfOpen({ type: 'live', section, base, ...words, ...(caret ? { caret } : {}) } satisfies LiveMessage);
+  }
+
+  private sayHere = (): void => {
+    if (!this.windowKnown) return;
+    this.sendIfOpen({ type: 'here', ...(this.window ? { window: this.window } : {}), ...(this.place !== undefined ? { section: this.place } : {}), active: document.visibilityState !== 'hidden' } satisfies HereMessage);
+  };
+
+  /** Sent now, or not at all: where you are is said again when the connection opens, and words are on their way in a save. */
+  private sendIfOpen(message: HereMessage | CaretMessage | LiveMessage): void {
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message));
   }
 
   protected override stopped(closed: Closed): void {

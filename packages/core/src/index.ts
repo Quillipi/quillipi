@@ -11,6 +11,7 @@ export * from './ids.js';
 export * from './inline.js';
 export * from './instructions.js';
 export * from './layout.js';
+export * from './live.js';
 export * from './markdown.js';
 export * from './merge.js';
 export * from './partial.js';

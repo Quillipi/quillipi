@@ -344,7 +344,16 @@ describe('a room at each level (0.10.0)', () => {
     });
     const handles = new Map<unknown, (typeof sockets)[number]>();
     const ctx = {
-      storage: { sql: { exec: (query: string, ...bindings: never[]) => sql.exec(query, ...bindings) }, transactionSync: (body: () => unknown) => sql.transaction(body), getAlarm: async () => null, setAlarm: async () => {} },
+      storage: {
+        sql: { exec: (query: string, ...bindings: never[]) => sql.exec(query, ...bindings) },
+        transactionSync: (body: () => unknown) => sql.transaction(body),
+        getAlarm: async () => null,
+        setAlarm: async () => {},
+        kv: (() => {
+          const kept = new Map<string, unknown>();
+          return { get: (key: string) => kept.get(key), put: (key: string, value: unknown) => void kept.set(key, value), delete: (key: string) => kept.delete(key) };
+        })(),
+      },
       acceptWebSocket: (socket: unknown, tags: string[]) => {
         const entry = { tags, attachment: null, sent: [] as string[] };
         sockets.push(entry);
@@ -353,7 +362,7 @@ describe('a room at each level (0.10.0)', () => {
       getWebSockets: (tag?: string) => sockets.filter((entry) => !tag || entry.tags.includes(tag)).map(socketOf),
       getTags: () => ['gym'],
     };
-    const library = { idFromName: (name: string) => name, get: () => ({ settings: async () => ({}), instructions: async () => '', update: async () => {} }) };
+    const library = { idFromName: (name: string) => name, get: () => ({ settings: async () => ({}), instructions: async () => '', update: async () => {}, here: async () => {} }) };
     const env = { LIBRARY: library, OWNER_NAME: 'Karan', OWNER_EMAIL: KARAN.email, GITHUB_USER_ID: KARAN.id, GITHUB_USER_LOGIN: KARAN.login };
     vi.stubGlobal('WebSocketPair', function WebSocketPair() {
       const pair = { serializeAttachment: (value: unknown) => void (handles.get(pair)!.attachment = value) };
@@ -384,7 +393,10 @@ describe('a room at each level (0.10.0)', () => {
     expect(sockets[0]).toMatchObject({ tags: ['gym', `person:${PRIYA.id}`], attachment: { person: PRIYA_PERSON, level: 'edit' } });
     await object.accessFor(PRIYA.id, 'view', 'unused');
     expect(sockets[0]!.attachment).toMatchObject({ level: 'view' });
-    expect(JSON.parse(sockets[0]!.sent.at(-1)!)).toMatchObject({ type: 'repo', info: { level: 'view', person: { id: PRIYA.id } } });
+    const sent = sockets[0]!.sent.map((text) => JSON.parse(text) as { type: string });
+    expect(sent.findLast((message) => message.type === 'repo')).toMatchObject({ type: 'repo', info: { level: 'view', person: { id: PRIYA.id } } });
+    // Since 0.12.0 everyone also hears she only views now.
+    expect(sent.at(-1)).toMatchObject({ type: 'presence' });
     await object.accessFor(PRIYA.id, undefined, 'Karan changed who can see Gym, so you can’t open it any more.');
     expect(sockets[0]!.closed).toEqual([CLOSE_NO_ACCESS, 'Karan changed who can see Gym, so you can’t open it any more.']);
   });

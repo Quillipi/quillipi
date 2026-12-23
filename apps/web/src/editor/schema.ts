@@ -14,6 +14,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { BlockIds } from './blockIds';
 import { Shortcuts } from './commands';
 import { FigureView } from './FigureView';
+import { TogetherPlugin } from './presence';
 
 const BLOCK_NODES = ['paragraph', 'heading', 'bulletItem', 'orderedItem', 'taskItem', 'quote', 'callout', 'codeBlock', 'horizontalRule', 'table', 'image', 'canvas'];
 
@@ -240,6 +241,8 @@ export function editorExtensions() {
     BlockIdAttribute,
     BlockIds,
     Shortcuts,
+    // Other people's selections and the paragraphs they type in (since 0.12.0).
+    TogetherPlugin,
     Placeholder.configure({ placeholder: ({ node }) => (node.type.name === 'heading' ? 'Heading' : 'Write here') }),
   ];
 }

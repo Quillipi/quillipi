@@ -45,6 +45,7 @@ vi.stubGlobal('document', view);
 vi.stubGlobal('WebSocket', FakeSocket);
 vi.stubGlobal('location', new URL('https://quillipi.example/n/plan'));
 const { AnswerError, LibraryLive, Live, untilAnswered } = await import('../src/api');
+const { drafts } = await import('../src/editor/drafts');
 
 /** Every connection a test opened, closed after it, so none hears the next test's events. */
 const opened: { close(): void }[] = [];
@@ -103,7 +104,7 @@ describe('the live connection', () => {
     const { live, socket } = connected();
     const saving = live.save('plan', 'run.1', []);
     vi.advanceTimersByTime(3_000);
-    socket(0).answer({ type: 'saved', request: socket(0).sent[0]!.request, section: 'plan', version: 'run.2' });
+    socket(0).answer({ type: 'saved', request: socket(0).sent.find((message) => message.type === 'save')!.request, section: 'plan', version: 'run.2' });
     await expect(saving).resolves.toMatchObject({ version: 'run.2' });
     vi.advanceTimersByTime(20_000);
     expect(FakeSocket.made).toHaveLength(1);
@@ -148,13 +149,54 @@ describe('the live connection', () => {
     live.close();
   });
 
+  it('says where the page is when it opens, again after reconnecting, when it goes behind or comes back, and every few minutes (0.12.0)', async () => {
+    const { live, socket } = connected();
+    const heres = (index: number) => socket(index).sent.filter((message) => message.type === 'here');
+    // Nothing until the window's own ID is known, so the page is never two pages to the others.
+    expect(heres(0)).toEqual([]);
+    const window = (await drafts)?.window;
+    const mine = window ? { window } : {};
+    expect(heres(0)).toEqual([{ type: 'here', ...mine, active: true }]);
+    live.here('pricing');
+    live.here('pricing');
+    expect(heres(0).at(-1)).toEqual({ type: 'here', ...mine, section: 'pricing', active: true });
+    expect(heres(0)).toHaveLength(2);
+    hide();
+    expect(heres(0).at(-1)).toEqual({ type: 'here', ...mine, section: 'pricing', active: false });
+    show();
+    expect(heres(0).at(-1)).toEqual({ type: 'here', ...mine, section: 'pricing', active: true });
+    vi.advanceTimersByTime(5 * 60_000);
+    expect(heres(0)).toHaveLength(5);
+    // A new connection hears it first thing.
+    FakeSocket.made[0]!.close();
+    vi.advanceTimersByTime(1000);
+    socket(1).open();
+    expect(heres(1)).toEqual([{ type: 'here', ...mine, section: 'pricing', active: true }]);
+    // A cursor and live words go only while connected.
+    live.caret('pricing', { anchor: { block: 'b1', offset: 1 }, head: { block: 'b1', offset: 1 } });
+    live.liveWords('pricing', 'run.1', { blocks: [] });
+    expect(socket(1).sent.map((message) => message.type)).toEqual(['here', 'caret', 'live']);
+    FakeSocket.made[1]!.close();
+    live.caret('pricing', null);
+    expect(socket(1).sent).toHaveLength(3);
+    live.close();
+  });
+
+  it('says where the page is without its window’s ID when that is slow to come (0.12.0)', () => {
+    const { socket } = connected();
+    // Here the window's ID would come only after fake time has run out: by then the page has said where it is, without one.
+    vi.advanceTimersByTime(2_000);
+    expect(socket(0).sent.filter((message) => message.type === 'here')).toEqual([{ type: 'here', active: true }]);
+  });
+
   it('stops for good when closed: neither the device nor the screen opens it again, and it stops listening', () => {
     const removed = vi.spyOn(page, 'removeEventListener');
     const hidden = vi.spyOn(view, 'removeEventListener');
     const { live } = connected();
     live.close();
     expect(removed.mock.calls.map(([type]) => type).sort()).toEqual(['offline', 'online']);
-    expect(hidden.mock.calls.map(([type]) => type)).toEqual(['visibilitychange']);
+    // One for coming back to the screen, one for saying where the page is (since 0.12.0).
+    expect(hidden.mock.calls.map(([type]) => type)).toEqual(['visibilitychange', 'visibilitychange']);
     removed.mockRestore();
     hidden.mockRestore();
     page.dispatchEvent(new Event('online'));

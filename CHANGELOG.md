@@ -4,6 +4,54 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.12.0 (2026-12-20)
+
+**People live together** (Teams, step T5a): in an organization's notebook, everyone sees who else
+has it open and where, their cursors with their names, and their words as they type them, before
+any save. A paragraph someone is typing in waits for you until they stop, and you can follow
+someone through the notebook. Nothing to set up, and storage stays at version 6 for the library
+and 3 for each notebook, so going back to 0.11.2 still works; there, nobody sees anyone.
+
+- **Who is here**: the faces of the people who have the notebook open, in the tab bar, each in a
+  ring of their colour and faded while their page is behind other windows, and on the tree, beside
+  the section each has open. A face says where they are, with **Follow** and **Go to** their
+  section; on a phone, one face and "+2" list everyone. Home's tiles show who has each notebook
+  open now. Your own other windows are left out, and someone who may only view says **Can only
+  view**. Each person keeps one of 8 colours, by their GitHub account, and someone else gets the
+  next free one when two would match; none is the AIs' orange or Quillipi's violet.
+- **Cursors with names**: in the section you are in, each person's cursor is a line in their
+  colour with their name above it, which stays for as long as their cursor is there, so a pause
+  doesn't hide where they were typing (Karan's choice). What they select shows in their colour,
+  and a drawing, table or image they have chosen is framed in it.
+- **Words as they type them**: what someone types shows on the others' pages as they type, before
+  their save, which then brings the same words. Words someone else hasn't saved are never saved as
+  yours or kept on your device, and they go if no word or save comes from them for 5 seconds.
+- **A paragraph waits for you** while someone types in it: an outline in their colour with "Priya
+  is typing" at its top right. What you type there is refused, and the tag says "Priya is typing
+  here. It’s yours 3 s after they stop." It is yours again 3 seconds after they stop and their
+  save has come. If you were typing in it too, it waits for neither of you, and your saves merge
+  word by word, as before. Someone who may only view holds nothing.
+- **Following**: **Follow** takes your view where they go, their section as they open it and their
+  cursor kept in sight, under a bar in their colour, "Following Priya Shah · in Pricing", with
+  **Stop** (Karan's choice). It stops when you scroll, click or type yourself, go somewhere else,
+  or press Stop, and says so. If their page loads again, or its connection comes back within 10
+  seconds, you go on following them; if they leave the notebook, it stops and says so. Screen
+  readers hear who comes, who goes and who opens the section you are in.
+- **When two people change the same words**, the version kept for you names the other person:
+  "Your version, kept for you", "Ravi Rao’s edit replaced it just now", with **Use yours**, and the
+  bell says "Your version is kept for you in Pricing". If you deleted something they were
+  changing, it says they were editing it, and that their edit kept it.
+- **What it costs on the free plan**, measured in a rehearsal: while someone watches you type, each
+  key you press sends one message, at most about 7 a second, besides the typing signal every 2 s
+  and the save (about 320 a minute of steady typing); alone, only those two, as before. Cloudflare's
+  free plan counts WebSocket messages toward its 100,000 Durable Object requests a day: at one
+  request each, that is about 5 hours of watched typing a day across the whole Quillipi; Cloudflare
+  bills 20 messages as one request, which would make it about 100 hours. Cursors go only while
+  someone else is in the section, nothing of this is stored, and messages to the pages are free.
+- **On a laptop** nothing changes: Quillipi there is for one person.
+- **Going back to 0.11.2** keeps everything; there, nobody sees who else is here, and other people's
+  words come with their saves, as before.
+
 ## 0.11.2 (2026-12-19)
 
 **Organization keys** (Teams, step T4b): an organization's Owners and Admins make access keys of

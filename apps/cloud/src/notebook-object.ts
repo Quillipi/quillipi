@@ -20,8 +20,12 @@
  * Since 0.10.3 (step T3c) a deleted notebook's open pages all close when it is deleted, and after its
  * 30 days in Recently deleted the library's alarm asks the room to erase itself: every byte of its
  * storage goes, its alarm too, and one mark stays, so it never holds a notebook again.
+ *
+ * Since 0.12.0 (step T5a) each live connection's attachment also keeps where its page is, and the
+ * room passes on between pages who is where, their text cursors and their live words (presence.ts),
+ * before any of it reaches the notebook's engine, which those messages never need.
  */
-import { type AgentRef, CLOSE_NO_ACCESS, type Level, type Person, type ServerMessage, isLevel, parseMeta } from '@inklog/core';
+import { type AgentRef, CLOSE_NO_ACCESS, type Caret, type Level, type Person, type ServerMessage, isLevel, parseMeta, readLiveMessage } from '@inklog/core';
 import { LAYOUT, type Update } from '@inklog/engine';
 import { DurableObject } from 'cloudflare:workers';
 import { DurableStore, durableSql } from './durable-store.js';
@@ -31,6 +35,7 @@ import { GitHubApp } from './github.js';
 import { type EraseResult, LIBRARY_NAME, closeReason } from './library.js';
 import { Mirror } from './mirror.js';
 import { ERASED_KEY, type NewNotebookDetails, NotebookHost, type NotebookStatus, type RoomContext } from './notebook-host.js';
+import { type Page, type PageSocket, RoomPresence } from './presence.js';
 import { withSettings } from './settings.js';
 
 /** The object remembers which notebook it holds, so its alarm knows. */
@@ -42,6 +47,9 @@ export class NotebookObject extends DurableObject<Env> {
   /** The room's store and settings, and the notebook's host, each made once while the room is awake. */
   private opened?: Promise<{ store: DurableStore; env: Env }>;
   private hosted?: Promise<NotebookHost>;
+  /** Who is where (since 0.12.0), made on the first message while awake; and each connection as it sees one, the same object every time. */
+  private presence?: RoomPresence;
+  private pageSockets = new WeakMap<WebSocket, PageSocket>();
 
   /** Runs an agent's tool call on the notebook, as its connection, with what the library adds: its person's instructions for every notebook, and the notebooks for map. */
   async runTool(notebook: string, agent: AgentRef, tool: string, args: unknown, context: RoomContext = {}): Promise<string> {
@@ -81,9 +89,12 @@ export class NotebookObject extends DurableObject<Env> {
       if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return Response.json({ error: 'Open this as a WebSocket.' }, { status: 426 });
       const { 0: client, 1: server } = new WebSocketPair();
       // Tagged with the notebook, so a message that wakes the room knows which one it is for, and
-      // with its person, whose it stays through naps in its attachment, with their level.
+      // with its person, whose it stays through naps in its attachment, with their level, and (since
+      // 0.12.0) the room's name for the page and when it came, for who is where.
       this.ctx.acceptWebSocket(server, [notebook, personTag(person)]);
-      server.serializeAttachment({ person, level } satisfies Attachment);
+      const conn = pageId();
+      server.serializeAttachment({ person, level, conn, id: conn, since: Date.now() } satisfies Attachment);
+      this.presenceFor(notebook).opened(this.pageSocket(server));
       return new Response(null, { status: 101, webSocket: client });
     }
     // A person's AI instructions for every notebook are theirs alone (since 0.9.1), so the editor shows each person their own,
@@ -103,15 +114,18 @@ export class NotebookObject extends DurableObject<Env> {
     const [notebook] = this.ctx.getTags(sockets[0]!);
     const host = notebook ? await this.hostFor(notebook) : undefined;
     for (const socket of sockets) {
-      const who = personOf(socket);
-      if (!who || !host) continue;
+      const page = pageOf(socket);
+      if (!page || !host) continue;
       try {
-        socket.serializeAttachment({ person: who, level } satisfies Attachment);
-        socket.send(JSON.stringify({ type: 'repo', info: await host.info(who, level) } satisfies ServerMessage));
+        // Where the page is stays as it was (since 0.12.0); only the level is new.
+        socket.serializeAttachment({ ...page, level } satisfies Attachment);
+        socket.send(JSON.stringify({ type: 'repo', info: await host.info(page.person, level) } satisfies ServerMessage));
       } catch {
         // closed while it changed
       }
     }
+    // Everyone hears whether they only view now: their cursor stays, and their typing makes nothing wait.
+    if (notebook) this.presenceFor(notebook).levelChanged();
   }
 
   /**
@@ -167,8 +181,11 @@ export class NotebookObject extends DurableObject<Env> {
 
   /**
    * A message from an open editor: a save, answered on the same connection, or the typing signal, as
-   * its person. A connection without one, which only a release before 0.8.0 could have opened, is
-   * closed, and the editor opens a new one.
+   * its person; or (since 0.12.0) where its page is, its person's cursor or their live words, which
+   * the room passes on to the others without opening the notebook (presence.ts). The typing signal
+   * goes to both: the others' pages, and the engine, which keeps AIs off the block. A connection
+   * without a person, which only a release before 0.8.0 could have opened, is closed, and the
+   * editor opens a new one.
    */
   override async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const [notebook] = this.ctx.getTags(socket);
@@ -176,6 +193,10 @@ export class NotebookObject extends DurableObject<Env> {
     const person = personOf(socket);
     if (!person) return socket.close(1008, 'Open the notebook again.');
     const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
+    const parsed = parseJson(text) as { type?: unknown; section?: unknown; blocks?: unknown } | undefined;
+    const live = readLiveMessage(parsed);
+    if (live) return this.presenceFor(notebook).receive(this.pageSocket(socket), live);
+    if (parsed?.type === 'typing') this.presenceFor(notebook).typing(this.pageSocket(socket), parsed.section, parsed.blocks);
     await (await this.hostFor(notebook)).editorMessage(text, socket, person, levelOf(socket), (reply) => socket.send(JSON.stringify(reply)));
   }
 
@@ -183,9 +204,55 @@ export class NotebookObject extends DurableObject<Env> {
    * Closes our side as the other closed theirs. 1005 (closed with no code) can't be sent back, so
    * it is answered 1000; 1006 says the connection dropped without a word, such as a phone losing its
    * network, and there is nothing left to answer, so nothing is sent (before 0.10.0 sending it threw).
+   * Everyone else hears who is left (since 0.12.0).
    */
   override async webSocketClose(socket: WebSocket, code: number): Promise<void> {
     if (code !== 1006) socket.close(code === 1005 ? 1000 : code, 'Closed');
+    this.gone(socket);
+  }
+
+  /** A connection that failed is gone too, for who is where. */
+  override async webSocketError(socket: WebSocket): Promise<void> {
+    this.gone(socket);
+  }
+
+  private gone(socket: WebSocket): void {
+    const [notebook] = this.ctx.getTags(socket);
+    if (notebook) this.presenceFor(notebook).closed(this.pageSocket(socket));
+  }
+
+  /** Who is where in this room, with the library told who has it open, for Home's tiles (since 0.12.0). */
+  private presenceFor(notebook: string): RoomPresence {
+    this.presence ??= new RoomPresence({
+      sockets: () => this.ctx.getWebSockets().map((socket) => this.pageSocket(socket)),
+      report: (here) => this.library().here(notebook, here),
+      reported: () => this.ctx.storage.kv.get<{ people: string; until: number }>(HERE_REPORTED_KEY),
+      remember: (reported) => {
+        if (reported) this.ctx.storage.kv.put(HERE_REPORTED_KEY, reported);
+        else this.ctx.storage.kv.delete(HERE_REPORTED_KEY);
+      },
+    });
+    return this.presence;
+  }
+
+  /** One connection as presence.ts sees it: its page, from its attachment, and the same object each time, so it can be told apart. */
+  private pageSocket(socket: WebSocket): PageSocket {
+    let found = this.pageSockets.get(socket);
+    if (!found) {
+      found = {
+        page: () => pageOf(socket),
+        keep: (page) => {
+          try {
+            socket.serializeAttachment(page satisfies Attachment);
+          } catch {
+            // closed while it moved
+          }
+        },
+        send: (text) => socket.send(text),
+      };
+      this.pageSockets.set(socket, found);
+    }
+    return found;
   }
 
   /** Proves the object and its database answer, for /status. */
@@ -294,16 +361,60 @@ function ownerOf(env: Env): Person {
   return { name, email, ...(id ? { id } : {}), ...(login ? { login } : {}) };
 }
 
-/** What a live connection keeps through a room's nap: whose it is (since 0.8.0), and their level here (since 0.10.0). */
-interface Attachment {
-  person: Person;
-  level: Level;
+/**
+ * What a live connection keeps through a room's nap: whose it is (since 0.8.0), and their level here
+ * (since 0.10.0); and (since 0.12.0) the room's name for its page, when it came, and where it is,
+ * with its person's cursor (presence.ts's Page). Well under the 2 KB an attachment may hold.
+ */
+type Attachment = Page;
+
+/** Where the room keeps what it last told the library about who has the notebook open (since 0.12.0). */
+const HERE_REPORTED_KEY = 'here-reported';
+
+function attachmentOf(socket: WebSocket): Partial<Attachment> {
+  return (socket.deserializeAttachment() as Partial<Attachment> | null) ?? {};
 }
 
 /** A live connection's person, from its attachment; undefined for one opened before 0.8.0. */
 function personOf(socket: WebSocket): Person | undefined {
-  const attachment = socket.deserializeAttachment() as Partial<Attachment> | null;
-  return asPerson(attachment?.person);
+  return asPerson(attachmentOf(socket).person);
+}
+
+/**
+ * A live connection's page, for who is where (since 0.12.0): one connected before 0.12.0 has no name
+ * for it yet, so it gets one now, kept from then on.
+ */
+function pageOf(socket: WebSocket): Page | undefined {
+  const attachment = attachmentOf(socket);
+  const person = asPerson(attachment.person);
+  if (!person) return undefined;
+  const conn = typeof attachment.conn === 'string' ? attachment.conn : pageId();
+  const page: Page = { person, level: levelOf(socket), conn, id: typeof attachment.id === 'string' ? attachment.id : conn, since: typeof attachment.since === 'number' ? attachment.since : Date.now() };
+  if (attachment.said) page.said = true;
+  if (typeof attachment.section === 'string') page.section = attachment.section;
+  if (typeof attachment.active === 'boolean') page.active = attachment.active;
+  if (attachment.caret) page.caret = attachment.caret as Caret;
+  if (attachment.conn !== page.conn) {
+    try {
+      socket.serializeAttachment(page satisfies Attachment);
+    } catch {
+      // closing: its name is needed no longer
+    }
+  }
+  return page;
+}
+
+/** A short name for a page's connection, the same kind as a visit's: 'p' and 8 letters or digits. */
+function pageId(): string {
+  return `p${Array.from(crypto.getRandomValues(new Uint8Array(5)), (byte) => byte.toString(36).padStart(2, '0')).join('').slice(0, 8)}`;
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -311,7 +422,7 @@ function personOf(socket: WebSocket): Person | undefined {
  * open a notebook could write in it, keeps that until it reconnects and the Worker says its level.
  */
 function levelOf(socket: WebSocket): Level {
-  const level = (socket.deserializeAttachment() as Partial<Attachment> | null)?.level;
+  const level = attachmentOf(socket).level;
   return isLevel(level) ? level : 'edit';
 }
 

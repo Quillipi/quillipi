@@ -49,6 +49,7 @@ import { type Here, addressOf, inSpace, orgLine, placesToMove, spaceName } from 
 import { loadHome, useShelf } from '../store';
 import { Button, ButtonLink, buttonStyles } from '../ui/Button';
 import { AgentMark, Ago, Face, Kbd, Pill, WetDot } from '../ui/Marks';
+import { HereOnCard } from '../components/People';
 import { mayManage } from '../levels';
 import { MenuButton } from '../ui/Menu';
 import { NotebookFolder } from '../ui/NotebookFolder';
@@ -692,10 +693,17 @@ function NotebookCardFolder({ card, deep, here }: { card: NotebookCard; deep: bo
       meta={meta}
       sheets={(summary?.recent ?? []).map((edit) => edit.title)}
       people={
-        <>
-          {me && <Face name={me.name} login={me.login} size={24} className={deep ? 'ring-[#1e1736]' : undefined} />}
-          {(byAgent || summary?.lastAgent) && <Face name={summary?.lastAgent ? aiCalled(summary.lastAgent.agent, summary.lastAgent.of, me?.id) : 'An AI'} agent size={24} className={deep ? 'ring-[#1e1736]' : undefined} />}
-        </>
+        // Who else has it open now (since 0.12.0); else, as before, you, and the AI at work there last.
+        <HereOnCard
+          here={card.here}
+          me={me}
+          fallback={
+            <>
+              {me && <Face name={me.name} login={me.login} size={24} className={deep ? 'ring-[#1e1736]' : undefined} />}
+              {(byAgent || summary?.lastAgent) && <Face name={summary?.lastAgent ? aiCalled(summary.lastAgent.agent, summary.lastAgent.of, me?.id) : 'An AI'} agent size={24} className={deep ? 'ring-[#1e1736]' : undefined} />}
+            </>
+          }
+        />
       }
       menu={
         manage && (

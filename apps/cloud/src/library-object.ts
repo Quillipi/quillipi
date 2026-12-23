@@ -36,6 +36,7 @@ import type {
   Level,
   MembersGet,
   NotebookCard,
+  NotebookHere,
   NotebookSummary,
   Org,
   OrgRole,
@@ -316,6 +317,11 @@ export class LibraryObject extends DurableObject<Env> {
   /** A room's report after a change. */
   update(id: string, summary: NotebookSummary): void {
     this.open().update(id, summary);
+  }
+
+  /** A room's word on who has its notebook open, for Home's tiles (since 0.12.0); nothing when nobody has. */
+  here(id: string, here?: NotebookHere): void {
+    this.open().here(id, here);
   }
 
   cards(): NotebookCard[] {

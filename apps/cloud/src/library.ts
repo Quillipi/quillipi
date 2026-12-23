@@ -134,6 +134,7 @@ import {
   MAX_INSTRUCTIONS,
   MAX_NOTEBOOK_TITLE,
   type NotebookCard,
+  type NotebookHere,
   type NotebookSummary,
   type Person,
   aboutLine,
@@ -230,6 +231,8 @@ const ACTIVE_EVERY_MS = 60 * 60_000;
 const OLD_NAME_MS = 90 * DAY_MS;
 /** The longest name a person goes by here, from their GitHub profile. */
 const MAX_PERSON_NAME = 100;
+/** The most people a notebook's card says have it open (since 0.12.0); its tile on Home shows three. */
+const MAX_HERE_PEOPLE = 20;
 /** Someone with no level here: their pages there close, saying why. */
 type LevelChange = { room: string; person: string; level: Level | undefined };
 /** How long something deleted waits in Recently deleted, and how much longer erasing waits for a push on its way (since 0.10.3). */
@@ -906,6 +909,21 @@ export class Library {
     };
     if (summary.about) next.about = summary.about;
     else delete next.about;
+    this.save(next);
+    this.options.onChange?.({ type: 'card', card: next });
+  }
+
+  /**
+   * A room's word on who has its notebook open (since 0.12.0): Home's tiles show them until `until`,
+   * and nobody once the room says so. It isn't an edit, so the card keeps its place on Home.
+   */
+  here(id: string, here?: NotebookHere): void {
+    const card = this.card(id);
+    if (!card) return;
+    const next: NotebookCard = { ...card };
+    if (here?.people.length) next.here = { people: here.people.slice(0, MAX_HERE_PEOPLE).map(herePerson), until: here.until };
+    else delete next.here;
+    if (JSON.stringify(next.here) === JSON.stringify(card.here)) return;
     this.save(next);
     this.options.onChange?.({ type: 'card', card: next });
   }
@@ -3490,4 +3508,10 @@ export function aiName(text: string): string {
 export function isPersonName(name: string, people: readonly (string | undefined)[]): boolean {
   const wanted = name.trim().toLowerCase();
   return people.some((person) => person !== undefined && person.trim() !== '' && person.trim().toLowerCase() === wanted);
+}
+
+/** A person on a card's who-is-here: their GitHub number and username where known, and their name, kept short; never more (since 0.12.0). */
+function herePerson(person: NotebookHere['people'][number]): NotebookHere['people'][number] {
+  const name = String(person.name ?? '').slice(0, MAX_PERSON_NAME) || 'Someone';
+  return { ...(typeof person.id === 'string' && person.id ? { id: person.id } : {}), name, ...(typeof person.login === 'string' && person.login ? { login: person.login } : {}) };
 }

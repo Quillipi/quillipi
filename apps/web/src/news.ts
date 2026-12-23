@@ -11,6 +11,7 @@
  * yours, so it doesn't ring the bell.
  */
 import { type Hold, type Me, type NotebookCard, type PeopleNews, type RepoInfo, type RightsChange, type Updates, formatAgo } from '@inklog/core';
+import { otherSaver } from './kept';
 import { aiCalled, aisIn, commitAi, listed } from './makers';
 import { rightsNews } from './rights';
 import type { Route } from './router';
@@ -152,7 +153,8 @@ export function notebookNews(info: RepoInfo, notebook: string, before: number | 
     const sections = [...new Set(kept.map((conflict) => conflict.section))];
     const where = listed(sections.slice(0, 3).map((id) => titles.get(id) ?? id));
     const ais = [...new Set(kept.flatMap((conflict) => (conflict.by.kind === 'agent' ? [conflict.by.name] : [])))];
-    const whose = kept.length === 1 ? (ais.length ? `${ais[0]}’s version` : 'Your other version') : keptText(kept.length);
+    // Another person's save met your words: it is your version that is kept (since 0.12.0).
+    const whose = kept.length === 1 ? (ais.length ? `${ais[0]}’s version` : otherSaver(kept[0]!) ? 'Your version' : 'Your other version') : keptText(kept.length);
     items.push({ key: 'kept', agent: ais.length > 0, ring: true, text: `${kept.length === 1 ? `${whose} is kept for you` : whose} in ${where}${sections.length > 3 ? '…' : ''}` });
   }
 

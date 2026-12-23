@@ -3,7 +3,7 @@
  * the headings of the section open now. Built on the tree component the design chose (tree/AnimatedTree):
  * the accent line runs from the top down to the section you are in, and on to the heading you are
  * reading. Rows carry the same marks as everywhere: a dot for uncommitted work, ✦ for an AI's
- * uncommitted change. Overview, above the tree, is the violet pill while you are on it.
+ * uncommitted change, and (since 0.12.0) the small faces of the other people who have it open. Overview, above the tree, is the violet pill while you are on it.
  *
  * Rows can be dragged onto a folder (into it) or above or below another row; every row has a ···
  * menu (also on right-click and the context-menu key) with Move to…, Move up and Move down, so
@@ -26,6 +26,7 @@ import { Tooltip } from '../ui/Tooltip';
 import { DashedAdd, PANEL_PILL, PanelSearch } from './Panels';
 import { follow } from './Rail';
 import { DeleteDialog, MoveDialog } from '../dialogs/TreeDialogs';
+import { SectionFaces } from '../components/People';
 
 const ROW_TYPE = 'application/x-inklog-row';
 
@@ -224,7 +225,12 @@ function SectionRow({ id, notebook, title, mark, headings, menu, onDrop, tree, m
       label={title}
       icon={FileText}
       expanded={headings.length > 0}
-      end={<Marks mark={mark} />}
+      end={
+        <span className="flex items-center gap-1.5">
+          <SectionFaces section={id} />
+          <Marks mark={mark} />
+        </span>
+      }
       actions={menu.length > 0 && <RowMenu label={`More for ${title}`} items={menu} />}
       rowProps={dragProps({ kind: 'section', id }, tree, onDrop, false, movable)}
       onPress={() => navigate({ page: 'section', id: notebook, section: id })}

@@ -9,6 +9,8 @@ import { AnswerError, type Closed, Deleted, InviteNeeded, LibraryLive, Live, NoA
 import { TabBar } from './components/Tabs';
 import { moveDrafts, unsavedWords } from './editor/drafts';
 import { Frame } from './frame/Frame';
+import { FollowBar, FollowingHere, HereAloud } from './components/People';
+import { resetHere, useHere } from './here';
 import { HistoryPanel } from './frame/HistoryPanel';
 import { startServiceWorker } from './installable';
 import { signOut } from './sign-out';
@@ -137,6 +139,7 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
       navigate({ ...route, id: address }, { replace: true });
     });
     const { setInfo, setOnline } = useApp.getState();
+    resetHere();
     const connection = new Live(id, setOnline);
     setLive(connection);
     api.repo().then(setInfo, (failure: Error) => {
@@ -167,6 +170,8 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
         catchingUp?.abort();
         setInfo(event.info);
       }
+      // Who has the notebook open, and where (since 0.12.0).
+      if (event.type === 'presence') useHere.getState().set(event.here);
       if (event.type === 'connected' || event.type === 'back') catchUp();
       // Quillipi closed it on purpose: you left, were removed, or signed out everywhere (since 0.9.1),
       // or can't see it any more (since 0.10.0). Its info goes too, so the side panel neither lists
@@ -181,9 +186,15 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
       stop();
       catchingUp?.abort();
       connection.close();
+      resetHere();
       whenMoved(undefined);
     };
   }, [id]);
+
+  // Everyone else in the notebook sees which section you have open (since 0.12.0).
+  const route = useRoute();
+  const section = route.page === 'section' ? route.section : undefined;
+  useEffect(() => live?.here(section), [live, section]);
 
   // An AI's work in progress starts unticked for 2 minutes; when that ends, the notebook is asked
   // again, so the History panel and the margin tick it without waiting for the next change.
@@ -208,6 +219,8 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
   return (
     <LiveContext.Provider value={live}>
       <NotebookDesk>{children}</NotebookDesk>
+      <FollowingHere notebook={id} />
+      <HereAloud />
     </LiveContext.Provider>
   );
 }
@@ -220,6 +233,7 @@ function NotebookDesk({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <TabBar />
+      <FollowBar />
       <div className="relative flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
         <HistoryPanel />

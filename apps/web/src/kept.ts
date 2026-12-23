@@ -1,7 +1,9 @@
 /**
  * The words on a kept version's card (since 0.7.1): when the person's edit and someone else's met in
  * one block and couldn't both stay, the person's words stayed and the other version was kept for
- * them (core's Conflict). Kept apart from the margin, so they are tested in Node.
+ * them (core's Conflict). Between two people the later save stays, and the earlier one's words are
+ * kept for their writer, whose card names the other person (since 0.12.0). Kept apart from the
+ * margin, so they are tested in Node.
  */
 import { type Block, type Conflict, formatAgo } from '@inklog/core';
 
@@ -40,10 +42,30 @@ const KINDS: Record<Block['type'], string> = {
 /** The longest AI name a button says in full. */
 const SHORT_NAME = 14;
 
+/**
+ * Whose save met the person's words, when it was another person's (since 0.12.0): their name. A
+ * person's version kept for them is always their own; the one who saved is themselves in another
+ * window, or, since 0.8.0, someone else, whom the card then names. Versions kept before 0.8.0 don't
+ * say, and were always two windows of one person.
+ */
+export function otherSaver(conflict: Conflict): string | undefined {
+  const { by, savedBy } = conflict;
+  if (by.kind !== 'person' || savedBy?.kind !== 'person') return undefined;
+  const same = by.id || savedBy.id ? by.id === savedBy.id : by.name === savedBy.name;
+  return same ? undefined : savedBy.name;
+}
+
 /** The card's words for a kept version of a block of `type`. */
 export function keptWords(conflict: Conflict, type: Block['type'], now: number): KeptWords {
   const ago = formatAgo(conflict.at, now);
   const kind = KINDS[type];
+  // Another person's save met your words (since 0.12.0, step T5a): the card says whose.
+  const other = otherSaver(conflict);
+  if (other) {
+    if (conflict.how === 'replaced') return { title: 'Your version, kept for you', line: `${other}’s edit replaced it ${ago}.`, legend: `Red: ${other}’s, in the page · green: yours`, use: 'Use yours', merge: true };
+    if (conflict.how === 'deleted') return { title: 'Your version, kept for you', line: `${other} deleted this ${kind} ${ago}, after you had changed it.`, restore: 'Put it back' };
+    return { title: `${other} was editing this ${kind}`, line: `You deleted it, but ${other}’s edit kept it (${ago}).`, remove: 'Delete it' };
+  }
   if (conflict.by.kind === 'agent') {
     const name = conflict.by.name;
     // A long name, such as "Claude via claude.ai", is in the title; the button stays short.
@@ -67,6 +89,8 @@ export function keptWords(conflict: Conflict, type: Block['type'], now: number):
 
 /** The margin's label for a kept version's clip. */
 export function clipLabel(conflict: Conflict): string {
+  const other = otherSaver(conflict);
+  if (other) return conflict.how === 'kept' ? `${other} was editing this, so it stays: show` : `Your version is kept for you, after ${other}’s edit: show it`;
   if (conflict.how === 'kept') return conflict.by.kind === 'agent' ? `${conflict.by.name} deleted this; you kept it: show` : 'Your other window deleted this; you kept it: show';
   return conflict.by.kind === 'agent' ? `${conflict.by.name}’s version is kept for you: show it` : 'Your other version is kept for you: show it';
 }

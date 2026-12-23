@@ -3,7 +3,8 @@
  * its pages. The tab you are in is white and joins the page under it; the others lie on the bar.
  * The first tab is the notebook's overview and can't be closed. A tab shows its section's marks at
  * its end (✦ an AI's uncommitted change, a dot for uncommitted work) and × in their place when it
- * is pointed at, the way an editor shows unsaved files. At the bar's end: who is working here,
+ * is pointed at, the way an editor shows unsaved files. At the bar's end: the faces of the other
+ * people here (since 0.12.0), the AIs working here,
  * whether the page is saved (or View only, for someone who can only view it; since 0.10.0), Share
  * (since 0.10.0, in the cloud), History, the bell and you.
  *
@@ -23,6 +24,7 @@ import { aisIn } from '../makers';
 import { AgentMark, Face, WetDot, changedBy } from '../ui/Marks';
 import { MenuButton, type MenuItem } from '../ui/Menu';
 import { Tooltip } from '../ui/Tooltip';
+import { PeopleHere } from './People';
 
 const TAB_TYPE = 'application/x-inklog-tab';
 const SAVE_TEXT = {
@@ -243,6 +245,7 @@ export function TabBar() {
 
       <span className="flex-1 max-md:hidden" />
       <div className="mb-1.5 flex shrink-0 items-center gap-2 max-md:mb-0">
+        <PeopleHere />
         <Status />
         <ShareButton />
         <HistoryButton />

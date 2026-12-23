@@ -57,6 +57,13 @@ updates it at once.
   instructions, and only people with Full access a notebook's own rule; no AI tool can, and the
   audit log keeps each change. Each part of an AI's instructions says who set it, so an
   organization's or a notebook's words never pass as its person's.
+- Living together (since 0.12.0): who has a notebook open, and where, goes to the others who
+  may open it, and cursors and words as they are typed only to those in the same section, all
+  through that notebook's own room. None of it is stored or reaches an AI: only a save puts words
+  in a notebook, and words someone else hasn't saved are never saved as yours or kept on your
+  device. Someone who may only view sends no words and holds nothing. Every such message is
+  checked (IDs, block types, at most 20 blocks and 64 KB), at most 20 a second from a page are
+  passed on, and the others see your name and GitHub face, never your email.
 - Every app that connects (such as Claude) passes a consent page first, and the sign-in is tied
   to the browser that started it, so a link or a form from another site can't let an app in.
 - Tokens are stored only as hashes. The GitHub App's keys stay in the owner's own Cloudflare
