@@ -88,8 +88,14 @@ describe('who a commit credits (0.6.2)', () => {
   const commit = (over: Partial<CommitSummary>): CommitSummary => ({ oid: 'a1', number: 3, message: 'Tighten', author: 'Karan', at: 0, ...over });
 
   it('says who made it, and the other AIs whose changes it holds', () => {
-    expect(creditOf(commit({ agent: 'ChatGPT', coAgents: ['Claude via claude.ai'] }), 'Karan')).toEqual({ who: 'ChatGPT', agent: true, others: ['Claude via claude.ai'] });
-    expect(creditOf(commit({ coAgents: ['Codex'] }), 'Karan')).toEqual({ who: 'You', agent: false, others: ['Codex'] });
-    expect(creditOf(commit({ author: 'Riya' }), 'Karan')).toEqual({ who: 'Riya', agent: false, others: [] });
+    expect(creditOf(commit({ agent: 'ChatGPT', coAgents: ['Claude via claude.ai'] }), 'Karan')).toEqual({ who: 'ChatGPT', agent: true, others: ['Claude via claude.ai'], people: [] });
+    expect(creditOf(commit({ coAgents: ['Codex'] }), 'Karan')).toEqual({ who: 'You', agent: false, others: ['Codex'], people: [] });
+    expect(creditOf(commit({ author: 'Riya' }), 'Karan')).toEqual({ who: 'Riya', agent: false, others: [], people: [] });
+  });
+
+  it('names the other people whose work it holds, and who reviewed it, as "you" for the person looking (0.13.0)', () => {
+    const held = commit({ author: 'Priya Shah', coAuthors: ['Ravi Rao', 'Karan'], reviewedBy: 'Karan' });
+    expect(creditOf(held, 'Karan')).toEqual({ who: 'Priya Shah', agent: false, others: [], people: ['Ravi Rao', 'you'], reviewedBy: 'you' });
+    expect(creditOf(held, 'Ravi Rao')).toMatchObject({ people: ['you', 'Karan'], reviewedBy: 'Karan' });
   });
 });

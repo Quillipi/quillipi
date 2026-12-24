@@ -13,7 +13,8 @@
  * level, at most Can review, and those invited and not joined yet below them, each with when it
  * ends, its link to copy and send (Quillipi sends no email) and Cancel.
  *
- * The same panel is the Access tab of the notebook's Settings (pages/NotebookSettings.tsx).
+ * The same panel is the Access tab of the notebook's Settings (pages/NotebookSettings.tsx). Since
+ * 0.13.0 it says when commits need review here, which Can review and Full access let someone do.
  */
 import {
   type AccessInvite,
@@ -29,7 +30,7 @@ import {
   mayShareWithGuests,
 } from '@inklog/core';
 import { ChevronDown, Lock, Mail, Settings, Users } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { type ReactNode, useEffect, useId, useState } from 'react';
 import { api } from '../api';
 import { ROUND_BUTTON } from '../frame/TopBar';
 import { GUEST_LEVEL_CHOICES, LEVEL_CHOICES, MEMBERS_CHOICES, addable, guestUsername, matching, shareText } from '../levels';
@@ -47,25 +48,40 @@ import { CopyButton, PrivateApp, dayOf } from './Invite';
 
 /** Share, at the end of the notebook's tab bar: a lock when only some can see it, people when everyone in its organization can. */
 export function ShareButton() {
-  const notebook = useApp((state) => state.notebook) ?? '';
-  const card = useShelf((state) => cardAt(state.cards, notebook));
-  const orgs = useShelf((state) => state.orgs);
-  const [open, setOpen] = useState(false);
-  if (!card) return null;
-  const text = shareText(card, orgOfCard(card, orgs)?.name);
-  const restricted = card.space?.kind !== 'org' || card.members === 'none';
-  const Icon = restricted ? Lock : Users;
+  const sharing = useSharing();
+  if (!sharing) return null;
+  const { text, Icon, open, dialog } = sharing;
   return (
     <>
       <Tooltip label={text}>
-        <button type="button" aria-label={`Share: ${text}`} onClick={() => setOpen(true)} className={cn(ROUND_BUTTON, 'flex w-auto min-w-9 items-center justify-center gap-1.5 px-2.5 touch:w-auto touch:min-w-10')}>
+        <button type="button" aria-label={`Share: ${text}`} onClick={open} className={cn(ROUND_BUTTON, 'flex w-auto min-w-9 items-center justify-center gap-1.5 px-2.5 max-md:hidden touch:w-auto touch:min-w-10')}>
           <Icon className="size-[16px]" aria-hidden="true" />
           <span className="text-[13px] font-medium max-lg:sr-only">Share</span>
         </button>
       </Tooltip>
-      {open && <ShareDialog card={card} onClose={() => setOpen(false)} />}
+      {dialog}
     </>
   );
+}
+
+/**
+ * Share of the notebook open now: who can see it, in words, and its dialog, for the button above and,
+ * on a phone, for the list of open sections (since 0.13.0): with others' faces in the bar, a button
+ * for it left the open section's name no room.
+ */
+export function useSharing(): { text: string; Icon: typeof Lock; open(): void; dialog: ReactNode } | undefined {
+  const notebook = useApp((state) => state.notebook) ?? '';
+  const card = useShelf((state) => cardAt(state.cards, notebook));
+  const orgs = useShelf((state) => state.orgs);
+  const [open, setOpen] = useState(false);
+  if (!card) return undefined;
+  const restricted = card.space?.kind !== 'org' || card.members === 'none';
+  return {
+    text: shareText(card, orgOfCard(card, orgs)?.name),
+    Icon: restricted ? Lock : Users,
+    open: () => setOpen(true),
+    dialog: open ? <ShareDialog card={card} onClose={() => setOpen(false)} /> : null,
+  };
 }
 
 export function ShareDialog({ card, onClose }: { card: NotebookCard; onClose(): void }) {
@@ -246,6 +262,12 @@ export function AccessPanel({ card, onSettings }: { card: NotebookCard; onSettin
       </ul>
 
       {!full && <p className="text-[12.5px] text-muted-foreground">Only people with Full access change who can see it.</p>}
+      {/* Whose commits wait here (since 0.13.0), so a level reads as what it means in this notebook. */}
+      {card.review && (
+        <p className="rounded-xl bg-secondary px-3 py-2.5 text-[13px] leading-snug text-muted-foreground">
+          <strong className="font-semibold text-foreground">{card.review === 'ais' ? 'AIs’ commits need review here.' : 'Commits need review here.'}</strong> They wait for someone with Can review or Full access.
+        </p>
+      )}
       {error && (
         <p className="text-[13px] text-removed" role="alert">
           {error}

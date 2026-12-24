@@ -57,6 +57,16 @@ updates it at once.
   instructions, and only people with Full access a notebook's own rule; no AI tool can, and the
   audit log keeps each change. Each part of an AI's instructions says who set it, so an
   organization's or a notebook's words never pass as its person's.
+- Review (since 0.13.0): whose commits need review in a notebook is chosen by people with Full access
+  to it, kept by the library and stamped on every call by the Worker, never taken from the browser or
+  an AI, and the room itself has the commit wait; without a rule it can read, a room has everyone's
+  wait. What a waiting commit holds is sealed when it is asked for, so approving it puts in what the
+  reviewer read and nothing written since, and an answer names the version it is for. Only someone who
+  can review answers it, or the person it belongs to where no rule asks for a reviewer; no AI tool can.
+  The review page shows every difference, a link's address and formatting included, and draws what it
+  shows as content, never as page code. A note sent back with a commit reaches the AI that asked as the
+  quoted words of the person who wrote it. The audit log keeps each answer. A release from before
+  0.13.0, which knows of no rule, refuses the notebooks and the library.
 - Living together (since 0.12.0): who has a notebook open, and where, goes to the others who
   may open it, and cursors, pointers on drawings (since 0.12.1) and words as they are typed only to
   those in the same section, all through that notebook's own room. None of it is stored or reaches an
@@ -86,9 +96,9 @@ updates it at once.
   use up the Cloudflare account's daily storage writes; someone signed in is never limited.
 - What a notebook holds is shown as content, never run as page code: its text and drawings are
   checked and escaped, its files are served sandboxed, and the app runs only its own scripts.
-- Agents edit through tools that can't change anyone's AI instructions, and a large deletion
-  waits for a person's approval. What an agent writes stays in the blocks it names: a line break
-  can't start a block of its own in a section's file.
+- Agents edit through tools that can't change anyone's AI instructions, and a large deletion or cut
+  waits for a person's approval, read in full on its own page. What an agent writes stays in the
+  blocks it names: a line break can't start a block of its own in a section's file.
 - Names, messages, requests and section files are read without patterns that slow down sharply
   on long input, so a crafted line can't keep Quillipi busy.
 - Every copy runs a release file checked against its pinned SHA-256 fingerprint, the exact file

@@ -65,11 +65,24 @@ describe("Home's bell", () => {
     expect(news.actions).toEqual([{ label: 'Open Gym', to: { page: 'notebook', id: 'gym', folder: '' } }]);
   });
 
-  it('on the first visit counts every AI commit, and leads to the first change waiting for review', () => {
-    const cards = [card('gym', { held: 2, heldSections: [{ id: 'plan', title: 'Plan', folder: '', count: 2, agent: true }], agentCommits: [{ number: 1, agent: 'Claude', message: 'Start', at: NOW - 100 * HOUR }] })];
+  it('on the first visit counts every AI commit, and leads to the commit that has waited longest for your review', () => {
+    const waiting = [
+      { id: 'raaaaa', message: 'Set the price', at: NOW - HOUR, by: { kind: 'agent' as const, name: 'Claude' }, ai: true as const, count: 2, sections: ['Plan'] },
+      { id: 'rbbbbb', message: 'Rewrite the FAQ\n\nAll of it.', at: NOW - 2 * HOUR, by: { kind: 'agent' as const, name: 'Codex' }, ai: true as const, count: 1, sections: ['FAQ'] },
+    ];
+    const cards = [card('gym', { held: 2, waiting, agentCommits: [{ number: 1, agent: 'Claude', message: 'Start', at: NOW - 100 * HOUR }] })];
     const news = homeNews(cards, undefined, NOW);
-    expect(news.items.map((item) => item.text)).toEqual(['Claude committed once in 1 notebook, last 4d ago', '2 changes wait for your review']);
-    expect(news.actions[0]).toEqual({ label: 'Review', to: { page: 'section', id: 'gym', section: 'plan' } });
+    expect(news.items.map((item) => item.text)).toEqual(['Claude committed once in 1 notebook, last 4d ago', 'Codex asks to commit “Rewrite the FAQ” in Gym', 'Claude asks to commit “Set the price” in Gym']);
+    expect(news.items.slice(1).every((item) => item.ring && item.agent)).toBe(true);
+    expect(news.actions[0]).toEqual({ label: 'Review', to: { page: 'review', id: 'gym', review: 'rbbbbb' } });
+    // Changes that wait are told as their commits, and only the rest as uncommitted.
+    expect(homeNews([card('gym', { held: 2, waiting, uncommitted: 5 })], NOW, NOW).items.at(-1)).toMatchObject({ text: '2 uncommitted changes in Gym', ring: false });
+    expect(homeNews([card('gym', { held: 2, waiting, uncommitted: 3 })], NOW, NOW).items.every((item) => item.ring)).toBe(true);
+    // Past three they are counted, and a card from before its room updated says only how many.
+    expect(homeNews([card('gym', { held: 5, waiting })], NOW, NOW).items.map((item) => item.text)).toEqual(['5 commits wait for your review']);
+    const old = homeNews([card('gym', { held: 1 })], NOW, NOW);
+    expect(old.items.map((item) => item.text)).toEqual(['1 commit waits for your review']);
+    expect(old.actions[0]).toEqual({ label: 'Review', to: { page: 'notebook', id: 'gym', folder: '' } });
   });
 
   it('says nothing about archived notebooks, and folds uncommitted work in many notebooks into one line', () => {
@@ -93,7 +106,7 @@ describe("a notebook's bell", () => {
     expect(notebookNews(info({ commits }), 'gym', null).items.map((item) => item.text)).toEqual(['Claude via claude.ai committed 2 times: #3 Add pricing; #1 Start']);
   });
 
-  it("names the sections an AI changed, and the AIs by name, and leads to the change waiting for review first", () => {
+  it("names the sections an AI changed, and the AIs by name, and leads to the commit waiting for review first", () => {
     const chatgpt = { kind: 'agent', name: 'ChatGPT' };
     const codex = { kind: 'agent', name: 'Codex' };
     const karan = { kind: 'person', name: 'Karan' };
@@ -102,14 +115,19 @@ describe("a notebook's bell", () => {
       { section: 'pricing', key: 'k3', change: 'edited', makers: [codex, karan], by: ['agent', 'person'], included: true, held: false },
       { section: '', key: 'layout', change: 'edited', makers: [codex], by: ['agent'], included: true, held: false },
       { section: 'plan', key: 'k2', change: 'edited', makers: [karan], by: ['person'], included: true, held: false },
+      // What waits is told as the commit it is, unless it changed again since.
+      { section: 'plan', key: 'k4', change: 'edited', makers: [{ kind: 'agent', name: 'Claude' }], by: ['agent'], included: false, held: true, waits: 'raaaaa' },
     ] as unknown as RepoInfo['pending'];
-    const held = [{ section: 'plan', keys: ['k2'], reasons: ['deletes a lot'], message: 'Trim', agent: 'Claude' }] as unknown as RepoInfo['held'];
-    const news = notebookNews(info({ pending, held }), 'gym', NOW);
+    const waiting = [{ id: 'raaaaa', version: 1, message: 'Trim', by: { kind: 'agent', name: 'Claude' }, yours: true, ai: true, at: NOW - HOUR, reasons: ['cuts ^k4 from 60 to 20 words'], count: 1, sections: [{ id: 'plan', title: 'Plan', count: 1 }] }] as RepoInfo['waiting'];
+    const news = notebookNews(info({ pending, waiting }), 'gym', NOW);
     expect(news.items.map((item) => [item.text, item.ring])).toEqual([
       ['ChatGPT and Codex changed Pricing, not committed yet', true],
-      ['1 change waits for your review', true],
+      ['Claude asks to commit “Trim”', true],
     ]);
-    expect(news.actions).toEqual([{ label: 'Review changes', to: { page: 'section', id: 'gym', section: 'plan' } }]);
+    expect(news.actions).toEqual([
+      { label: 'Review', to: { page: 'review', id: 'gym', review: 'raaaaa' } },
+      { label: 'Review changes', to: { page: 'section', id: 'gym', section: 'pricing' } },
+    ]);
   });
 
   it('rings for a version kept for you, naming whose it is and where, and leads to it', () => {

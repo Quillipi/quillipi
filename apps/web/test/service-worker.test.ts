@@ -44,6 +44,8 @@ describe('which requests the worker takes over', () => {
     paths.push('/o', '/o/', '/o/acme', '/o/acme/', '/o/acme/settings', '/o/acme/settings/x', '/o/acme/x', '/o/acme/n', '/o/acme/n/roadmap', '/o/acme/n/roadmap/s/plan', '/o/acme/n/roadmap/f/a/b', '/o/acme/n/roadmap/s', '/o/acme/n/roadmap/x');
     // A space's Recently deleted (since 0.10.3).
     paths.push('/deleted', '/deleted/', '/deleted/x', '/o/acme/deleted', '/o/acme/deleted/', '/o/acme/deleted/x');
+    // A notebook's settings (since 0.10.0) and a commit to review (since 0.13.0).
+    for (const notebook of ['/n/a', '/o/acme/n/roadmap']) paths.push(`${notebook}/settings`, `${notebook}/settings/x`, `${notebook}/review`, `${notebook}/review/r7k2qa`, `${notebook}/review/r7k2qa/x`);
     for (const path of paths) expect(isAppPage(path), path).toBe(parseRoute(path).page !== 'unknown');
   });
 

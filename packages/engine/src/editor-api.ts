@@ -16,10 +16,13 @@ import {
   type Person,
   type PersonActor,
   type RepoInfo,
+  type ReviewRule,
   type ServerMessage,
   can,
   estimateTokens,
+  mayAnswer,
   renderRead,
+  reviewNote,
   whyNot,
 } from '@inklog/core';
 import { ORGANIZE_OPS, mapText, organizeOps, toolList } from './agent.js';
@@ -90,6 +93,11 @@ const NEEDS: Record<string, Action> = {
   'POST delete': 'write',
   'POST commit': 'write',
   'POST include': 'write',
+  // A commit that waits for review (since 0.13.0): everyone who can see the notebook reads it; who answers it, the call checks.
+  'GET review': 'read',
+  'POST review': 'write',
+  // A commit sent back to them: reading its note touches nothing but their own list.
+  'POST sent-back': 'read',
   'POST held': 'write',
   'GET undo-ai': 'read',
   'POST undo-ai': 'write',
@@ -111,7 +119,8 @@ export interface EditorApiOptions {
  * message from an editor comes with the person whose editor it is (since 0.8.0): on a laptop its
  * one person, and in the cloud whoever signed in, as the Worker tells the room. In the cloud it also
  * comes with their level here (since 0.10.0), and nothing above it is done; on a laptop there is
- * none, and its one person may do everything.
+ * none, and its one person may do everything. Calls also come with the notebook's own review rule,
+ * where it has one (since 0.13.0, core's review.ts), and a commit it covers waits.
  */
 export class EditorApi<Connection = unknown> {
   /** The editor whose save is being applied. It gets the result as its reply, not as an update. */
@@ -130,17 +139,17 @@ export class EditorApi<Connection = unknown> {
   }
 
   /**
-   * Answers one call by `by`, at `level` when the host gives one. Mistakes the person can fix come
-   * back as 400, calls above their level as 403 with `denied`, and unknown calls as 404; anything
-   * else is thrown for the host to log.
+   * Answers one call by `by`, at `level` when the host gives one, under the notebook's review `rule`
+   * when it has one. Mistakes the person can fix come back as 400, calls above their level as 403 with
+   * `denied`, and unknown calls as 404; anything else is thrown for the host to log.
    */
-  async call(call: EditorCall, by: Person, level?: Level): Promise<EditorReply> {
+  async call(call: EditorCall, by: Person, level?: Level, rule?: ReviewRule): Promise<EditorReply> {
     try {
       if (call.method === 'GET' && call.path.startsWith('files/')) {
         allow(level, 'read');
         return await this.file(call.path.slice('files/'.length));
       }
-      return { status: 200, json: await this.answer(call, by, level) };
+      return { status: 200, json: await this.answer(call, by, level, rule) };
     } catch (error) {
       if (error instanceof Denied) return { status: 403, json: { error: error.message, denied: true } };
       if (error instanceof NotFound) return { status: 404, json: { error: 'Not found.' } };
@@ -151,7 +160,7 @@ export class EditorApi<Connection = unknown> {
     }
   }
 
-  private async answer(call: EditorCall, by: Person, level?: Level): Promise<unknown> {
+  private async answer(call: EditorCall, by: Person, level?: Level, rule?: ReviewRule): Promise<unknown> {
     const query = (name: string) => call.query.get(name) ?? '';
     const engine = this.engine;
     const actor: PersonActor = { kind: 'person', person: by };
@@ -162,7 +171,7 @@ export class EditorApi<Connection = unknown> {
     const review = mayReview(level);
     switch (`${call.method} ${call.path}`) {
       case 'GET repo':
-        return this.info(by, level);
+        return { ...this.info(by, level), ...(rule ? { review: rule } : {}) } satisfies RepoInfo;
       case 'GET overview': {
         const last = await engine.lastCommits();
         return { last: Object.fromEntries(last) } satisfies NotebookOverview;
@@ -228,7 +237,9 @@ export class EditorApi<Connection = unknown> {
         const { message, keys } = await readJson<{ message?: unknown; keys?: unknown }>(call);
         if (keys !== undefined && !(Array.isArray(keys) && keys.every((key) => typeof key === 'string'))) throw new UserError('Send the ticked changes as a list.');
         const late = keys ? lateChanges(engine.pending(by, review), keys) : '';
-        return { commit: (await engine.commit(String(message ?? ''), keys, by, review)) ?? null, ...(late ? { note: late } : {}) };
+        // Under the notebook's review rule it may wait for someone who can review it instead (since 0.13.0): `asked` is then its name.
+        const { commit, asked } = await engine.commitOrAsk(String(message ?? ''), keys, by, { review, ...(rule ? { rule } : {}) });
+        return { commit: commit ?? null, ...(asked ? { asked } : {}), ...(late ? { note: late } : {}) };
       }
       case 'POST include': {
         const { section, key, included } = await readJson<{ section?: unknown; key?: unknown; included?: unknown }>(call);
@@ -239,14 +250,41 @@ export class EditorApi<Connection = unknown> {
         engine.setIncluded(String(section), String(key), Boolean(included), by, review);
         return { ok: true };
       }
-      case 'POST held': {
-        const { index, approve } = await readJson<{ index?: unknown; approve?: unknown }>(call);
-        // Their own AI's waiting commit is theirs to approve or reject; anyone else's needs Can review.
-        if (!review && !engine.heldIsTheirs(Number(index), by)) throw new Denied(whyNot(level, 'review'));
-        if (approve) return { commit: (await engine.approveHeld(Number(index), by)) ?? null };
-        await engine.rejectHeld(Number(index), by);
+      case 'GET review': {
+        // A commit that waits, with what it would change, or how it was answered (since 0.13.0).
+        const page = engine.reviewPage(query('id'), by);
+        if (!page) throw new NotFound();
+        return page;
+      }
+      case 'POST review': {
+        const { id, version, answer, note, takeOut } = await readJson<{ id?: unknown; version?: unknown; answer?: unknown; note?: unknown; takeOut?: unknown }>(call);
+        const name = String(id ?? '');
+        const waiting = engine.waitingCase(name);
+        const yours = engine.isTheirsWaiting(name, by);
+        if (answer === 'take-back' || answer === 'again') {
+          if (waiting && !yours) throw new Denied('Only whoever asked for it, or whose AI did, takes a waiting commit back or asks again.');
+          if (answer === 'again') return { asked: engine.askAgain(name, by) ?? null };
+          engine.takeBack(name, by);
+          return { ok: true };
+        }
+        if (answer !== 'approve' && answer !== 'send-back') throw new UserError('Say whether to approve it or send it back.');
+        // Anyone who can review answers it; the one it belongs to does too, while no rule asks for a reviewer.
+        if (waiting && !mayAnswer({ ...(rule ? { rule } : {}), reviews: review, writes: level === undefined || can(level, 'write'), yours, ...waiting })) {
+          throw new Denied(yours ? 'Commits here need review, so someone who can review this notebook answers this one.' : whyNot(level, 'review'));
+        }
+        // The version they read: where newer words were asked for since, nothing happens and they are told.
+        if (typeof version !== 'number') throw new UserError('Say which version of it you read.');
+        if (answer === 'approve') return { commit: (await engine.approve(name, version, by)) ?? null };
+        return await engine.sendBack(name, version, { note: reviewNote(note), takeOut: takeOut === true }, by);
+      }
+      case 'POST sent-back': {
+        const { id } = await readJson<{ id?: unknown }>(call);
+        engine.dismissSentBack(String(id ?? ''), by);
         return { ok: true };
       }
+      case 'POST held':
+        // A page opened before 0.13.0 answered by a change's place in the list, which could be another's by then.
+        throw new UserError('This page is from before Quillipi was updated. Load it again, then answer.');
       case 'GET undo-ai':
         // What undoing one AI's uncommitted changes would do, for the History panel's card (since
         // 0.7.3); or one person's, by their GitHub number (since 0.8.0). The AI is named as this person

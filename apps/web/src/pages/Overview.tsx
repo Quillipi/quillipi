@@ -29,7 +29,7 @@ import { creditOf, listed } from '../makers';
 import { madeByAgent, plural } from '../news';
 import { href, navigate } from '../router';
 import { cardAt, placesToMove } from '../spaces';
-import { useApp, useLevel, useShelf } from '../store';
+import { useApp, useLevel, useShelf, useWaitingForYou } from '../store';
 import { Button, ButtonLink, buttonStyles } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
 import { AgentMark, Ago, BackupLine, Face, Pill, WetDot, Who } from '../ui/Marks';
@@ -310,10 +310,12 @@ function EditableLine({
   );
 }
 
-/** Like GitHub's latest-commit bar: the last commit on the left; uncommitted work, changes waiting and the backup on the right. It opens the History panel. */
+/** Like GitHub's latest-commit bar: the last commit on the left; uncommitted work, commits waiting for you, or for someone else's review, and the backup on the right. It opens the History panel. */
 function StatusBar({ info }: { info: RepoInfo }) {
   const latest = info.commits[0];
   const uncommitted = info.pending.length;
+  const mine = useWaitingForYou().length;
+  const others = (info.waiting?.length ?? 0) - mine;
   return (
     <button
       type="button"
@@ -344,9 +346,14 @@ function StatusBar({ info }: { info: RepoInfo }) {
         ) : (
           <Pill>Everything is committed</Pill>
         )}
-        {info.held.length > 0 && (
+        {mine > 0 && (
           <Pill tone="agent">
-            <AgentMark label="" className="text-[10px]" /> {info.held.length} {info.held.length === 1 ? 'waits' : 'wait'} for you
+            <AgentMark label="" className="text-[10px]" /> {mine} {mine === 1 ? 'waits' : 'wait'} for you
+          </Pill>
+        )}
+        {others > 0 && (
+          <Pill>
+            {others} {others === 1 ? 'waits' : 'wait'} for review
           </Pill>
         )}
         {info.backup && <BackupLine backup={info.backup} className="@max-4xl:hidden" />}

@@ -7,8 +7,9 @@ import { type CanvasElement, DEFAULT_ASPECT, renderCanvasSvg } from '@inklog/cor
 import { NodeViewWrapper, type NodeViewProps, useEditorState } from '@tiptap/react';
 import { useEffect, useRef, useState } from 'react';
 import { fileUrl } from '../api';
-import { CanvasEditor, SCREEN_PALETTE } from './CanvasEditor';
+import { CanvasEditor } from './CanvasEditor';
 import { Pointers, boardPoint, useGliding } from './Pointers';
+import { SCREEN_PALETTE } from './palette';
 import { refusedNow, togetherIn } from './presence';
 import { type DrawingLook, syncOf } from './sync';
 

@@ -32,8 +32,11 @@
  * Since 0.10.3, after you delete a notebook or an organization, the Home it leads to opens with a
  * calm line saying it waits in Recently deleted for 30 days, with Undo (chosen from previews on
  * 2026-12-16); a notebook's card's ··· holds Delete… for people with Full access, after Archive.
+ *
+ * Since 0.13.0 (step T6a) Needs review lists the commits that wait for you, across the space's
+ * notebooks, each opening its review page; before, it listed sections with changes held for you.
  */
-import { LEVEL_WORDS, type NotebookCard, type Org, type OrgPerson, type RecentEdit, type SectionMark, type WaitingInvite, canInOrg } from '@inklog/core';
+import { LEVEL_WORDS, type NotebookCard, type Org, type OrgPerson, type RecentEdit, type SectionMark, type WaitingInvite, canInOrg, firstLine } from '@inklog/core';
 import { Archive, ArrowUpDown, Check, ChevronDown, ChevronRight, Ellipsis, FileText, LogOut, Mail, Plus, Search, Sparkles, Trash2, UserPlus, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Notice, Problem } from '../App';
@@ -45,6 +48,7 @@ import { stillness } from '../lib/motion';
 import { aiCalled, commitAi, listed } from '../makers';
 import { type NotebookOrder, backups, getStarted, madeByAgent, plural, sortNotebooks } from '../news';
 import { useHere, SpaceChip } from '../frame/SpaceSwitcher';
+import { askerOnHome, toReview } from '../review';
 import { href, navigate, useRoute } from '../router';
 import { type Here, addressOf, inSpace, orgLine, placesToMove, spaceName } from '../spaces';
 import { loadHome, useShelf } from '../store';
@@ -661,6 +665,8 @@ function NotebookCardFolder({ card, deep, here }: { card: NotebookCard; deep: bo
   // A Guest sees their level on each notebook shared with them (since 0.10.2).
   const guest = here.kind === 'org' && here.org.role === 'guest' && card.access ? LEVEL_WORDS[card.access.level].name : undefined;
   const summary = card.summary;
+  // What waits for you here (since 0.13.0): a commit someone else answers isn't yours to do.
+  const waiting = toReview(card, me?.id).count;
   const byAgent = summary?.agentCommits.some((commit) => lastVisit === undefined || commit.at > lastVisit) ?? false;
   const newFromChat = card.from === 'new' && madeByAgent(card, me?.name) && Date.now() - card.createdAt < 24 * 60 * 60 * 1000;
   // Its facts, and after them the one thing that needs you, if anything does.
@@ -668,9 +674,9 @@ function NotebookCardFolder({ card, deep, here }: { card: NotebookCard; deep: bo
     'Opening…'
   ) : (
     <span className="flex items-center gap-1.5">
-      {summary.held ? (
+      {waiting ? (
         <span className={cn('flex min-w-0 items-center gap-1 font-medium', deep ? 'text-[#ffb07a]' : 'text-agent')}>
-          <AgentMark label="" className="text-[10px]" /> <span className="truncate">{summary.held} to review</span>
+          <AgentMark label="" className="text-[10px]" /> <span className="truncate">{waiting} to review</span>
         </span>
       ) : summary.uncommitted ? (
         <span className={cn('flex min-w-0 items-center gap-1.5 font-medium', deep ? 'text-[#c9bcff]' : 'text-brand')}>
@@ -681,7 +687,7 @@ function NotebookCardFolder({ card, deep, here }: { card: NotebookCard; deep: bo
           {guest ? `${guest} · ${plural(summary.sections, 'section')}` : `${plural(summary.sections, 'section')} · ${plural(summary.commits, 'commit')}`}
         </span>
       )}
-      {newFromChat && !summary.held && !summary.uncommitted && <AgentMark label={`Made by ${card.createdBy}`} className="text-[10px]" />}
+      {newFromChat && !waiting && !summary.uncommitted && <AgentMark label={`Made by ${card.createdBy}`} className="text-[10px]" />}
     </span>
   );
   return (
@@ -778,7 +784,15 @@ function Sections({ cards }: { cards: NotebookCard[] }) {
   const matches = (...texts: string[]) => !words || texts.join(' ').toLowerCase().includes(words);
   const marked = (pick: (card: NotebookCard) => SectionMark[] | undefined) =>
     cards.flatMap((card) => (pick(card) ?? []).map((mark) => ({ card, mark }))).filter(({ card, mark }) => matches(mark.title, mark.folder, card.title));
-  const review = marked((card) => card.summary?.heldSections);
+  // The commits that wait for you, the longest waiting first (since 0.13.0); a notebook whose room hasn't updated since says only how many.
+  const review = cards
+    .flatMap((card) => {
+      const { count, commits } = toReview(card, me?.id);
+      const rest = count - commits.length;
+      return [...commits.map((commit) => ({ card, commit, rest: 0, more: true })), ...(rest > 0 ? [{ card, commit: undefined, rest, more: commits.length > 0 }] : [])];
+    })
+    .filter(({ card, commit }) => matches(commit?.message ?? '', ...(commit?.sections ?? []), commit ? askerOnHome(commit.by, me?.id) : '', card.title))
+    .sort((a, b) => (a.commit?.at ?? Infinity) - (b.commit?.at ?? Infinity));
   const uncommitted = marked((card) => card.summary?.pendingSections);
   const activity = cards
     .flatMap((card) => (card.summary?.agentCommits ?? []).map((commit) => ({ card, commit })))
@@ -786,7 +800,7 @@ function Sections({ cards }: { cards: NotebookCard[] }) {
     .filter(({ card, commit }) => matches(commit.message, commit.agent, card.title))
     .sort((a, b) => b.commit.at - a.commit.at);
   const recent = recentEdits(cards).filter(({ card, edit }) => matches(edit.title, edit.folder, card.title, edit.by));
-  const counts: Record<Tab, number> = { recent: 0, review: review.length, uncommitted: uncommitted.length, activity: activity.length };
+  const counts: Record<Tab, number> = { recent: 0, review: review.reduce((sum, { commit, rest }) => sum + (commit ? 1 : rest), 0), uncommitted: uncommitted.length, activity: activity.length };
   const mine = (name: string) => (me && (name === me.name || name === me.login) ? me.login : undefined);
   const pending = new Map(cards.flatMap((card) => (card.summary?.pendingSections ?? []).map((mark) => [`${card.id}/${mark.id}`, mark])));
   const none = (text: string) => <p className="px-4 py-12 text-center text-[14px] text-muted-foreground">{words ? `Nothing matches “${query.trim()}”.` : text}</p>;
@@ -864,31 +878,52 @@ function Sections({ cards }: { cards: NotebookCard[] }) {
           ) : (
             none('No section has been edited yet.')
           ))}
-        {(tab === 'review' || tab === 'uncommitted') &&
-          ((tab === 'review' ? review : uncommitted).length ? (
+        {tab === 'review' &&
+          (review.length ? (
+            <Table head={['Commit', 'Asked by', 'When']} hide={[1]}>
+              {review.map(({ card, commit, rest, more }) => (
+                <tr key={`${card.id}/${commit?.id ?? ''}`} className={ROW}>
+                  <td className={cn(CELL, 'pl-3')}>
+                    <span className="flex items-center gap-3">
+                      <NotebookTile colour={card.colour} size={36} />
+                      <span className="flex min-w-0 flex-col">
+                        <a className={ROW_LINK} href={href(commit ? { page: 'review', id: addressOf(card), review: commit.id } : { page: 'notebook', id: addressOf(card), folder: '' })} onClick={follow}>
+                          {commit ? firstLine(commit.message) : `${plural(rest, more ? 'more commit' : 'commit')} to review`}
+                        </a>
+                        <span className="truncate text-[12.5px] text-muted-foreground">
+                          {card.title}
+                          {commit && ` · ${plural(commit.count, 'change')}${commit.sections.length ? ` in ${listed(commit.sections.slice(0, 2))}${commit.sections.length > 2 ? '…' : ''}` : ''}`}
+                        </span>
+                      </span>
+                    </span>
+                  </td>
+                  <td className={cn(CELL, 'max-md:hidden')}>{commit && <Person name={askerOnHome(commit.by, me?.id)} agent={commit.by.kind === 'agent'} login={commit.by.kind === 'person' && commit.by.id === me?.id ? me?.login : undefined} />}</td>
+                  <td className={cn(CELL, 'pr-4 text-right whitespace-nowrap text-muted-foreground')}>{commit && <Ago at={commit.at} />}</td>
+                </tr>
+              ))}
+            </Table>
+          ) : (
+            none('Nothing waits for your review.')
+          ))}
+        {tab === 'uncommitted' &&
+          (uncommitted.length ? (
             <Table head={['Section', 'Changed by', 'Status']} hide={[1]}>
-              {(tab === 'review' ? review : uncommitted).map(({ card, mark }) => (
+              {uncommitted.map(({ card, mark }) => (
                 <tr key={`${card.id}/${mark.id}`} className={ROW}>
                   <td className={cn(CELL, 'pl-3')}>
                     <SectionName card={card} id={mark.id} title={mark.title} folder={mark.folder} />
                   </td>
                   <td className={cn(CELL, 'max-md:hidden')}>{mark.agent ? <Person name={changers(mark, me?.id)} agent /> : <Person name="You" login={me?.login} />}</td>
                   <td className={cn(CELL, 'pr-4')}>
-                    {tab === 'review' ? (
-                      <Pill tone="agent">
-                        <AgentMark label="" className="text-[10px]" /> {mark.count} to review
-                      </Pill>
-                    ) : (
-                      <Pill tone="wet">
-                        <WetDot /> {mark.count} uncommitted
-                      </Pill>
-                    )}
+                    <Pill tone="wet">
+                      <WetDot /> {mark.count} uncommitted
+                    </Pill>
                   </td>
                 </tr>
               ))}
             </Table>
           ) : (
-            none(tab === 'review' ? 'Nothing waits for your review.' : 'Everything is committed.')
+            none('Everything is committed.')
           ))}
         {tab === 'activity' &&
           (activity.length ? (

@@ -99,10 +99,10 @@ export function PeopleHere() {
   const label = `${[people.length && (people.length === 1 ? '1 other person' : `${people.length} other people`), agents.length && (agents.length === 1 ? '1 AI' : `${agents.length} AIs`)].filter(Boolean).join(' and ')} here`;
   return (
     <>
-      {/* A phone: one face and how many more, which lists everyone, each to follow. */}
-      <MenuButton label={label} align="end" className="flex h-10 shrink-0 items-center gap-1 rounded-full pr-1.5 pl-1 outline-none focus-visible:ring-2 focus-visible:ring-ring md:hidden" items={listed(everyone)}>
+      {/* A phone: one face and, where there is room, how many more, which lists everyone, each to follow. */}
+      <MenuButton label={label} align="end" className="flex h-10 shrink-0 items-center gap-1 rounded-full px-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring md:hidden" items={listed(everyone)}>
         {everyone[0]!.face}
-        {everyone.length > 1 && <span className="text-[12px] font-semibold text-muted-foreground">+{everyone.length - 1}</span>}
+        {everyone.length > 1 && <span className="text-[12px] font-semibold text-muted-foreground max-[379px]:hidden">+{everyone.length - 1}</span>}
       </MenuButton>
       <span className="flex items-center max-md:hidden" role="group" aria-label={label}>
         {shown.map((each, index) => (

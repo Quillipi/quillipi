@@ -8,7 +8,6 @@ import {
   type BoardPoint,
   type CanvasElement,
   type FramedElement,
-  type Palette,
   SHAPE_SIZE,
   type ShapeKind,
   boardHeight,
@@ -20,10 +19,8 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api, fileUrl } from '../api';
 import { Pointers, boardPoint } from './Pointers';
+import { SCREEN_PALETTE } from './palette';
 import type { DrawingLook } from './sync';
-
-/** Drawings follow the page's light or dark theme on screen. */
-export const SCREEN_PALETTE: Palette = { ink: 'var(--ink)', muted: 'var(--muted)', line: 'var(--canvas-line)', fill: 'var(--paper)', accent: 'var(--accent)' };
 
 type Tool = 'select' | ShapeKind | 'arrow';
 

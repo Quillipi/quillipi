@@ -74,9 +74,9 @@ describe('someone else’s AI, named with its person', () => {
     expect(commitAi('Codex', 'Priya Shah', 'Priya Shah')).toBe('Codex');
     expect(commitAi('Codex', undefined, 'Priya Shah')).toBe('Codex');
     const commit = (over: Partial<CommitSummary>): CommitSummary => ({ oid: 'a1', number: 3, message: 'Tighten', author: 'Ravi Rao', at: 0, ...over });
-    expect(creditOf(commit({ agent: 'Codex' }), 'Priya Shah')).toEqual({ who: 'Codex (Ravi Rao)', agent: true, others: [] });
-    expect(creditOf(commit({ agent: 'Codex', author: 'Priya Shah' }), 'Priya Shah')).toEqual({ who: 'Codex', agent: true, others: [] });
-    expect(creditOf(commit({}), 'Priya Shah')).toEqual({ who: 'Ravi Rao', agent: false, others: [] });
+    expect(creditOf(commit({ agent: 'Codex' }), 'Priya Shah')).toEqual({ who: 'Codex (Ravi Rao)', agent: true, others: [], people: [] });
+    expect(creditOf(commit({ agent: 'Codex', author: 'Priya Shah' }), 'Priya Shah')).toEqual({ who: 'Codex', agent: true, others: [], people: [] });
+    expect(creditOf(commit({}), 'Priya Shah')).toEqual({ who: 'Ravi Rao', agent: false, others: [], people: [] });
   });
 
   it('tells two people’s Claudes apart in the bell, and names the AIs a hold keeps out', () => {

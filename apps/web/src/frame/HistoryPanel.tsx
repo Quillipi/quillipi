@@ -1,15 +1,18 @@
 /**
  * The History panel, on the right of every page in a notebook (step 3.4c). Top to bottom:
  *
- * - Waiting for you: changes an AI wants to commit that need your approval, such as big deletions.
+ * - What was sent back to you, with its note, until you have seen to it; then the commits that wait for
+ *   review (since 0.13.0): those you can answer first, each opening its page (pages/Review.tsx), and the
+ *   others, yours with the way to take them back.
  * - Now: the uncommitted changes by who made them, then by section, each with its kind. A tick
  *   includes or leaves out someone's, a section's or a single change; pressing a change shows it
  *   in the text. An AI's row has a ··· menu to undo all of its changes, which first shows what
- *   goes back (since 0.7.3). Under them, the message and Commit.
+ *   goes back (since 0.7.3). Under them, the message and Commit, or Ask for review where the
+ *   notebook's review rule has it wait.
  * - The history, newest first: every commit with its time, its message, who made it and its
  *   number. Its node's shape says who (a dot for you, a diamond for an AI) and its fill says
  *   whether GitHub has it yet. A commit opens in place: what it touched, and View this version,
- *   Compare with now, Undo this commit, Copy ID and View on GitHub.
+ *   Compare with now, Undo this commit, Copy ID and View on GitHub; and who made and reviewed it.
  *
  * It is beside the page on a wide screen, a drawer from the right on a narrower one and a sheet
  * from the bottom on a phone. Ctrl+Enter anywhere opens it with the caret in the message.
@@ -28,25 +31,30 @@ import {
   type Maker,
   type PendingChange,
   type RepoInfo,
+  type SentBack,
   type UndoPlan,
   WORKING_MS,
+  type WaitingCommit,
   can,
+  firstLine,
   formatAgo,
   inlineToPlain,
 } from '@inklog/core';
-import { ArrowLeftRight, ArrowUpDown, Check, ChevronRight, ChevronsRight, Copy, Ellipsis, Eye, FileText, ExternalLink, FolderTree, type LucideIcon, Minus, PenLine, Plus, Search, Settings2, Sparkles, Undo2, X } from 'lucide-react';
+import { ArrowLeftRight, ArrowUpDown, BadgeCheck, Check, ChevronRight, ChevronsRight, Copy, CornerUpLeft, Ellipsis, Eye, FileText, ExternalLink, FolderTree, type LucideIcon, Minus, PenLine, Plus, Search, Settings2, Sparkles, Undo2, X } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { api, untilAnswered } from '../api';
 import { saveOpenSections } from '../editor/sync';
 import { cn } from '../lib/cn';
 import { aiParts, aisIn, creditOf, isYou, listed, madeBy, othersThan, ownerOf } from '../makers';
 import { plural } from '../news';
+import { alsoBy, asks, cutsText, holdsText, waitsLine, wouldWait } from '../review';
 import { folderName } from './NotebookTree';
-import { navigate, useRoute } from '../router';
+import { follow } from './Rail';
+import { href, navigate, useRoute } from '../router';
 import { cardAt } from '../spaces';
-import { useApp, useLevel, useShelf } from '../store';
-import { Button } from '../ui/Button';
-import { AgentMark, BackupLine, Face, Pill, Who } from '../ui/Marks';
+import { useApp, useLevel, useReviewRule, useShelf, useWaitingForYou } from '../store';
+import { Button, ButtonLink } from '../ui/Button';
+import { Ago, AgentMark, BackupLine, Face, Pill, Who } from '../ui/Marks';
 import { MenuButton } from '../ui/Menu';
 import { Drop } from '../ui/NotebookTile';
 import { Tooltip } from '../ui/Tooltip';
@@ -172,7 +180,8 @@ function Panel({ info, onClose }: { info: RepoInfo; onClose(): void }) {
       )}
 
       <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto px-3 pb-4" data-history-scroll>
-        {info.held.length > 0 && <Waiting info={info} rights={rights} />}
+        {info.sentBack && info.sentBack.length > 0 && <CameBack list={info.sentBack} />}
+        {info.waiting && info.waiting.length > 0 && <Waiting info={info} waiting={info.waiting} notebook={notebook} />}
         <Now info={info} notebook={notebook} message={message} setMessage={setMessage} rights={rights} />
 
         <div className="mt-5 mb-1 flex items-center gap-1">
@@ -261,77 +270,151 @@ function useTitles(info: RepoInfo) {
   }, [info.sections, info.tree]);
 }
 
-/**
- * Changes an AI wants to commit that wait for a person: what they are, Approve and commit, or Undo.
- * Your own AI's wait for you; anyone else's for someone who can review (since 0.10.0).
- */
-function Waiting({ info, rights }: { info: RepoInfo; rights: Rights }) {
-  const { title } = useTitles(info);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const yours = (held: RepoInfo['held'][number]) => rights.writes && (rights.review || !held.others);
-  const any = info.held.some(yours);
-  const run = (index: number, approve: boolean) => {
-    setBusy(true);
-    api
-      .resolveHeld(index, approve)
-      .then(() => setError(undefined), (failure: Error) => setError(failure.message))
-      .finally(() => setBusy(false));
-  };
+/** The commits that wait for review (since 0.13.0): first those you can answer, then the rest, each oldest first. */
+function Waiting({ info, waiting, notebook }: { info: RepoInfo; waiting: WaitingCommit[]; notebook: string }) {
+  const mine = useWaitingForYou();
+  const others = waiting.filter((commit) => !mine.includes(commit));
+  const me = info.person.id;
   return (
-    <section aria-label="Waiting for you" className="mb-3" id="history-waiting">
-      <h3 className="mb-1.5 flex items-center gap-1.5 px-1 text-[11px] font-semibold tracking-wider text-agent uppercase">
-        {any ? 'Waiting for you' : 'Waiting for review'}
-        <span className="rounded-full bg-agent-soft px-1.5 text-[11px]">{info.held.length}</span>
+    <div id="history-waiting">
+      {mine.length > 0 && (
+        <WaitingGroup title="Waiting for you" count={mine.length} strong>
+          {mine.map((commit) => (
+            <WaitingCard key={commit.id} waiting={commit} me={me} notebook={notebook} may />
+          ))}
+        </WaitingGroup>
+      )}
+      {others.length > 0 && (
+        <WaitingGroup title="Waiting for review" count={others.length}>
+          {others.map((commit) => (
+            <WaitingCard key={commit.id} waiting={commit} me={me} notebook={notebook} may={false} />
+          ))}
+        </WaitingGroup>
+      )}
+    </div>
+  );
+}
+
+function WaitingGroup({ title, count, strong = false, children }: { title: string; count: number; strong?: boolean; children: ReactNode }) {
+  return (
+    <section aria-label={title} className="mb-3">
+      <h3 className={cn('mb-1.5 flex items-center gap-1.5 px-1 text-[11px] font-semibold tracking-wider uppercase', strong ? 'text-agent' : 'text-muted-foreground')}>
+        {title}
+        <span className={cn('rounded-full px-1.5 text-[11px]', strong ? 'bg-agent-soft' : 'bg-secondary')}>{count}</span>
       </h3>
-      <div className="flex flex-col gap-2">
-        {info.held.map((held, index) => (
-          <article key={`${held.section}-${held.at}`} className="rounded-2xl border border-agent-mark/25 bg-agent-soft/60 p-3">
-            <p className="flex items-start gap-2 text-[13px] leading-snug">
-              <Face name={held.agent} agent size={22} className="mt-px ring-0" />
-              <span>
-                <strong className="font-semibold text-agent">{held.agent}</strong> wants to commit “{held.message}” {held.section ? `in ${title(held.section)}` : 'to the folders and order'}
-                {heldWith(held.agent, held.makers, info.person.id)}.
-              </span>
-            </p>
-            <p className="mt-1.5 pl-[30px] text-[12.5px] leading-snug text-muted-foreground">It {held.reasons.join('; ')}.</p>
-            {yours(held) ? (
-              <div className="mt-2.5 flex flex-wrap gap-1.5 pl-[30px]">
-                <Button size="sm" variant="primary" disabled={busy} onClick={() => run(index, true)}>
-                  Approve and commit
-                </Button>
-                <Button size="sm" disabled={busy} onClick={() => run(index, false)}>
-                  Undo
-                </Button>
-              </div>
-            ) : (
-              <p className="mt-1.5 pl-[30px] text-[12.5px] leading-snug text-muted-foreground">Someone who can review this notebook approves or undoes it.</p>
-            )}
-          </article>
-        ))}
-      </div>
-      {error && <ErrorLine>{error}</ErrorLine>}
+      <div className="flex flex-col gap-2">{children}</div>
     </section>
   );
 }
 
-/** Who else made a held change, after its AI's name: ", with changes by ChatGPT and you", or nothing. */
-function heldWith(agent: string, makers: readonly Maker[] = [], me?: string): string {
-  const others = othersThan({ kind: 'agent', name: agent }, makers, me);
-  return others.length ? `, with changes by ${listed(others)}` : '';
+/**
+ * One waiting commit: who asks to commit what and where, what it cuts, and the way to its page, where it
+ * is read and answered. Yours, when someone else answers it, can be taken back here, or asked again once
+ * its paragraphs changed since.
+ */
+function WaitingCard({ waiting, me, notebook, may }: { waiting: WaitingCommit; me?: string; notebook: string; may: boolean }) {
+  const login = useShelf((state) => state.me?.login);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const { who, asks: verb } = asks(waiting.by, me);
+  const agent = waiting.by.kind === 'agent';
+  const cuts = cutsText(waiting.reasons);
+  const takesBack = waiting.yours && !may;
+  const run = (action: () => Promise<unknown>) => {
+    setBusy(true);
+    action()
+      .then(() => setError(undefined), (failure: Error) => setError(failure.message))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <article className={cn('rounded-2xl border p-3', may ? 'border-agent-mark/25 bg-agent-soft/60' : 'border-border bg-background')}>
+      <div className="flex items-start gap-2 text-[13px] leading-snug">
+        <Face name={waiting.by.name} agent={agent} login={who === 'You' ? login : undefined} size={22} className="mt-px ring-0" />
+        <p className="min-w-0 break-words">
+          <strong className={cn('font-semibold', agent && 'text-agent')}>{who}</strong> {verb} to commit “{firstLine(waiting.message)}”
+          <span className="mt-0.5 block text-[12.5px] text-muted-foreground">
+            {holdsText(waiting)}
+            {alsoBy(waiting, me)}, <Ago at={waiting.at} />
+          </span>
+        </p>
+      </div>
+      {cuts && <p className="mt-1.5 pl-[30px] text-[12.5px] leading-snug text-removed">{cuts}</p>}
+      {waiting.newer !== undefined && waiting.yours && (
+        <p className="mt-1.5 pl-[30px] text-[12.5px] leading-snug text-muted-foreground">{plural(waiting.newer, 'paragraph')} changed again since. Those words aren’t in it.</p>
+      )}
+      <div className="mt-2.5 flex flex-wrap gap-1.5 pl-[30px]">
+        <ButtonLink size="sm" variant={may ? 'primary' : 'outline'} href={href({ page: 'review', id: notebook, review: waiting.id })} onClick={follow}>
+          {may ? 'Review' : 'See it'}
+        </ButtonLink>
+        {waiting.newer !== undefined && waiting.yours && (
+          <Button size="sm" disabled={busy} onClick={() => run(() => api.askAgain(waiting.id))}>
+            {may ? 'Take them in' : 'Ask again'}
+          </Button>
+        )}
+        {takesBack && (
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(() => api.takeBack(waiting.id))}>
+            Take it back
+          </Button>
+        )}
+      </div>
+      {error && <ErrorLine className="pl-[30px]">{error}</ErrorLine>}
+    </article>
+  );
+}
+
+/** Commits of yours, or of your AIs', that came back: who sent each, the note, and what became of its words. They go once you commit them again, or say you have seen it. */
+function CameBack({ list }: { list: SentBack[] }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const seen = (id: string) => {
+    setBusy(true);
+    api
+      .seenSentBack(id)
+      .then(() => setError(undefined), (failure: Error) => setError(failure.message))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <WaitingGroup title="Sent back" count={list.length} strong>
+      {[...list].reverse().map(({ id, message, by, from, note, at, out }) => {
+        const agent = by.kind === 'agent';
+        return (
+          <article key={id} className="rounded-2xl border border-agent-mark/25 bg-agent-soft/60 p-3">
+            <div className="flex items-start gap-2 text-[13px] leading-snug">
+              <span className="mt-px grid size-[22px] shrink-0 place-items-center rounded-full bg-background text-agent" aria-hidden="true">
+                <CornerUpLeft className="size-3.5" />
+              </span>
+              <p className="min-w-0 break-words">
+                <strong className="font-semibold">{from.name}</strong> sent back {agent ? <span className="text-agent">{by.name}’s</span> : 'your'} commit “{firstLine(message)}”, <Ago at={at} />
+              </p>
+            </div>
+            {note && <blockquote className="mt-2 ml-[30px] border-l-[3px] border-agent-mark/40 pl-2.5 text-[13px] leading-snug break-words whitespace-pre-wrap">{note}</blockquote>}
+            <p className="mt-1.5 pl-[30px] text-[12.5px] leading-snug text-muted-foreground">
+              {out ? 'Its changes were taken out of the text.' : `Its changes are uncommitted again. ${agent ? 'It reads this on its next call.' : 'Fix them, then ask again.'}`}
+            </p>
+            <Button size="sm" disabled={busy} className="mt-2 ml-[30px]" onClick={() => seen(id)}>
+              Got it
+            </Button>
+          </article>
+        );
+      })}
+      {error && <ErrorLine>{error}</ErrorLine>}
+    </WaitingGroup>
+  );
 }
 
 /**
  * The uncommitted changes, by who made them (each change goes with whoever changed it last, who
  * would commit it) and then by section, with ticks, the message and Commit. When you alone have
  * changes, they show by section. An AI's work of the last 2 minutes starts unticked. Someone else's
- * work, which none of yours touched, is ticked only by someone who can review (since 0.10.0).
+ * work, which none of yours touched, is ticked only by someone who can review (since 0.10.0). Where the
+ * notebook's review rule covers what is ticked, Commit asks for a review instead (since 0.13.0).
  */
 function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; notebook: string; message: string; setMessage(message: string): void; rights: Rights }) {
   const { title, folder } = useTitles(info);
   const focus = useApp((state) => state.commitFocus);
   const infoAt = useApp((state) => state.infoAt);
   const login = useShelf((state) => state.me?.login);
+  const rule = useReviewRule();
   const me = info.person.id;
   const locked = (change: PendingChange) => !rights.writes || (change.others === true && !rights.review);
   const mayUndo = (name: string) => rights.writes && (rights.review || (info.yourAis ?? []).includes(name));
@@ -339,11 +422,14 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [note, setNote] = useState<string>();
+  /** The commit you just asked a review of, by its ID, for the line that leads to it. */
+  const [asked, setAsked] = useState<string>();
   const [expanded, setExpanded] = useState<string[]>([]);
   /** The AI whose changes the undo card is open for, by name. */
   const [undoing, setUndoing] = useState<string>();
   const changes = info.pending.filter((change) => !change.held);
   const included = changes.filter((change) => change.included);
+  const waits = rule !== undefined && wouldWait(included, info.level, rule);
   const order = useMemo(() => new Map(info.sections.map((section, index) => [section.id, index])), [info.sections]);
   const inOrder = (a: string, b: string) => (order.get(a) ?? 1e6) - (order.get(b) ?? 1e6);
 
@@ -373,6 +459,7 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
     setNote(undefined);
+    setAsked(undefined);
     try {
       await action();
       setError(undefined);
@@ -391,7 +478,9 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
     const committed = await run(async () => {
       // Words typed in the last second are saved first, so the commit has them.
       await saveOpenSections();
-      setNote((await api.commit(message, keys)).note);
+      const answer = await api.commit(message, keys);
+      setNote(answer.note);
+      setAsked(answer.asked);
     });
     if (committed) setMessage('');
   };
@@ -432,7 +521,7 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
       {!changes.length ? (
         <p className="flex items-center gap-1.5 px-3.5 pb-3.5 text-[13px] text-muted-foreground">
           <Check className="size-3.5 text-added" aria-hidden="true" />
-          Everything is committed.
+          {info.waiting?.length ? 'Nothing else to commit.' : 'Everything is committed.'}
         </p>
       ) : (
         <>
@@ -529,12 +618,21 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
               className="block w-full resize-none rounded-xl border border-input bg-background px-3 py-2 text-[13.5px] leading-snug outline-none transition-[border-color,box-shadow] placeholder:text-faint focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:text-[16px]"
             />
             <Button variant="primary" className="mt-2 w-full" disabled={busy || !included.length} onClick={() => void commit()}>
-              {included.length ? `Commit ${plural(included.length, 'change')}` : 'Nothing is ticked'}
+              {!included.length ? 'Nothing is ticked' : waits ? `Ask for review of ${plural(included.length, 'change')}` : `Commit ${plural(included.length, 'change')}`}
               {included.length > 0 && <kbd className="ml-1 font-sans text-[11.5px] font-normal text-white/70 touch:hidden">Ctrl ↵</kbd>}
             </Button>
+            {waits && <p className="mt-2 px-1 text-[12.5px] leading-snug text-muted-foreground">{waitsLine(included, rule)}</p>}
           </div>
           )}
         </>
+      )}
+      {asked && (
+        <p className="px-3.5 pb-3 text-[12.5px] leading-snug text-muted-foreground" role="status">
+          Asked for a review. It waits above, until someone who can review it answers.{' '}
+          <a href={href({ page: 'review', id: notebook, review: asked })} onClick={follow} className="rounded-sm font-medium text-brand outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+            See it
+          </a>
+        </p>
       )}
       {note && (
         <p className="px-3.5 pb-3 text-[12.5px] leading-snug text-muted-foreground" role="status">
@@ -854,6 +952,7 @@ function Timeline({
 }) {
   const viewing = useApp((state) => state.viewing);
   const compareWith = useApp((state) => state.compareWith);
+  const mine = useWaitingForYou();
   const [open, setOpen] = useState<string>();
   const [limit, setLimit] = useState(PAGE);
   const [inSection, setInSection] = useState<Set<string>>();
@@ -879,7 +978,7 @@ function Timeline({
   const rows = info.commits
     .map((commit, index) => ({ commit, onGitHub: index >= unpushed }))
     .filter(({ commit }) => (filter === 'mine' ? !commit.agent : filter === 'ai' ? Boolean(commit.agent) : filter === 'section' ? (inSection?.has(commit.oid) ?? false) : true))
-    .filter(({ commit }) => !words || commit.message.toLowerCase().includes(words) || `#${commit.number}` === words || [commit.agent ?? '', ...(commit.coAgents ?? [])].some((name) => name.toLowerCase().includes(words)));
+    .filter(({ commit }) => !words || commit.message.toLowerCase().includes(words) || `#${commit.number}` === words || [commit.agent ?? '', ...(commit.coAgents ?? []), ...(commit.coAuthors ?? []), commit.reviewedBy ?? ''].some((name) => name.toLowerCase().includes(words)));
   const shown = rows.slice(0, limit);
   const now = Date.now();
   let day = '';
@@ -896,22 +995,27 @@ function Timeline({
             </span>
             <span className="truncate pl-2 text-[12.5px] text-muted-foreground">{info.pending.length ? plural(info.pending.length, 'uncommitted change') : 'Nothing uncommitted'}</span>
           </li>
-          {info.held.map((held) => (
-            <li key={`${held.section}-${held.at}`} className="relative grid grid-cols-[44px_20px_minmax(0,1fr)] items-start py-1">
-              <Line kind="wet" />
-              <span />
-              <span className="relative z-10 grid place-items-center bg-[#fbfafd] py-1">
-                <Node agent ghost />
-              </span>
-              <button
-                type="button"
-                className="rounded-md pl-2 text-left text-[12.5px] leading-snug text-agent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                onClick={() => document.getElementById('history-waiting')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
-              >
-                {held.agent} wants to commit “{held.message}” · waits for {rights.writes && (rights.review || !held.others) ? 'you' : 'review'}
-              </button>
-            </li>
-          ))}
+          {/* The newest next to Now, as the commits under them go. */}
+          {[...(info.waiting ?? [])].reverse().map((waiting) => {
+            const { who, asks: verb } = asks(waiting.by, info.person.id);
+            const agent = waiting.by.kind === 'agent';
+            return (
+              <li key={waiting.id} className="relative grid grid-cols-[44px_20px_minmax(0,1fr)] items-start py-1">
+                <Line kind="wet" />
+                <span />
+                <span className="relative z-10 grid place-items-center bg-[#fbfafd] py-1">
+                  <Node agent={agent} ghost />
+                </span>
+                <a
+                  href={href({ page: 'review', id: notebook, review: waiting.id })}
+                  onClick={follow}
+                  className={cn('rounded-md pl-2 text-left text-[12.5px] leading-snug break-words outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring', agent ? 'text-agent' : 'text-muted-foreground')}
+                >
+                  {who} {verb} to commit “{firstLine(waiting.message)}” · waits for {mine.includes(waiting) ? 'you' : 'review'}
+                </a>
+              </li>
+            );
+          })}
         </>
       )}
 
@@ -972,7 +1076,7 @@ function Line({ kind, from = 'top', to = 'bottom' }: { kind: 'solid' | 'dashed' 
   );
 }
 
-/** A commit's node: a dot for a person, a diamond for an AI; filled once GitHub has it; dashed while it only waits for approval. */
+/** A commit's node: a dot for a person, a diamond for an AI; filled once GitHub has it; dashed while it waits for review. */
 function Node({ agent, hollow = false, ghost = false, first = false }: { agent: boolean; hollow?: boolean; ghost?: boolean; first?: boolean }) {
   const colour = agent ? 'var(--agent-mark)' : 'var(--accent)';
   return (
@@ -980,7 +1084,7 @@ function Node({ agent, hollow = false, ghost = false, first = false }: { agent: 
       {agent ? (
         <rect x="3.6" y="3.6" width="8.8" height="8.8" rx="1.6" transform="rotate(45 8 8)" fill={hollow || ghost ? '#fbfafd' : colour} stroke={colour} strokeWidth="1.6" strokeDasharray={ghost ? '2.2 1.8' : undefined} />
       ) : (
-        <circle cx="8" cy="8" r="4.6" fill={hollow ? '#fbfafd' : colour} stroke={colour} strokeWidth="1.6" />
+        <circle cx="8" cy="8" r="4.6" fill={hollow || ghost ? '#fbfafd' : colour} stroke={colour} strokeWidth="1.6" strokeDasharray={ghost ? '2.2 1.8' : undefined} />
       )}
       {first && <circle cx="8" cy="8" r="1.5" fill="#fff" />}
     </svg>
@@ -1019,7 +1123,7 @@ function CommitRow({
   onToggle(): void;
   onUndone(): void;
 }) {
-  const { who, agent, others } = creditOf(commit, info.person.name);
+  const { who, agent, others, people, reviewedBy } = creditOf(commit, info.person.name);
   const date = new Date(commit.at);
   const state = !tracks ? '' : onGitHub ? ', on GitHub' : ', not on GitHub yet';
   return (
@@ -1048,7 +1152,7 @@ function CommitRow({
         </span>
         <span className="min-w-0 pl-2">
           <span className="line-clamp-2 text-[13px] leading-snug font-medium">{commit.message}</span>
-          <span className={cn('mt-0.5 flex items-center gap-1 truncate text-[12px] text-muted-foreground', agent && 'text-agent')} title={others.length ? `Made by ${who}, with ${listed(others)}` : undefined}>
+          <span className={cn('mt-0.5 flex items-center gap-1 truncate text-[12px] text-muted-foreground', agent && 'text-agent')} title={others.length || people.length || reviewedBy ? `Made by ${who}${others.length || people.length ? `, with ${listed([...others, ...people])}` : ''}${reviewedBy ? `; reviewed by ${reviewedBy}` : ''}` : undefined}>
             {agent && <AgentMark label="" className="text-[10px]" />}
             <span className="min-w-0 truncate">
               {who}
@@ -1060,7 +1164,14 @@ function CommitRow({
                     , with <AgentMark label="" className="text-[10px]" /> {others.join(', ')}
                   </span>
                 ))}
+              {people.length > 0 && <span className="text-muted-foreground">{others.length ? ` and ${listed(people)}` : `, with ${listed(people)}`}</span>}
             </span>
+            {reviewedBy && (
+              <span className="inline-flex shrink-0 text-added">
+                <BadgeCheck className="size-3.5" aria-hidden="true" />
+                <span className="sr-only">, reviewed by {reviewedBy}</span>
+              </span>
+            )}
             {first ? <span className="shrink-0 text-faint">· started the notebook</span> : tracks && !onGitHub ? <span className="shrink-0 text-faint">· not on GitHub yet</span> : null}
           </span>
         </span>
@@ -1128,20 +1239,31 @@ function CommitOpen({
   const other = details ? [details.layout && 'Folders and order', details.instructions && 'AI instructions', details.details && 'The notebook’s name, line or colour'].filter(Boolean) : [];
 
   const credit = creditOf(commit, info.person.name);
+  // Everyone else whose work it holds: the AIs, then the people (named here since 0.13.0; before, its message's own lines did).
+  const withThem = [...credit.others.map((name) => ({ name, agent: true })), ...credit.people.map((name) => ({ name, agent: false }))];
 
   return (
     <div className="relative z-10 mt-1 mb-2 ml-[64px] rounded-xl border border-border bg-background p-2.5 text-[12.5px] shadow-[0_1px_2px_rgb(27_24_38/4%)]">
-      {credit.others.length > 0 && (
+      {withThem.length > 0 && (
         <p className="mb-1.5 px-1 leading-snug">
           <span className="text-muted-foreground">Made by </span>
           <Who name={credit.agent || credit.who !== 'You' ? credit.who : 'you'} agent={credit.agent} />
           <span className="text-muted-foreground">, with </span>
-          {credit.others.map((name, index) => (
-            <span key={name}>
-              {index > 0 && <span className="text-muted-foreground">{index === credit.others.length - 1 ? ' and ' : ', '}</span>}
-              <Who name={name} agent />
+          {withThem.map(({ name, agent }, index) => (
+            <span key={`${name} ${agent}`}>
+              {index > 0 && <span className="text-muted-foreground">{index === withThem.length - 1 ? ' and ' : ', '}</span>}
+              <Who name={name} agent={agent} />
             </span>
           ))}
+        </p>
+      )}
+      {credit.reviewedBy && (
+        <p className="mb-1.5 flex items-center gap-1.5 px-1 leading-snug">
+          <BadgeCheck className="size-3.5 shrink-0 text-added" aria-hidden="true" />
+          <span>
+            <span className="text-muted-foreground">Reviewed by </span>
+            {credit.reviewedBy}
+          </span>
         </p>
       )}
       {!details && !error && <p className="text-muted-foreground">Looking at what it changed…</p>}

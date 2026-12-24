@@ -549,8 +549,9 @@ describe('the rooms', () => {
 describe('storage', () => {
   it('raises neither the library’s nor the rooms’: a release before 0.10.3 never reads what is deleted', () => {
     // 0.11.0 raised the library's to 6, for the rules for AIs (ai-rules.test.ts in this folder).
-    expect(LIBRARY_STORAGE).toBe(6);
-    expect(ROOM_STORAGE).toBe(3);
+    // The library went to 6 with rules for AIs (0.11.0) and to 7 with review rules (0.13.0), the rooms to 4 then; neither for deleting.
+    expect(LIBRARY_STORAGE).toBe(7);
+    expect(ROOM_STORAGE).toBe(4);
   });
 });
 

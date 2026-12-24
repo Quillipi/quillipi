@@ -44,9 +44,9 @@ describe('credit in a commit message', () => {
     expect(text).toBe(
       'Tighten the plan\n\nInkLog-Agent: Claude via claude.ai\nInkLog-Co-Agent: ChatGPT\nCo-authored-by: Priya Shah <1234+priya@users.noreply.github.com>\nCo-authored-by: Ravi <ravi@example.com>',
     );
-    // Co-authors are read, and their lines stay in the message, which History shows as it always has.
+    // Co-authors are read, and since 0.13.0 their lines leave the message, as History names them itself.
     expect(readCredit(text)).toEqual({
-      message: 'Tighten the plan\n\nCo-authored-by: Priya Shah <1234+priya@users.noreply.github.com>\nCo-authored-by: Ravi <ravi@example.com>',
+      message: 'Tighten the plan',
       agent: 'Claude via claude.ai',
       coAgents: ['ChatGPT'],
       coAuthors: [
@@ -54,13 +54,31 @@ describe('credit in a commit message', () => {
         { name: 'Ravi', email: 'ravi@example.com' },
       ],
     });
-    // A person's commit with only co-authors, and one made elsewhere with Git's key in another case: the message as it was.
+    // A person's commit with only co-authors, and one made elsewhere with Git's key in another case.
     expect(readCredit(withCredit('Update pricing', { coAgents: [], coAuthors: [priya] }))).toEqual({
-      message: 'Update pricing\n\nCo-authored-by: Priya Shah <1234+priya@users.noreply.github.com>',
+      message: 'Update pricing',
       coAgents: [],
       coAuthors: [{ name: 'Priya Shah', email: priya.email }],
     });
-    expect(readCredit('Fix\r\n\r\nco-authored-by: Sam Lee <sam@example.com>')).toEqual({ message: 'Fix\r\n\r\nco-authored-by: Sam Lee <sam@example.com>', coAgents: [], coAuthors: [{ name: 'Sam Lee', email: 'sam@example.com' }] });
+    expect(readCredit('Fix\r\n\r\nco-authored-by: Sam Lee <sam@example.com>')).toEqual({ message: 'Fix', coAgents: [], coAuthors: [{ name: 'Sam Lee', email: 'sam@example.com' }] });
+  });
+
+  it('writes who approved a commit that waited as Reviewed-by, after everyone else, and reads it back (0.13.0)', () => {
+    const karan = { name: 'Karan Bhutak', email: '5678+karan@users.noreply.github.com', id: '5678' };
+    const text = withCredit('Set the Team price', { agent: 'Claude via claude.ai', coAgents: [], coAuthors: [{ name: 'Ravi', email: 'ravi@example.com' }], reviewedBy: karan });
+    expect(text).toBe('Set the Team price\n\nInkLog-Agent: Claude via claude.ai\nCo-authored-by: Ravi <ravi@example.com>\nReviewed-by: Karan Bhutak <5678+karan@users.noreply.github.com>');
+    expect(readCredit(text)).toEqual({
+      message: 'Set the Team price',
+      agent: 'Claude via claude.ai',
+      coAgents: [],
+      coAuthors: [{ name: 'Ravi', email: 'ravi@example.com' }],
+      reviewedBy: { name: 'Karan Bhutak', email: karan.email },
+    });
+    // A person's own commit with nothing but its reviewer; and one made elsewhere with several, of whom the first is named and the rest stay as written.
+    expect(readCredit(withCredit('Rewrite the FAQ', { coAgents: [], reviewedBy: karan }))).toEqual({ message: 'Rewrite the FAQ', coAgents: [], reviewedBy: { name: 'Karan Bhutak', email: karan.email } });
+    expect(readCredit('Fix\n\nReviewed-by: A <a@example.com>\nReviewed-by: B <b@example.com>')).toEqual({ message: 'Fix\n\nReviewed-by: B <b@example.com>', coAgents: [], reviewedBy: { name: 'A', email: 'a@example.com' } });
+    // A reviewer who can't go on a trailer line is left out, never half written.
+    expect(withCredit('Fix', { coAgents: [], reviewedBy: { name: 'No email', email: '' } })).toBe('Fix');
   });
 
   it('leaves out a co-author whose name or email can’t go on one trailer line, and reads only well-formed ones', () => {

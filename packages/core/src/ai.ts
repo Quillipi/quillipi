@@ -87,7 +87,7 @@ export interface MapInput {
   head?: { number: number; author: string; at: number };
   /** All uncommitted changes, when there are more than the sections' own, such as the arrangement. */
   uncommitted?: number;
-  /** Changes held for the person to review. */
+  /** Commits that wait for review. */
   held: number;
   /** What changed since this agent last visited, already summarised per section. */
   sinceVisit: readonly string[];
@@ -108,7 +108,7 @@ export function renderMap(input: MapInput): string {
 
   const status = [input.head ? `head #${input.head.number} by ${input.head.author} ${formatAgo(input.head.at, now)}` : 'no commits yet'];
   status.push(`${uncommitted} uncommitted`);
-  if (input.held) status.push(`${input.held} held for review`);
+  if (input.held) status.push(input.held === 1 ? '1 commit waits for review' : `${input.held} commits wait for review`);
 
   const counts = [`${sections.length} sections`, ...(folders ? [`${folders} folder${folders === 1 ? '' : 's'}`] : []), `${blockCount} blocks`];
   const lines = [`${input.name} · ${counts.join(' · ')} · ~${formatCount(tokens)} tokens`, status.join(' · ')];

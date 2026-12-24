@@ -7,9 +7,10 @@
  * sets itself on every request it passes on (app-api.ts), so a browser can't choose it: only the
  * Worker reaches a room. Every call and live connection is then that person's. Since 0.10.0 it also
  * tells the room their level there, in LEVEL_HEADER, the same way, and the room does nothing above
- * it (Design: Teams, TD19: checked where the data is).
+ * it (Design: Teams, TD19: checked where the data is). And since 0.13.0 whose commits need review
+ * there, in REVIEW_HEADER, so the room has a commit that rule covers wait.
  */
-import { type HostInstructions, type Level, type Person, isLevel } from '@inklog/core';
+import { type HostInstructions, type Level, type Person, type ReviewRule, isLevel, isReviewRule } from '@inklog/core';
 import { type EditorCall, MAX_IMAGE_BYTES, UserError } from '@inklog/engine';
 import type { NotebookHost } from './notebook-host.js';
 
@@ -17,18 +18,29 @@ import type { NotebookHost } from './notebook-host.js';
 export const PERSON_HEADER = 'quillipi-person';
 /** The header that says what they may do there (since 0.10.0), from the Worker to a room. */
 export const LEVEL_HEADER = 'quillipi-level';
+/** The header that says whose commits need review there, `ais`, `everyone` or `none` (since 0.13.0), from the Worker to a room. */
+export const REVIEW_HEADER = 'quillipi-review';
 
 /**
  * The request as the Worker passes it on: the same, saying it is `person`'s, and to a room their
- * `level` there, whatever the browser sent in those headers.
+ * `level` there and the notebook's `review` rule, whatever the browser sent in those headers.
  */
-export function withPerson(request: Request, person: Person, level?: Level): Request {
+export function withPerson(request: Request, person: Person, level?: Level, review?: ReviewRule): Request {
   const headers = new Headers(request.headers);
   // Encoded, since a header holds only Latin-1, and a name may not be.
   headers.set(PERSON_HEADER, encodeURIComponent(JSON.stringify({ id: person.id, login: person.login, name: person.name, email: person.email })));
   if (level) headers.set(LEVEL_HEADER, level);
   else headers.delete(LEVEL_HEADER);
+  if (level) headers.set(REVIEW_HEADER, review ?? 'none');
+  else headers.delete(REVIEW_HEADER);
   return new Request(request, { headers });
+}
+
+/** The notebook's review rule, as the Worker said; none when it has none. Anything else it can't say, so then everyone's commits wait, and a slip never lets one past. */
+export function reviewFrom(request: Request): ReviewRule | undefined {
+  const rule = request.headers.get(REVIEW_HEADER);
+  if (rule === 'none') return undefined;
+  return isReviewRule(rule) ? rule : 'everyone';
 }
 
 /** What the Worker said they may do; with nothing a level could be, only reading, so a slip never gives more. */
@@ -61,8 +73,9 @@ export function editorPath(pathname: string): string {
 }
 
 /**
- * Answers one call, by `by` at `level`. `shared` gives the person's instructions for every notebook,
- * which only the calls that show what an AI gets need, so the library is asked only for those.
+ * Answers one call, by `by` at `level`, under the notebook's review rule, which came with it.
+ * `shared` gives the person's instructions for every notebook, which only the calls that show what an
+ * AI gets need, so the library is asked only for those.
  */
 export async function answerEditor(host: NotebookHost, request: Request, by: Person, level: Level, shared: () => Promise<string | HostInstructions | undefined>): Promise<Response> {
   const url = new URL(request.url);
@@ -87,7 +100,7 @@ export async function answerEditor(host: NotebookHost, request: Request, by: Per
     },
   };
   const instructions = path === 'agent-view' || path === 'instructions' ? await shared() : undefined;
-  const reply = await host.editorCall(call, by, level, instructions || undefined);
+  const reply = await host.editorCall(call, by, level, instructions || undefined, reviewFrom(request));
   if ('json' in reply) return Response.json(reply.json, { status: reply.status, headers: { 'cache-control': 'no-store' } });
   return new Response(reply.bytes, { status: reply.status, headers: reply.headers });
 }

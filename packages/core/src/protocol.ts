@@ -10,6 +10,7 @@ import type { DeletedItem } from './deleting.js';
 import type { Change } from './diff.js';
 import type { TreeItem } from './layout.js';
 import type { LiveServerMessage, NotebookHere } from './live.js';
+import type { ReviewRule, SentBack, WaitingBrief, WaitingCommit } from './review.js';
 import type { Org, PeopleNews, Space, WaitingInvite } from './spaces.js';
 
 export type Author = 'person' | 'agent';
@@ -142,10 +143,13 @@ export interface PendingChange {
   makers: Maker[];
   /** Whether the person, an AI or both made it: the kinds among its makers, also read by apps from before 0.6.0. */
   by: Author[];
-  /** Whether the person's next commit takes it: not left out by them, not held, and not still being worked on by an AI. */
+  /** Whether the person's next commit takes it: not left out by them, not in a commit that waits for review, and not still being worked on by an AI. */
   included: boolean;
-  /** Held for the person to review before an agent's commit. */
+  /** Its block is in a commit that waits for review, and goes in, or comes back, with that commit's answer. */
   held: boolean;
+  /** For a held one (since 0.13.0): the waiting commit, by its ID (review.ts), and whether its block changed again since that was asked, which it doesn't hold. */
+  waits?: string;
+  newer?: true;
   /**
    * An AI changed it last, less than 2 minutes ago, so it may still be at work on it: how many more
    * milliseconds that lasts. Until then it starts unticked for the person's commit (since 0.6.2).
@@ -228,20 +232,9 @@ export interface CommitSummary {
   coAgents?: string[];
   /** Other people whose work the commit holds, their own or their AIs', by name, from its Co-authored-by lines (since 0.8.0). */
   coAuthors?: string[];
+  /** Who approved it, by name, when it waited for review, from its Reviewed-by line (since 0.13.0). */
+  reviewedBy?: string;
   at: number;
-}
-
-export interface HeldChange {
-  section: string;
-  keys: string[];
-  reasons: string[];
-  message: string;
-  agent: string;
-  at: number;
-  /** Who made the held changes, the one who changed them first first (since 0.6.2). */
-  makers?: Maker[];
-  /** Its AI works for someone other than the person it is for (since 0.10.0): approving or rejecting it needs Can review; their own AI's needs Can edit. */
-  others?: true;
 }
 
 export interface Activity {
@@ -277,7 +270,12 @@ export interface RepoInfo {
   /** Newest first. */
   commits: CommitSummary[];
   pending: PendingChange[];
-  held: HeldChange[];
+  /** The commits that wait for review, oldest first, each as this person sees it (since 0.13.0, review.ts). Missing from a room that hasn't updated yet. */
+  waiting?: WaitingCommit[];
+  /** Commits of theirs, or their AIs', that were sent back, until they have seen to them, newest last (since 0.13.0). */
+  sentBack?: SentBack[];
+  /** Always empty since 0.13.0, when `waiting` took its place: a page opened before that update still reads it. */
+  held: never[];
   activity: Activity[];
   /** Agents that used the tools in the last 15 minutes. Read by apps from before 0.12.1, which show `ais`. */
   agents: string[];
@@ -295,6 +293,12 @@ export interface RepoInfo {
    * only what they may use. Missing on a laptop, where its one person may do everything.
    */
   level?: Level;
+  /**
+   * Whose commits need review here, as the call that asked for this info was told (since 0.13.0). Only
+   * the answer to a page's own call has it, so its first look offers the right thing before the
+   * library's cards are in, which keep the rule live from then on. Missing when nobody's do.
+   */
+  review?: ReviewRule;
   /**
    * For someone who can't review (since 0.10.0): the AIs with uncommitted changes here that work
    * only for them, by name, whose changes they may undo. Missing for anyone who can review, who may
@@ -488,10 +492,12 @@ export interface NotebookSummary {
   commits: number;
   /** The latest commit. */
   last?: { number: number; message: string; agent?: string; at: number };
-  /** Uncommitted changes, those an agent made, and changes held for the person's review. */
+  /** Uncommitted changes, those an agent made, and the commits that wait for review (before 0.13.0, the sections with one). */
   uncommitted: number;
   agentUncommitted: number;
   held: number;
+  /** The commits that wait for review, oldest first, at most 20, so Home can say which wait for whom (since 0.13.0). */
+  waiting?: WaitingBrief[];
   /** Versions kept for the person, when their edit and another's met in one block (since 0.7.1). */
   kept?: number;
   /** Blocks held for AIs after an edit war, with their section's title, while the hold lasts (since 0.7.3); since 0.11.0 with whom each AI works for. */
@@ -500,9 +506,8 @@ export interface NotebookSummary {
   recent: RecentEdit[];
   /** Recent commits made by agents, newest first, for "since your last visit"; since 0.11.0 with their Git author, the person the AI works for. */
   agentCommits: { number: number; agent: string; message: string; at: number; author?: string }[];
-  /** The sections with uncommitted changes, and those with changes held for review, at most 20 each. */
+  /** The sections with uncommitted changes, at most 20; those with changes held for review were beside them until 0.13.0, when `waiting` took their place. */
   pendingSections?: SectionMark[];
-  heldSections?: SectionMark[];
   /** The agent that used the notebook's tools last, and when. */
   /** The last AI at work here, and whom it works for (`of`, since 0.11.0), so Home names someone else's with its person. */
   lastAgent?: { agent: string; at: number; of?: AiPerson };
@@ -553,6 +558,11 @@ export interface NotebookCard {
    * own modes.
    */
   ai?: NotebookAiRule;
+  /**
+   * Whose commits need review here (since 0.13.0, review.ts), in an organization's notebook. Missing:
+   * nobody's, as in every notebook from before.
+   */
+  review?: ReviewRule;
   /**
    * Who has it open now, as its room last said (since 0.12.0, live.ts): people, not where they are,
    * and only until `until`, so a room that stopped without saying goodbye leaves no faces behind.

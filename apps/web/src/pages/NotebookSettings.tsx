@@ -6,6 +6,9 @@
  *   of its own; then Move to…, Archive, and (since 0.10.3) Delete, which opens its Delete dialog
  *   (dialogs/DeleteNotebook.tsx).
  * - Access: who can see it and at what level, as its Share shows them (dialogs/Share.tsx).
+ * - Review (since 0.13.0, at #review; step T6a of Design: Teams): whose commits need review: nobody's,
+ *   AIs', or everyone's who can't review. Only in an organization's notebook: in your own there is
+ *   nobody else to review, and its AIs tab has their commits wait for you.
  * - AIs (since 0.11.0, at #ais; step T4a of Design: Teams): its own rule for AIs, which only lowers
  *   what its organization's rule allows, or in your own notebook each AI's own mode: every AI commit
  *   here waits for review, or AIs only read it, as for a sensitive notebook.
@@ -22,20 +25,25 @@ import {
   MAX_NOTEBOOK_TITLE,
   NOTEBOOK_COLOURS,
   NOTEBOOK_RULE_WORDS,
+  type NotebookAccess,
   type NotebookAiRule,
   type NotebookCard,
+  REVIEW_WORDS,
   type RepoInfo,
+  type ReviewRule,
   aboutLine,
   notebookTitle,
+  rank,
 } from '@inklog/core';
-import { Archive, Check, ExternalLink, Eye, FolderInput, Hourglass, PencilLine, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { Archive, Check, ExternalLink, Eye, FolderInput, GitCommitHorizontal, Hourglass, PencilLine, RefreshCw, ShieldCheck, Sparkles, Trash2, Users } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { Notice } from '../App';
 import { api } from '../api';
 import { settingsDeleteText } from '../deleting';
 import { InstructionsEditor } from '../dialogs/Instructions';
 import { AccessPanel } from '../dialogs/Share';
 import { follow } from '../frame/Rail';
+import { listed } from '../makers';
 import { href } from '../router';
 import { cardAt, placesToMove } from '../spaces';
 import { useApp, useLevel, useShelf } from '../store';
@@ -45,10 +53,11 @@ import { BackupLine } from '../ui/Marks';
 import { NotebookTile } from '../ui/NotebookTile';
 import { SettingsCard, SettingsTabs, useChosen, useSettingsTab } from '../ui/Settings';
 
-type Tab = 'general' | 'access' | 'ais' | 'instructions' | 'backup';
+type Tab = 'general' | 'access' | 'review' | 'ais' | 'instructions' | 'backup';
 const TABS: { tab: Tab; label: string }[] = [
   { tab: 'general', label: 'General' },
   { tab: 'access', label: 'Access' },
+  { tab: 'review', label: 'Review' },
   { tab: 'ais', label: 'AIs' },
   { tab: 'instructions', label: 'AI instructions' },
   { tab: 'backup', label: 'Backup' },
@@ -58,14 +67,18 @@ export function NotebookSettings() {
   const info = useApp((state) => state.info)!;
   const notebook = useApp((state) => state.notebook)!;
   const card = useShelf((state) => cardAt(state.cards, notebook));
+  const coming = useShelf((state) => state.host === 'cloud' && !state.loaded);
   const level = useLevel();
-  const [tab, choose] = useSettingsTab(TABS);
+  // Review is for an organization's notebook: in your own there is nobody else to review anything.
+  const shared = card?.space?.kind === 'org';
+  const tabs = useMemo(() => TABS.filter((option) => shared || option.tab !== 'review'), [shared]);
+  const [tab, choose] = useSettingsTab(tabs);
   const back = href({ page: 'notebook', id: notebook, folder: '' });
 
-  // A laptop's notebook has no settings page: its title and colour are on its overview.
-  if (!card) {
+  if (level !== 'full') {
     return (
-      <Notice title="Nothing is here">
+      <Notice title="Only people with Full access change these">
+        <p>{info.name}’s settings are for the people with Full access to it. Its Share says who they are.</p>
         <p>
           <a href={back} onClick={follow}>
             Back to {info.name}
@@ -74,10 +87,12 @@ export function NotebookSettings() {
       </Notice>
     );
   }
-  if (level !== 'full') {
+  if (!card) {
+    // Opened by its address, the page can be here before the library's cards are; then it only has to wait (since 0.13.0).
+    if (coming) return <Notice>Opening…</Notice>;
+    // A laptop's notebook has no settings page: its title and colour are on its overview.
     return (
-      <Notice title="Only people with Full access change these">
-        <p>{info.name}’s settings are for the people with Full access to it. Its Share says who they are.</p>
+      <Notice title="Nothing is here">
         <p>
           <a href={back} onClick={follow}>
             Back to {info.name}
@@ -102,7 +117,7 @@ export function NotebookSettings() {
       </div>
       <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[760px] flex-col gap-6 px-6 py-7 max-md:px-4 max-md:py-5">
-          <SettingsTabs tabs={TABS} shown={tab} onChoose={choose} />
+          <SettingsTabs tabs={tabs} shown={tab} onChoose={choose} />
           <div role="tabpanel" id="settings-panel" aria-labelledby={`settings-${tab}`}>
             {tab === 'general' ? (
               <General info={info} card={card} />
@@ -110,6 +125,8 @@ export function NotebookSettings() {
               <SettingsCard title="Access" text="Who can see this notebook, and what each of them may do there.">
                 <AccessPanel card={card} />
               </SettingsCard>
+            ) : tab === 'review' ? (
+              <Review info={info} card={card} />
             ) : tab === 'ais' ? (
               <Ais info={info} card={card} />
             ) : tab === 'instructions' ? (
@@ -123,6 +140,70 @@ export function NotebookSettings() {
         </div>
       </div>
     </main>
+  );
+}
+
+/**
+ * Review (since 0.13.0): whose commits wait for someone who can review them before they go into the
+ * history. A change applies from the very next commit; what waits already still waits for its answer.
+ */
+function Review({ info, card }: { info: RepoInfo; card: NotebookCard }) {
+  const orgs = useShelf((state) => state.orgs);
+  const org = orgs.find((each) => each.id === card.space?.id);
+  const [access, setAccess] = useState<NotebookAccess>();
+  const { shown, error, choose: chosen } = useChosen<ReviewRule | null>(card.review ?? null);
+  const choose = (rule: ReviewRule | null) => chosen(rule, async () => useShelf.getState().putCard(await api.setNotebookReview(card.id, rule)));
+  useEffect(() => {
+    let current = true;
+    api.access(card.id).then(
+      (loaded) => current && setAccess(loaded),
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [card.id]);
+  const reviewers = (access?.people ?? []).filter((person) => rank(person.level) >= rank('review')).map((person) => person.name);
+  const names = reviewers.length > 4 ? [...reviewers.slice(0, 3), `${reviewers.length - 3} others`] : reviewers;
+  const choices: { rule: ReviewRule | null; name: string; text: string; Icon: typeof Eye }[] = [
+    { rule: null, ...REVIEW_WORDS.none, Icon: GitCommitHorizontal },
+    { rule: 'ais', ...REVIEW_WORDS.ais, Icon: Sparkles },
+    { rule: 'everyone', ...REVIEW_WORDS.everyone, Icon: Users },
+  ];
+
+  return (
+    <SettingsCard title="Whose commits need review" text="A commit that needs review waits, exactly as it was asked for, until someone who can review reads it and approves it or sends it back with a note. People who can review never wait; their AIs still do.">
+      <fieldset className="flex flex-col gap-1.5">
+        <legend className="sr-only">Whose commits need review in {info.name}</legend>
+        {choices.map(({ rule, name, text, Icon }) => (
+          <label key={rule ?? 'none'} className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-input px-3 py-2.5 transition-colors has-checked:border-brand has-checked:bg-brand-soft has-focus-visible:ring-2 has-focus-visible:ring-ring">
+            <input type="radio" name="notebook-review" value={rule ?? 'none'} checked={shown === rule} onChange={() => choose(rule)} className="mt-0.5 size-4 accent-[var(--accent)]" />
+            <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="text-[13.5px] leading-snug">
+              <span className="font-semibold">{name}</span> <span className="text-muted-foreground">{text}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      {names.length > 0 && (
+        <p className="mt-3 text-[13px] leading-snug text-muted-foreground">
+          {listed(names)} can review here.{' '}
+          <a href={href({ page: 'notebook-settings', id: card.address ?? card.id, tab: 'access' })} className="font-medium text-brand hover:underline">
+            Change who can, in Access
+          </a>
+          .
+        </p>
+      )}
+      {error && (
+        <p className="mt-3 text-[13px] text-removed" role="alert">
+          {error}
+        </p>
+      )}
+      <p className="mt-4 flex items-center gap-1.5 border-t border-border pt-3 text-[12.5px] text-muted-foreground">
+        <ShieldCheck className="size-3.5 shrink-0 text-added" aria-hidden="true" />
+        People with Full access to {info.name} change this, and {org ? `${org.name}’s` : 'the organization’s'} audit log keeps each change and each answer. No AI tool can.
+      </p>
+    </SettingsCard>
   );
 }
 
@@ -165,6 +246,9 @@ function Ais({ info, card }: { info: RepoInfo; card: NotebookCard }) {
         ))}
       </fieldset>
       {already && <p className="mt-3 text-[12.5px] leading-snug text-muted-foreground">{already}</p>}
+      {card.review && shown !== 'read' && (
+        <p className="mt-3 text-[12.5px] leading-snug text-muted-foreground">Under Review, AIs’ commits here already wait for someone who can review them, whatever this says.</p>
+      )}
       {error && (
         <p className="mt-3 text-[13px] text-removed" role="alert">
           {error}

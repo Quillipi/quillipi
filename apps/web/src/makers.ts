@@ -59,13 +59,15 @@ export function othersThan(owner: Maker, makers: readonly Maker[], me?: string):
 }
 
 /**
- * Who a commit credits, in the History list's words: who made it, and the other AIs whose changes it
- * holds. An AI's commit is authored by the person it works for (since 0.8.0), so someone else's AI's
+ * Who a commit credits, in the History list's words: who made it, the other AIs whose changes it holds,
+ * and since 0.13.0 the other people, and who approved it when it waited for review; the person looking
+ * is "you". An AI's commit is authored by the person it works for (since 0.8.0), so someone else's AI's
  * goes with their name (since 0.11.0): "Codex (Ravi Rao)".
  */
-export function creditOf(commit: CommitSummary, person: string): { who: string; agent: boolean; others: string[] } {
+export function creditOf(commit: CommitSummary, person: string): { who: string; agent: boolean; others: string[]; people: string[]; reviewedBy?: string } {
   const who = commit.agent ? commitAi(commit.agent, commit.author, person) : commit.author === person ? 'You' : commit.author;
-  return { who, agent: commit.agent !== undefined, others: commit.coAgents ?? [] };
+  const named = (name: string) => (name === person ? 'you' : name);
+  return { who, agent: commit.agent !== undefined, others: commit.coAgents ?? [], people: (commit.coAuthors ?? []).map(named), ...(commit.reviewedBy ? { reviewedBy: named(commit.reviewedBy) } : {}) };
 }
 
 /**

@@ -44,7 +44,7 @@ vi.stubGlobal('window', page);
 vi.stubGlobal('document', view);
 vi.stubGlobal('WebSocket', FakeSocket);
 vi.stubGlobal('location', new URL('https://quillipi.example/n/plan'));
-const { AnswerError, LibraryLive, Live, untilAnswered } = await import('../src/api');
+const { AnswerError, LibraryLive, Live, NO_ANSWER, api, untilAnswered } = await import('../src/api');
 const { drafts } = await import('../src/editor/drafts');
 
 /** Every connection a test opened, closed after it, so none hears the next test's events. */
@@ -286,6 +286,17 @@ describe('a call tried until Quillipi answers', () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await expect(answer).resolves.toBe('info');
     expect(tries).toEqual([0, 500, 1_500, 3_500, 7_500, 15_500]);
+  });
+
+  it('says in plain words that Quillipi couldn’t be reached, which is no answer, and leaves a call given up as it was', async () => {
+    const failing = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')));
+    vi.stubGlobal('fetch', failing);
+    const failure = await api.home().catch((error: unknown) => error);
+    expect(failure).toMatchObject({ message: NO_ANSWER });
+    expect(failure).not.toBeInstanceOf(AnswerError);
+    const givenUp = new DOMException('Aborted.', 'AbortError');
+    failing.mockImplementation(() => Promise.reject(givenUp));
+    expect(await api.home().catch((error: unknown) => error)).toBe(givenUp);
   });
 
   it('ends at an answer, even an error', async () => {

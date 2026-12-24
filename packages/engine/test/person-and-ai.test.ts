@@ -481,7 +481,7 @@ describe('the AI is told what the person did to its work', () => {
     expect(reply).not.toContain('undid');
   });
 
-  it('when he rejects its changes held for review', async () => {
+  it('when he sends back its commit that waited for review, and takes it out of the text', async () => {
     const { engine, windows, ids } = await planned();
     const LONG = 'Quillipi keeps notebooks that people and AIs write together, with every change committed.';
     windows[0]!.type(ids.intro, LONG);
@@ -490,9 +490,12 @@ describe('the AI is told what the person did to its work', () => {
     vi.advanceTimersByTime(5000);
     await runTool(engine, CLAUDE, 'patch', { path: 'plan', visit: 'vcla1', ops: [{ op: 'delete', id: ids.intro, base: blockHash(now(engine, ids.intro)!) }] });
     expect(await runTool(engine, CLAUDE, 'commit', { message: 'Cut the intro', visit: 'vcla1' })).toMatch(/held the changes to plan/);
-    engine.rejectHeld(0);
+    await engine.sendBack(engine.info().waiting![0]!.id, 1, { takeOut: true });
     expect(textNow(engine, ids.intro)).toBe(LONG);
-    expect(await nextReply(engine, CLAUDE, 'vcla1')).toContain(`Karan rejected your changes held for review in plan ^${ids.intro}.`);
+    const reply = await nextReply(engine, CLAUDE, 'vcla1');
+    expect(reply).toContain('Karan sent back your commit "Cut the intro" without a note. Its changes are out of the text again.');
+    // Told once, not again as a change of its undone.
+    expect(reply).not.toContain('took them out');
   });
 
   it('when he undoes its commit, in the chat that made it', async () => {

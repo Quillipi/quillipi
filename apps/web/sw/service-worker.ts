@@ -49,8 +49,9 @@ export function planFor(request: { method: string; url: string; mode: string }, 
 
 /**
  * Whether an address is one of the app's pages, as the app's router reads addresses (router.ts):
- * Home, Agents, a notebook, a folder in it, a section, Recently deleted. Only these are taken over,
- * so a page the Worker answers, such as sign-in, always comes from the Worker.
+ * Home, Agents, a notebook, a folder in it, a section, its settings, a commit to review, Recently
+ * deleted. Only these are taken over, so a page the Worker answers, such as sign-in, always comes from
+ * the Worker.
  */
 export function isAppPage(pathname: string): boolean {
   const [first, ...more] = pathname.split('/').filter(Boolean);
@@ -65,11 +66,12 @@ export function isAppPage(pathname: string): boolean {
   return what === 'n' && isNotebookPage(rest);
 }
 
-/** A notebook's part of a page's address: its name, then a folder or a section. */
+/** A notebook's part of a page's address: its name, then a folder, a section, a commit to review (since 0.13.0) or its settings, which were left to the network until then. */
 function isNotebookPage([id, kind, ...rest]: string[]): boolean {
   if (!id) return false;
   if (!kind) return true;
-  return (kind === 'f' && rest.length > 0) || (kind === 's' && rest.length === 1);
+  if (kind === 'settings') return !rest.length;
+  return (kind === 'f' && rest.length > 0) || ((kind === 's' || kind === 'review') && rest.length === 1);
 }
 
 /** Sets the worker up in its scope: the service worker's own global, or a stand-in in tests. */

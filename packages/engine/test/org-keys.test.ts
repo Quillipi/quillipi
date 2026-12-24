@@ -99,17 +99,18 @@ describe('an AI that works for an organization', () => {
     expect(commit.mock.calls.at(-1)![2]).toEqual({ name: 'Karan', email: KARAN.email });
   });
 
-  it('has its held commits wait for someone who can review them, who approves them as the organization’s', async () => {
+  it('has its commits wait for someone who can review them, who approves them as the organization’s', async () => {
     const { engine, store } = await room();
     const commit = vi.spyOn(store, 'commit');
     await edit(engine, N8N, 'plan0000', 'Open in Pune first.');
     const own = await runTool(engine, N8N, 'commit', { message: 'Pune', visit: 'vbot1' }, { mode: 'review' });
     expect(own).toContain('⏸ held the changes to plan for review: every commit of yours here waits for someone in Acme who can review it');
-    expect(engine.uncommittedLine('plan', N8N)).toContain('held for review by someone who can review it');
+    expect(engine.uncommittedLine('plan', N8N)).toContain('waits for review');
     // Nobody's own to approve with Can edit alone.
-    expect(engine.heldIsTheirs(0, PRIYA)).toBe(false);
-    expect(engine.heldIsTheirs(0, KARAN)).toBe(false);
-    await engine.approveHeld(0, KARAN);
+    const { id } = engine.info(KARAN).waiting![0]!;
+    expect(engine.isTheirsWaiting(id, PRIYA)).toBe(false);
+    expect(engine.isTheirsWaiting(id, KARAN)).toBe(false);
+    await engine.approve(id, 1, KARAN);
     expect(commit.mock.calls.at(-1)![2]).toEqual({ name: 'Acme', email: ACME.email });
 
     // Under the organization's rule, it waits for someone who can review it, never a person of its own.

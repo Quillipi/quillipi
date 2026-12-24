@@ -119,10 +119,10 @@ describe('engine', () => {
     const reply = await runTool(engine, AGENT, 'commit', { message: 'Plan the launch video' });
     expect(reply).toContain('⏸ held the changes to overview');
     expect(reply).not.toContain('committed');
-    expect(engine.info().held).toHaveLength(1);
+    expect(engine.info().waiting).toHaveLength(1);
     expect(engine.pending().find((change) => change.key === 'bbbbbbbb')).toMatchObject({ by: ['person'], included: true, held: false });
 
-    engine.rejectHeld(0);
+    await engine.sendBack(engine.info().waiting![0]!.id, 1, { takeOut: true });
     expect(engine.section('overview')!.blocks.map((block) => block.text)).toEqual(['Memedeck', LONG, 'Short note, edited by Karan.']);
     await engine.flush();
     expect(git(dir, 'log', '--format=%s')).toBe('Base\nStart memedeck');

@@ -224,7 +224,7 @@ describe('the AIs at work in an organization', () => {
 
 describe('the library’s storage 6 (0.11.0)', () => {
   it('opens a library 0.10.3 kept, changing nothing in it, and 0.10.3 then refuses it', async () => {
-    expect(LIBRARY_STORAGE).toBe(6);
+    expect(LIBRARY_STORAGE).toBe(7);
     const sql = nodeSql();
     const make = () => new Library(sql, { rooms: { create: async () => 'made', adopt: async () => '' } });
     const before = make();
@@ -235,10 +235,10 @@ describe('the library’s storage 6 (0.11.0)', () => {
     sql.exec("UPDATE settings SET value = '5' WHERE key = 'storage'");
     const library = make();
     library.keepSettings(SETTINGS);
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('6');
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('7');
     expect(library.orgsOf(OWNER)[0]!.ai).toEqual({ mode: 'edit', keys: true });
     expect(library.cards().map((card) => card.id)).toEqual(['acme-roadmap']);
     // 0.10.3 reads up to 5, so it changes nothing in this library.
-    expect(() => claimStorage(sql, 'settings', 5, 'Quillipi’s library')).toThrow('Quillipi’s library was saved by a newer Quillipi (storage version 6; this one reads up to 5).');
+    expect(() => claimStorage(sql, 'settings', 5, 'Quillipi’s library')).toThrow('Quillipi’s library was saved by a newer Quillipi (storage version 7; this one reads up to 5).');
   });
 });

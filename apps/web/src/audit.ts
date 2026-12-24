@@ -4,8 +4,9 @@
  * see each notebook, the Members' rules and archiving; since 0.10.2 Guests; since 0.10.3 deleting,
  * restoring and, by Quillipi itself, erasing; since 0.11.0 the rules for AIs, a notebook's own rule
  * for AIs and the instructions for every notebook; since 0.11.2 the organization's own keys, made,
- * renamed, changed and deleted, and a plain sentence for any entry a later release wrote. Pure, so it
- * is tested without a browser.
+ * renamed, changed and deleted, and a plain sentence for any entry a later release wrote; since 0.13.0
+ * whose commits need review in a notebook, and each waiting commit a person approved or sent back.
+ * Pure, so it is tested without a browser.
  */
 import {
   AI_RULE_WORDS,
@@ -15,12 +16,14 @@ import {
   MEMBERS_WORDS,
   NOTEBOOK_RULE_WORDS,
   ORG_KEY_MODE_WORDS,
+  REVIEW_WORDS,
   ROLE_WORDS,
   type OrgRole,
   isAiMode,
   isLevel,
   isMembersGet,
   isNotebookAiRule,
+  isReviewRule,
 } from '@inklog/core';
 
 /**
@@ -125,6 +128,13 @@ export function auditWhat(entry: AuditEntry, me?: string, org?: string): string 
       return `changed the notebooks ${name} may use to ${keyNotebooks(entry.notebooks, org)}, was ${keyNotebooks(entry.wasNotebooks, org)}`;
     case 'org key deleted':
       return `deleted ${keyOf(org)} ${name}; it stopped at once`;
+    // Review (since 0.13.0)
+    case 'notebook review rule':
+      return `changed whose commits need review in ${name} to ${reviewWords(entry.now)}, was ${reviewWords(entry.was)}`;
+    case 'commit approved':
+      return `approved ${commitWords(entry)}${entry.commit?.number ? ` as #${entry.commit.number}` : ''}`;
+    case 'commit sent back':
+      return `sent back ${commitWords(entry)}${entry.commit?.note ? `: “${entry.commit.note}”` : ''}`;
     // An entry a later Quillipi wrote, which this one can't word, as after going back to an earlier release.
     default:
       return 'made a change that this version of Quillipi can’t describe';
@@ -173,6 +183,17 @@ function aiModeWords(value: string | undefined): string {
 
 function notebookRuleWords(value: string | undefined): string {
   return isNotebookAiRule(value) ? NOTEBOOK_RULE_WORDS[value].name : 'as the organization’s';
+}
+
+/** Whose commits need review, in a sentence: "nobody’s", "AIs’", "everyone’s". */
+function reviewWords(value: string | undefined): string {
+  if (isReviewRule(value)) return value === 'ais' ? REVIEW_WORDS.ais.name : REVIEW_WORDS[value].name.toLowerCase();
+  return value === undefined || value === 'none' ? REVIEW_WORDS.none.name.toLowerCase() : value;
+}
+
+/** A commit that waited for review, by whom and where: "“Set the Team price” by Codex (Ravi Rao) in Roadmap". */
+function commitWords(entry: AuditEntry): string {
+  return `“${entry.commit?.message ?? ''}” by ${entry.commit?.by ?? 'someone'} in ${entry.name ?? 'a notebook'}`;
 }
 
 /** What everyone in an organization gets in a notebook, as Share says it: "Can edit", "No access". */

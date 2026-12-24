@@ -30,28 +30,28 @@ export function SettingsTabs<T extends string>({ tabs, shown, onChoose }: { tabs
 /**
  * The tab a Settings page shows, kept in its address's hash, such as #access, so a link, a reload or
  * a changed hash opens it; the first tab has none. Choosing one replaces the address, adding no step
- * to Back.
+ * to Back. The name is what is kept, not the tab it found: a notebook's Review tab is there only once
+ * the notebook's card is in, and a link to it opens it then (since 0.13.0).
  */
 export function useSettingsTab<T extends string>(tabs: readonly { tab: T }[]): [T, (tab: T) => void] {
-  const [tab, setTab] = useState<T>(() => tabFromHash(tabs));
+  const [named, setNamed] = useState(() => location.hash.slice(1));
   useEffect(() => {
-    const follow = () => setTab(tabFromHash(tabs));
+    const follow = () => setNamed(location.hash.slice(1));
     addEventListener('hashchange', follow);
     return () => removeEventListener('hashchange', follow);
-  }, [tabs]);
+  }, []);
   const choose = (next: T) => {
-    setTab(next);
+    setNamed(next);
     history.replaceState(null, '', next === tabs[0]!.tab ? location.pathname : `#${next}`);
   };
-  return [tab, choose];
+  return [tabNamed(tabs, named), choose];
 }
 
-function tabFromHash<T extends string>(tabs: readonly { tab: T }[]): T {
-  const named = location.hash.slice(1);
+/** The tab a hash names, or the first when it names none of them. */
+export function tabNamed<T extends string>(tabs: readonly { tab: T }[], named: string): T {
   return tabs.find(({ tab }) => tab === named)?.tab ?? tabs[0]!.tab;
 }
 
-/** One subject of a Settings page: its title, a line saying what it is for, an action at its corner, and its controls. */
 /**
  * A choice shown as made at once, its saving after (since 0.11.0): each change is sent once the one
  * before it is answered, worked out from the choice as last made, so quick clicks never undo each
@@ -80,6 +80,7 @@ export function useChosen<T>(saved: T): { shown: T; error?: string; choose(next:
   return { shown: chosen ? chosen.value : saved, ...(error ? { error } : {}), choose };
 }
 
+/** One subject of a Settings page: its title, a line saying what it is for, an action at its corner, and its controls. */
 export function SettingsCard({ title, text, children, danger = false, action }: { title: string; text?: ReactNode; children?: ReactNode; danger?: boolean; action?: ReactNode }) {
   return (
     <section aria-label={title} className={cn('rounded-[20px] border p-5 max-md:p-4', danger ? 'border-removed/25' : 'border-border')}>

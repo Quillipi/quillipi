@@ -307,8 +307,8 @@ describe('the upgrade from 0.8.2', () => {
     expect(library.cardsFor(OWNER)).toEqual([{ ...old, space: { kind: 'person', id: OWNER }, name: 'inklog', address: 'inklog', access: { level: 'full', people: 0 } }]);
     library.keepSettings(SETTINGS);
     expect(library.card('inklog')).toEqual({ ...old, space: { kind: 'person', id: OWNER }, name: 'inklog' });
-    // 0.9.0 left the storage version at 2; 0.9.1 raised it to 3 when people could join (join.test.ts), 0.10.0 to 4 (access.test.ts), 0.10.2 to 5 (guests.test.ts) and 0.11.0 to 6 (ai-rules.test.ts).
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('6');
+    // 0.9.0 left the storage version at 2; 0.9.1 raised it to 3 when people could join (join.test.ts), 0.10.0 to 4 (access.test.ts), 0.10.2 to 5 (guests.test.ts), 0.11.0 to 6 (ai-rules.test.ts) and 0.13.0 to 7 (review.test.ts).
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('7');
   });
 });
 

@@ -1099,3 +1099,49 @@ del {
     animation: ai-still 4s step-end !important;
   }
 }
+
+/*
+ * What a waiting commit changes, on its review page (since 0.13.0): blocks drawn as the page draws them
+ * (components/BlockView.tsx), but without an editor, a little smaller, and each on its own.
+ */
+.review-text .ProseMirror {
+  min-height: 0;
+  font-size: 16px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.review-text .ProseMirror > :first-child {
+  margin-top: 0;
+}
+
+.review-text .ProseMirror > :last-child {
+  margin-bottom: 0;
+}
+
+.review-text .ProseMirror h1 {
+  font-size: 1.5rem;
+}
+
+.review-text .ProseMirror h2 {
+  font-size: 1.25rem;
+}
+
+.review-text .ProseMirror h3 {
+  font-size: 1.1rem;
+}
+
+.review-text .figure {
+  max-width: 100%;
+  margin: 0.2em 0 0.4em;
+}
+
+.review-text .ProseMirror table {
+  overflow-wrap: break-word;
+}
+
+.review-address {
+  font: 0.8em var(--mono);
+  word-break: break-all;
+}

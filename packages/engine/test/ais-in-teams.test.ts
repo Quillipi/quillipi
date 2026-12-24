@@ -76,9 +76,9 @@ describe('AIs named with their person, for the app', () => {
     const reply = await runTool(engine, PRIYAS_GPT, 'commit', { message: 'Pune', visit: 'vgpt1' }, { mode: 'review' });
     // Priya reviews her own AI's commits, not the Quillipi's owner (since 0.11.0; before, Karan).
     expect(reply).toContain("⏸ held the changes to plan for Priya to review: every commit of yours here waits for Priya's review");
-    expect(engine.info(PRIYA).held[0]).toMatchObject({ agent: 'ChatGPT' });
-    expect(engine.info(PRIYA).held[0]!.others).toBeUndefined();
-    expect(engine.info(KARAN).held[0]).toMatchObject({ agent: 'ChatGPT (Priya)', others: true });
+    expect(engine.info(PRIYA).waiting![0]).toMatchObject({ by: { kind: 'agent', name: 'ChatGPT', of: { id: PRIYA.id } }, yours: true, ai: true });
+    expect(engine.info(KARAN).waiting![0]).toMatchObject({ by: { kind: 'agent', name: 'ChatGPT (Priya)' } });
+    expect(engine.info(KARAN).waiting![0]!.yours).toBeUndefined();
   });
 });
 
@@ -116,7 +116,7 @@ describe('AIs named with their person, for other AIs', () => {
     await edit(engine, PRIYAS_GPT, 'plan0000', 'Open in Pune first.');
     const reply = await runTool(engine, PRIYAS_GPT, 'commit', { message: 'Pune', visit: 'vgpt1' }, { mode: 'review', limits: ['org'], org: 'Acme', address: 'acme/roadmap' });
     expect(reply).toContain('⏸ held the changes to plan for review: every AI commit here waits under Acme’s rule for AIs, until Priya or someone who can review it approves');
-    expect(engine.info(PRIYA).held[0]!.reasons[0]).toBe('waits for review under Acme’s rule for AIs');
+    expect(engine.info(PRIYA).waiting![0]!.reasons).toEqual(['waits for review under Acme’s rule for AIs']);
   });
 });
 

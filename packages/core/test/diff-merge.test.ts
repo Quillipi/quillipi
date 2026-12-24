@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Block } from '../src/blocks.js';
-import { countChanges, diffBlocks, wordDiff } from '../src/diff.js';
+import { countChanges, diffBlocks, inlineDiff, lineDiff, wordDiff } from '../src/diff.js';
 import { mergeBlocks } from '../src/merge.js';
 import { removalKey, stagedBlocks } from '../src/partial.js';
 import { seeded } from './random.js';
@@ -101,5 +101,46 @@ describe('stagedBlocks', () => {
       expect(stagedBlocks(base, next, () => true)).toEqual(next);
       expect(stagedBlocks(base, next, () => false)).toEqual(base);
     }
+  });
+});
+
+describe('inlineDiff, for a reviewer (0.13.0)', () => {
+  const read = (before: string, after: string) =>
+    inlineDiff(before, after).map(({ kind, text, marks, href }) => `${kind === 'same' ? '' : kind === 'added' ? '+' : '-'}${text}${marks.length ? `{${marks.join()}}` : ''}${href ? `<${href}>` : ''}`);
+
+  it('marks the words that changed, and reads words replaced side by side as one replacement', () => {
+    expect(read('Open in Mumbai first.', 'Open in Pune first.')).toEqual(['Open in ', '-Mumbai', '+Pune', ' first.']);
+    expect(read('We open in Navi Mumbai first.', 'We open in New Delhi first.')).toEqual(['We open in ', '-Navi Mumbai', '+New Delhi', ' first.']);
+    // A word taken out beside one replaced stays apart from it: the space between them is in both.
+    expect(read('One two three', 'One 2')).toEqual(['One ', '-two three', '+2']);
+    expect(read('', 'New words')).toEqual(['+New words']);
+    expect(read('Old words', '')).toEqual(['-Old words']);
+    expect(read('Same', 'Same')).toEqual(['Same']);
+  });
+
+  it('shows what only looks different: a word made bold, and a link whose words stay but whose address changes', () => {
+    expect(read('Pay **now** please', 'Pay now please')).toEqual(['Pay ', '-now{bold}', '+now', ' please']);
+    expect(read('Read [the terms](https://acme.in/terms) first', 'Read [the terms](https://elsewhere.example/terms) first')).toEqual([
+      'Read ',
+      '-the terms<https://acme.in/terms>',
+      '+the terms<https://elsewhere.example/terms>',
+      ' first',
+    ]);
+  });
+
+  it('compares two very long texts without stalling, as one replacement', () => {
+    const long = (word: string) => Array.from({ length: 3000 }, (_, index) => `${word}${index}`).join(' ');
+    const started = Date.now();
+    const parts = inlineDiff(long('a'), long('b'));
+    expect(parts.map((part) => part.kind)).toEqual(['removed', 'added']);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+});
+
+describe('lineDiff', () => {
+  it('goes line by line, for code', () => {
+    expect(lineDiff('a\nb\nc', 'a\nB\nc\nd').map(({ kind, text }) => `${kind} ${text}`)).toEqual(['same a', 'removed b', 'added B', 'same c', 'added d']);
+    expect(lineDiff('', 'x')).toEqual([{ kind: 'removed', text: '' }, { kind: 'added', text: 'x' }]);
+    expect(lineDiff('x', 'x')).toEqual([{ kind: 'same', text: 'x' }]);
   });
 });

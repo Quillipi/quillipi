@@ -88,13 +88,21 @@ own that nobody else sees, and connect their own AIs, which work as them. You ch
 person's role, and removing someone stops them and their AIs at once. Teams is free during early
 access, for up to 10 people in each organization.
 
-**Share**, at the top of every notebook, says who can see it and what each may do: **Can view**,
-**Can edit** (their own work), **Can review** (anyone's work) or **Full access** (also its
-settings and who can see it). Everyone in the organization gets what the notebook gives them,
-and you can give someone more, or keep a notebook to its Owners and Admins and the people you add.
-Their AIs never do more than they may, and a change reaches their open pages and AIs at once. In
-the organization's **Settings → Notebooks** you choose what new notebooks give everyone, and
-whether Members make notebooks; in **People**, whether they invite people too.
+**Share**, at the top of every notebook (on a phone, in the list the open section's name opens), says
+who can see it and what each may do: **Can view**, **Can edit** (their own work), **Can review**
+(anyone's work) or **Full access** (also its settings and who can see it). Everyone in the
+organization gets what the notebook gives them, and you can give someone more, or keep a notebook to
+its Owners and Admins and the people you add. Their AIs never do more than they may, and a change
+reaches their open pages and AIs at once. In the organization's **Settings → Notebooks** you choose
+what new notebooks give everyone, and whether Members make notebooks; in **People**, whether they
+invite people too.
+
+**Review**: in a notebook's **Settings → Review** you choose whose commits need review: nobody's, AIs',
+or everyone's who can edit but not review. Such a commit waits, exactly as it was asked for, and
+someone who can review it reads every change on a page of its own, then approves it or sends it back
+with a note, which its writer sees in History and an AI reads in its next reply. The bell, Home's
+**Needs review** and the notebook's History lead there. Whoever asked can take it back, or ask again
+with newer words. An approved commit stays its writer's and says who reviewed it, on GitHub too.
 
 **Guests**: type someone's GitHub username in a notebook's **Share** to share it with them from
 outside your organization. They join as a Guest who sees only the notebooks shared with them, at
@@ -205,47 +213,47 @@ credentials or an environment variable, never in a notebook or a chat.
   30 quiet minutes the AI is marked "chat idle". Pressing a change shows it in the text. An AI's
   row has a ··· menu with **Undo its changes**: a card first says, paragraph by paragraph, what goes
   back, and where you or another AI wrote in a paragraph too, only that AI's own words come out.
-- **The history** under it shows every commit, newest first: a dot for yours, an orange diamond
-  for an AI's, hollow until GitHub has it, and who made it, with every other AI whose changes it
-  holds ("✦ ChatGPT, with Claude"). Click one to see what it touched, view that version,
-  compare it with now, or **undo that commit**, which turns its changes back into uncommitted
-  changes for you to look over and commit.
+- **The history** under it shows every commit, newest first: a dot for yours, an orange diamond for
+  an AI's, hollow until GitHub has it, and who made it, with every other AI whose changes it holds
+  ("✦ ChatGPT, with Claude"), and a green tick when someone reviewed it. Click one to see who made
+  and reviewed it and what it touched, view that version, compare it with now, or **undo that
+  commit**, which turns its changes back into uncommitted changes for you to look over and commit.
 - **File** shows the section exactly as stored on disk. **AI view** shows exactly what an agent
   reads.
 - **Offline:** what you write without a connection is kept on your device and saved the moment
   Quillipi can be reached, merged with whatever changed meanwhile. If the page closes first, as a
   phone's does when it frees an app left in the background, your words come back the next time
   you open that section, and a line says so.
-- **Agent safety:** if an agent's commit would delete a long paragraph or cut one by more than
-  40%, it waits for you at the top of the History panel, where you can approve or undo it.
-  Agents leave alone any paragraph you are typing in, and for a few seconds after. If an AI's edit
-  of your paragraph still gets in (you were offline, or it came a moment before you started),
-  your save merges it word by word; where you both changed the same words, yours stay and the
-  AI's version is kept for you, under a paperclip in the margin, to use, merge in or dismiss, and
-  the AI is told. Two of your windows meet the same way. Each AI commits
-  only the changes it made last, as they were when it asked: another AI's unfinished work, and
-  anything changed while a commit waits its turn, stays uncommitted under its maker's name, and a
-  paragraph you changed too waits for you. A commit credits every AI whose changes it holds, in
-  `InkLog-Co-Agent` lines that GitHub shows too. Two chats of one app are told apart too: each
-  chat gets its own visit from `map` and commits only its own work, and an AI is told when others
-  changed a section it read, or committed its changes. When two AIs edit one paragraph at once,
-  edits to different words are merged; edits to the same words are refused with who changed
-  them, what they changed and the text now, so the second AI redoes only that edit. A call an app
-  sends twice, such as after a timeout, is applied once.
+- **Agent safety:** if an agent's commit would delete a long paragraph or cut one by more than 40%,
+  it waits for you at the top of the History panel, which opens it on a page with every change, to
+  approve or send back. Agents leave alone any paragraph you are typing in, and for a few seconds
+  after. If an AI's edit of your paragraph still gets in (you were offline, or it came a moment
+  before you started), your save merges it word by word; where you both changed the same words,
+  yours stay and the AI's version is kept for you, under a paperclip in the margin, to use, merge in
+  or dismiss, and the AI is told. Two of your windows meet the same way. Each AI commits only the
+  changes it made last, as they were when it asked: another AI's unfinished work, and anything
+  changed while a commit waits its turn, stays uncommitted under its maker's name, and a paragraph
+  you changed too waits for you. A commit credits every AI whose changes it holds, in
+  `InkLog-Co-Agent` lines that GitHub shows too. Two chats of one app are told apart too: each chat
+  gets its own visit from `map` and commits only its own work, and an AI is told when others changed
+  a section it read, or committed its changes. When two AIs edit one paragraph at once, edits to
+  different words are merged; edits to the same words are refused with who changed them, what they
+  changed and the text now, so the second AI redoes only that edit. A call an app sends twice, such
+  as after a timeout, is applied once.
 - **Many AIs at once:** each AI sees who else is at work and where (`here now:` in `map`), which
   blocks are uncommitted and who made them (in `read`, and with `who: true` who last committed each
   block), and what changed since its last visit by who made it (`changes`). When two AIs keep
   undoing each other's change to a paragraph, it is held for AIs for 10 minutes, with a ⏸ beside it
   and a note in the bell; you can still edit it. One AI app may make at most 60 writing calls a
   minute and change 2,000 blocks an hour in a notebook, so a runaway agent can't flood it.
-- **What each AI may do:** every AI app and access key has a mode, **Read and write** (the
-  default), **Commits wait for you** (it edits, and every commit it makes waits for your review in
-  History) or **Read only** (it gets only the tools that read), and the notebooks it may use: all
-  of them, new ones too, or only those you tick, the only ones it is told of. You choose the mode
-  when an app connects, and both on the Agents page, from the chip on its row; it applies from the
-  AI's next call, and no AI tool can change it. The Agents page lists every change, and the bell
-  rings when an AI connects or a key is made. On Cloudflare's free plan, Connected AIs warns when
-  your AIs' sign-ins near the day's Workers KV limits.
+- **What each AI may do:** every AI app and access key has a mode, **Read and write** (the default),
+  **Commits wait for you** (it edits, and every commit it makes waits for your review, as one commit
+  on a page of its own) or **Read only** (it gets only the tools that read), and the notebooks it
+  may use: all of them, new ones too, or only those you tick, the only ones it is told of. You
+  choose the mode when an app connects, and both on the Agents page, from the chip on its row; it
+  applies from the AI's next call, and no AI tool can change it. The Agents page lists every change,
+  and the bell rings when an AI connects or a key is made. On Cloudflare's free plan, Connected AIs
+  warns when your AIs' sign-ins near the day's Workers KV limits.
 - **AI instructions:** press AI instructions on a notebook's overview and write how AIs should
   work there, such as "Write completely and correctly. Say what you didn't check." Every agent
   gets them at the top of `map`, the first call of every chat, and again after 30 minutes. No

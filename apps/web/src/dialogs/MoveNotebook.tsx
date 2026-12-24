@@ -9,7 +9,7 @@ import { Check } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../api';
 import { cn } from '../lib/cn';
-import { navigate, notebookOf, parseRoute } from '../router';
+import { inNotebook, navigate, notebookOf, parseRoute } from '../router';
 import { type Here, addressOf, placesToMove, spaceName } from '../spaces';
 import { useShelf } from '../store';
 import { Button } from '../ui/Button';
@@ -39,7 +39,7 @@ export function MoveNotebook({ card, onClose }: { card: NotebookCard; onClose():
       const route = parseRoute(location.pathname);
       if (notebookOf(route) === before) {
         const next = addressOf(moved);
-        navigate(route.page === 'section' || route.page === 'notebook' || route.page === 'notebook-settings' ? { ...route, id: next } : route, { replace: true });
+        navigate(inNotebook(route) ? { ...route, id: next } : route, { replace: true });
       }
     } catch (failure) {
       setError((failure as Error).message);

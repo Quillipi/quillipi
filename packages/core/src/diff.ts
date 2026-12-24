@@ -1,5 +1,6 @@
 import { type Block, byId, sameContent } from './blocks.js';
 import { diffCanvas } from './canvas.js';
+import { type Run, parseInline } from './inline.js';
 import { stableStringify } from './stable.js';
 
 export type Change = 'added' | 'modified' | 'moved';
@@ -115,6 +116,72 @@ export function wordDiff(before: string, after: string): DiffPart[] {
     walkCommon(midA, midB, (x, y) => x === y, (kind, i, j) => push(parts, kind, kind === 'added' ? midB[j] : midA[i]));
   }
   push(parts, 'same', a.slice(endA).join(''));
+  return parts;
+}
+
+/** A piece of two inline Markdown texts compared: whether both have it, and its words as they look, a link with its address. */
+export interface InlinePart extends Run {
+  kind: DiffPart['kind'];
+}
+
+/**
+ * Word-level diff of two inline Markdown texts with their formatting (since 0.13.0), for a reviewer: a
+ * word made bold, or a link whose words are the same but whose address isn't, shows as changed too,
+ * which a diff of the words alone would hide. Words replaced side by side read as one replacement.
+ */
+export function inlineDiff(before: string, after: string): InlinePart[] {
+  const tokens = (source: string): Run[] => parseInline(source).flatMap((run) => wordTokens(run.text).map((text) => ({ ...run, text })));
+  const same = (x: Run, y: Run) => x.text === y.text && looksLike(x, y);
+  const [a, b] = [tokens(before), tokens(after)];
+  const groups: { same: Run[]; removed: Run[]; added: Run[] }[] = [];
+  let at = 0;
+  // Each group is what both have, and then what only one of them has.
+  for (const { aStart, aEnd, bStart, bEnd } of hunks(a, b, same)) {
+    groups.push({ same: a.slice(at, aStart), removed: a.slice(aStart, aEnd), added: b.slice(bStart, bEnd) });
+    at = aEnd;
+  }
+  const joined: typeof groups = [];
+  for (const group of groups) {
+    const last = joined.at(-1);
+    const replaces = (each: typeof group) => each.removed.length > 0 && each.added.length > 0;
+    if (last && replaces(last) && replaces(group) && group.same.every((run) => !run.text.trim())) {
+      last.removed.push(...group.same, ...group.removed);
+      last.added.push(...group.same, ...group.added);
+    } else joined.push(group);
+  }
+  const parts: InlinePart[] = [];
+  const add = (kind: InlinePart['kind'], runs: readonly Run[]) => {
+    for (const run of runs) {
+      const last = parts.at(-1);
+      if (last && last.kind === kind && looksLike(last, run)) last.text += run.text;
+      else parts.push({ kind, ...run });
+    }
+  };
+  for (const group of joined) {
+    add('same', group.same);
+    add('removed', group.removed);
+    add('added', group.added);
+  }
+  add('same', a.slice(at));
+  return parts;
+}
+
+function looksLike(x: Run, y: Run): boolean {
+  return x.href === y.href && x.marks.join() === y.marks.join();
+}
+
+/** Line-level diff of two texts, such as code, one part to a line, without its line break (since 0.13.0). */
+export function lineDiff(before: string, after: string): DiffPart[] {
+  const [a, b] = [before.split('\n'), after.split('\n')];
+  const parts: DiffPart[] = [];
+  let at = 0;
+  for (const { aStart, aEnd, bStart, bEnd } of hunks(a, b, (x, y) => x === y)) {
+    for (const text of a.slice(at, aStart)) parts.push({ kind: 'same', text });
+    for (const text of a.slice(aStart, aEnd)) parts.push({ kind: 'removed', text });
+    for (const text of b.slice(bStart, bEnd)) parts.push({ kind: 'added', text });
+    at = aEnd;
+  }
+  for (const text of a.slice(at)) parts.push({ kind: 'same', text });
   return parts;
 }
 

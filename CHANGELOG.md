@@ -4,6 +4,57 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.13.0 (2026-12-25)
+
+**Review** (Teams, step T6a): a notebook can say whose commits need review. Such a commit waits,
+exactly as it was asked for, until someone who can review it reads every change on one page and
+approves it, or sends it back with a note. Nothing to set up. Once 0.13.0 has opened your Quillipi, an
+older version won't open it, since it would let commits in unreviewed: storage goes to version 7 for
+the library and 4 for each notebook.
+
+- **Whose commits need review** is a notebook's to say, in its new **Settings → Review**: nobody's, as
+  until now, AIs', or everyone's who can edit but not review. People with Full access choose, in an
+  organization's notebooks, and it holds from the next commit. People who can review never wait; their
+  AIs still do. Where AIs' commits need review, a person's commit that takes in an AI's work waits too,
+  since it would otherwise be a way around.
+- **A page for each commit that waits** (Karan's choice), with a link of its own: who asks, the
+  message, and every change in one scroll. A few changed words show in place, the old struck through
+  beside the new; a paragraph written anew shows as it was and as it would be; tables, drawings,
+  pictures and code show as they look. A link's new address shows beside it, and a cut is named: "It
+  cuts a paragraph from 60 to 20 words." The card in History, the bell and Home all open the page, and
+  from there you go on to the next that waits for you.
+- **Approve puts in exactly what you read.** Words anyone writes in the same paragraphs meanwhile stay
+  uncommitted, and if the commit was asked again with newer words, the page shows them before you can
+  approve them. Before, words typed after you looked went in too, and a second click could approve the
+  next commit in the list.
+- **Send back, with a note** (Karan's choice): the words stay in the notebook, uncommitted, and the note
+  says what should change. Its writer sees it at the top of History and in the bell. An AI reads it
+  first thing in its next reply: 'Karan Bhutak sent back your commit "Set the Team price": "Use rupees,
+  not dollars."' A tick also takes the changes out of the text; paragraphs that changed again since stay.
+- **Ask for review**: where your commit would wait, the button says so before you press it, and why.
+  Yours waits in History, where you can take it back, or ask again once you changed its paragraphs. An
+  AI that commits again about the same paragraphs adds to its waiting commit. Other work goes on: only
+  the paragraphs in a waiting commit wait.
+- **One commit waits as one.** An AI's commit across three sections was three waiting changes, and three
+  commits once you approved them. Now it is one. AIs set to **Commits wait for you**, and an AI's big
+  cuts, wait the same way and open the same page.
+- **Who made and reviewed a commit** shows in History by name: a green tick on its row, and "Reviewed
+  by" when you open it, with everyone whose work it holds. The commit carries a `Reviewed-by` line, so
+  GitHub has it too, and stays its writer's.
+- **What waits for you** is all the bell, Home's tiles and its **Needs review** count, so a commit only
+  someone else can answer doesn't ring for you. Needs review lists the commits, longest waiting first.
+- An organization's **audit log** keeps each change of the rule, and each commit someone approved or sent
+  back, with the note.
+- A notebook's Settings, and a commit to review, now open offline in the installed app, as its other
+  pages do. When Quillipi can't be reached, a page says so in plain words, no longer "Failed to fetch".
+- On a phone, the bar shows the open section's name again when others are in the notebook. Share made
+  way for it: it is at the end of the list that name opens.
+- An AI can make the very same change again once you took it out. Within 5 minutes its call was taken for
+  a retry and answered "✓ edited", though nothing changed.
+- `/status` says when an older Quillipi was put back over a library a newer one saved; it said "ok".
+- For whoever builds Quillipi from its code: `npm run build` compiles every package each time, so files
+  copied in from a zip are never left out for being older than the last build.
+
 ## 0.12.2 (2026-12-24)
 
 **Following waits for you** (Teams, from the live check of step T5b): while you follow a person or an

@@ -18,6 +18,6 @@ export default defineConfig({
     hookTimeout: 30_000,
     // workers-oauth-provider imports Cloudflare's runtime module, so it goes through the alias above.
     server: { deps: { inline: ['@cloudflare/workers-oauth-provider'] } },
-    include: ['packages/*/test/**/*.test.ts', 'apps/inklog/test/**/*.test.ts', 'apps/cloud/test/**/*.test.ts', 'apps/web/test/**/*.test.ts'],
+    include: ['packages/*/test/**/*.test.ts', 'apps/inklog/test/**/*.test.ts', 'apps/cloud/test/**/*.test.ts', 'apps/web/test/**/*.test.{ts,tsx}'],
   },
 });

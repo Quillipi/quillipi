@@ -123,6 +123,7 @@ export class FakeCloud {
         },
         schedule,
         broadcast: (update, except) => void broadcasts.push({ message: update(owner), except }),
+        reviewed: async (person, answer) => this.library.reviewed(id, person, answer),
         now: this.now,
       });
       room = { host, alarms, broadcasts };
@@ -265,6 +266,8 @@ function libraryStub(library: Library) {
     // AIs in teams (since 0.11.0)
     setAiRules: async (...args: Parameters<Library['setAiRules']>) => library.setAiRules(...args),
     setNotebookAi: async (...args: Parameters<Library['setNotebookAi']>) => library.setNotebookAi(...args),
+    // Review (since 0.13.0)
+    setReview: async (...args: Parameters<Library['setReview']>) => library.setReview(...args),
     orgAis: async (...args: Parameters<Library['orgAis']>) => library.orgAis(...args),
     // An organization's own keys (since 0.11.2)
     makeOrgKey: async (...args: Parameters<Library['makeOrgKey']>) => library.makeOrgKey(...args),

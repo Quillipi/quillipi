@@ -240,7 +240,14 @@ export interface AuditEntry {
     | 'org key renamed'
     | 'org key mode'
     | 'org key notebooks'
-    | 'org key deleted';
+    | 'org key deleted'
+    /**
+     * Since 0.13.0 (T6a): whose commits need review in a notebook (`was` and `now`: `ais`, `everyone` or
+     * `none`), and each commit that waited there and was approved or sent back by a person (`commit`).
+     */
+    | 'notebook review rule'
+    | 'commit approved'
+    | 'commit sent back';
   /** The organization's name, a notebook's title, or since 0.11.2 one of its keys' names, as it was then. */
   name?: string;
   /** For an organization key, the titles of the notebooks it may use then, after and before a change; missing for all of them (since 0.11.2). */
@@ -261,6 +268,8 @@ export interface AuditEntry {
   /** How someone joined: with the invite link, or with an invite for their account, and who sent it. */
   how?: 'link' | 'invite';
   by?: string;
+  /** For a commit that waited for review (since 0.13.0): its message's first line, who asked for it, the number it went in as, and the note it was sent back with. */
+  commit?: { message: string; by: string; number?: number; note?: string };
 }
 
 /** A person in an organization, as its People list shows them (T2b). */

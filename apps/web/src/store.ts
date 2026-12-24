@@ -3,11 +3,30 @@
  * what is shown; it starts afresh whenever another notebook opens. `useShelf` is everything around
  * the notebooks: who is signed in and, in the cloud, the library's cards, kept live.
  */
-import { type Action, type DeletedItem, type HomeData, type Level, type Me, type NotebookCard, type Org, type PeopleNews, type RepoInfo, type RightsChange, type Updates, type WaitingInvite, can } from '@inklog/core';
+import {
+  type Action,
+  type DeletedItem,
+  type HomeData,
+  type Level,
+  type Me,
+  type NotebookCard,
+  type Org,
+  type PeopleNews,
+  type RepoInfo,
+  type ReviewRule,
+  type RightsChange,
+  type Updates,
+  type WaitingCommit,
+  type WaitingInvite,
+  can,
+} from '@inklog/core';
 import type { Closed } from './api';
+import { useMemo } from 'react';
 import { create } from 'zustand';
 import { api } from './api';
 import type { SaveState } from './editor/sync';
+import { keepRule, ruleHere, waitingForYou } from './review';
+import { cardAt } from './spaces';
 import { type Heading, moveTab } from './tree/model';
 
 export type View = 'doc' | 'file' | 'agent';
@@ -132,7 +151,7 @@ export const useApp = create<AppState>()((set, get) => ({
       const ids = new Set(info.sections.map((section) => section.id));
       const tabs = state.tabs.filter((id) => ids.has(id));
       const active = state.active && ids.has(state.active) ? state.active : tabs[0];
-      return { info, infoAt: Date.now(), tabs, active };
+      return { info: keepRule(info, state.info), infoAt: Date.now(), tabs, active };
     }),
   setOnline: (online) => set({ online }),
   open: (id) => set((state) => ({ active: id, tabs: state.tabs.includes(id) ? state.tabs : [...state.tabs, id], viewing: undefined })),
@@ -180,6 +199,21 @@ export function useLevel(): Level {
 /** Whether you may do this in the notebook open now. */
 export function useCan(action: Action): boolean {
   return can(useLevel(), action);
+}
+
+/** Whose commits need review in the notebook open now (since 0.13.0, ruleHere in review.ts); none in a notebook of your own, or on a laptop. */
+export function useReviewRule(): ReviewRule | undefined {
+  const notebook = useApp((state) => state.notebook);
+  const info = useApp((state) => state.info);
+  const card = useShelf((state) => (notebook === undefined ? undefined : cardAt(state.cards, notebook)));
+  return ruleHere(card, info);
+}
+
+/** The commits in the notebook open now that wait for you to answer them, the longest waiting first (since 0.13.0). */
+export function useWaitingForYou(): WaitingCommit[] {
+  const info = useApp((state) => state.info);
+  const rule = useReviewRule();
+  return useMemo(() => (info ? waitingForYou(info, rule) : []), [info, rule]);
 }
 
 // Written only when what is remembered changed, not on every keystroke's save state or scroll.

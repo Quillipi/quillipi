@@ -60,6 +60,10 @@
  *   it works on when whoever made it leaves, stops while the organization is deleted, and goes when
  *   it is erased. A release before 0.11.2 refuses such a key as someone not let in, and lists it
  *   nowhere, so the library's storage stays 6.
+ * - And, since 0.13.0 (step T6a), review: whose commits need review in each of an organization's
+ *   notebooks (core's review.ts), on its card, which the people with Full access to it choose and
+ *   every call to its room carries; and in the organization's audit log each change of that rule, and
+ *   each waiting commit a person approved or sent back.
  * - And, since 0.10.3 (step T3c), deleting: a notebook, by anyone with Full access to it, or an
  *   organization, by its Owners, with its name typed. It leaves the live tables whole, to wait 30
  *   days in Recently deleted (trash.ts), and everyone who could see it loses it at once; the people
@@ -72,6 +76,9 @@ import {
   type AiLimit,
   type HostInstructions,
   type NotebookAiRule,
+  type ReviewRule,
+  firstLine,
+  isReviewRule,
   type OrgAi,
   type OrgAis,
   type OrgInstructions,
@@ -205,9 +212,11 @@ const APP_VISIBILITY_KEY = 'github_app_visibility';
  * a release before it would let every Member see and change a notebook kept from them, so it refuses
  * the library too. 5 (0.10.2) has Guests: a release before it would read a Guest's invite as a
  * Member's, so whoever joined with it would see every notebook open to Members, and would show
- * People to Guests; so it refuses the library too.
+ * People to Guests; so it refuses the library too. 6 (0.11.0) has rules for AIs, which a release
+ * before it would let every AI go past. 7 (0.13.0) has review rules: a release before it would let
+ * the commits that wait for review into the history, so it refuses the library too.
  */
-export const LIBRARY_STORAGE = 6;
+export const LIBRARY_STORAGE = 7;
 
 const DAY_MS = 24 * 60 * 60_000;
 /** The longest name an AI may go by, as an app's name at sign-in is cut to (sign-in.ts). */
@@ -233,6 +242,8 @@ const OLD_NAME_MS = 90 * DAY_MS;
 const MAX_PERSON_NAME = 100;
 /** The most people a notebook's card says have it open (since 0.12.0); its tile on Home shows three. */
 const MAX_HERE_PEOPLE = 20;
+/** The most of a note that went back with a commit the audit log keeps (since 0.13.0). */
+const MAX_LOGGED_NOTE = 200;
 /** Someone with no level here: their pages there close, saying why. */
 type LevelChange = { room: string; person: string; level: Level | undefined };
 /** How long something deleted waits in Recently deleted, and how much longer erasing waits for a push on its way (since 0.10.3). */
@@ -427,6 +438,8 @@ export interface Route {
   mode?: AiMode;
   /** What made it lower than its own mode (since 0.11.0; since 0.10.0 a sentence, for its person's level alone). */
   limits?: AiLimit[];
+  /** The notebook's review rule, when it has one (since 0.13.0): every AI's commit there waits for someone who can review it. */
+  review?: ReviewRule;
   /** The notebook's organization's name, for the sentences that say why (since 0.11.0). */
   org?: string;
 }
@@ -543,6 +556,17 @@ export interface Opened {
   address: string;
   /** What they may do there (since 0.10.0), which the Worker tells the room with every call. */
   level: Level;
+  /** Whose commits need review there, when any do (since 0.13.0), which the room hears the same way. */
+  review?: ReviewRule;
+}
+
+/** A commit that waited for review and a person's answer (since 0.13.0), as its room tells the library: who asked by name, and the number it went in as or the note it was sent back with. */
+export interface ReviewAnswer {
+  how: 'approved' | 'sent-back';
+  message: string;
+  by: string;
+  number?: number;
+  note?: string;
 }
 
 export interface LibraryOptions {
@@ -715,6 +739,7 @@ export class Library {
       ...(withDirectory ? { directory: this.directory(only, person, access) } : {}),
       ...(access && mode ? { actor: access.actor, mode } : {}),
       ...(may && 'limits' in may && may.limits.length ? { limits: may.limits } : {}),
+      ...(this.reviewIn(card) ? { review: this.reviewIn(card) } : {}),
       ...(org ? { org: org.name } : {}),
     };
   }
@@ -749,6 +774,11 @@ export class Library {
   private aiOut(card: NotebookCard, ai: AiWho): 'app' | 'key' | undefined {
     const org = this.orgOf(card);
     return org ? this.aiOutOf(org, ai) : undefined;
+  }
+
+  /** A notebook's review rule, if it has one: only an organization's can (since 0.13.0). */
+  private reviewIn(card: NotebookCard): ReviewRule | undefined {
+    return this.spaceOf(card).kind === 'org' ? card.review : undefined;
   }
 
   /** The organization a notebook is in, if it is in one. */
@@ -1149,6 +1179,44 @@ export class Library {
   }
 
   /**
+   * Says whose commits need review in a notebook (since 0.13.0, core's review.ts), or with null that
+   * nobody's do. Only people with Full access to it, and only in an organization's notebook: in one's
+   * own there is nobody else to review anything, and its rule for AIs has theirs wait for its person.
+   * The room hears it with every call, so it holds from the very next commit; the audit log says so.
+   */
+  setReview(person: string, room: string, rule: ReviewRule | null): NotebookCard {
+    if (rule !== null && !isReviewRule(rule)) throw new UserError('Choose whose commits need review: AIs’, everyone’s, or nobody’s.');
+    const card = this.need(room, person);
+    const org = this.orgOf(card);
+    if (!org) throw new UserError('A notebook of your own is yours alone, so there is nobody else to review it. Its rule for AIs can have their commits wait for you.');
+    if (!this.canManage(person, card)) throw new UserError(`Only people with Full access to ${card.title} change whose commits need review.`);
+    if ((card.review ?? null) === rule) return this.present(card, this.levelOf(person, card)!);
+    const next: NotebookCard = { ...card };
+    if (rule) next.review = rule;
+    else delete next.review;
+    this.save(next);
+    this.orgs.log(org.id, this.auditWho(person), { what: 'notebook review rule', name: card.title, was: card.review ?? 'none', now: rule ?? 'none' });
+    this.options.onChange?.({ type: 'card', card: next });
+    return this.present(next, this.levelOf(person, next)!);
+  }
+
+  /**
+   * A room's word that a person approved a commit that waited for review, or sent it back (since
+   * 0.13.0): an organization's audit log keeps it, since one sent back leaves nothing in History.
+   */
+  reviewed(room: string, person: string, answer: ReviewAnswer): void {
+    const card = this.card(room);
+    const org = card && this.orgOf(card);
+    if (!card || !org) return;
+    const { how, message, by, number, note } = answer;
+    this.orgs.log(org.id, this.auditWho(person), {
+      what: how === 'approved' ? 'commit approved' : 'commit sent back',
+      name: card.title,
+      commit: { message: firstLine(message), by, ...(number ? { number } : {}), ...(note ? { note: firstLine(note, MAX_LOGGED_NOTE) } : {}) },
+    });
+  }
+
+  /**
    * The AIs at work in an organization, for its Settings → AIs (since 0.11.0): its Owners and Admins
    * only. Each of its people's AI apps and access keys that can be used now and may use any of its
    * notebooks, with its person, its app's own name (never a name its person gave it, but a key's
@@ -1543,7 +1611,8 @@ export class Library {
     const who = this.person(person);
     const level = found && this.levelOf(person, found.card);
     if (!found || found.how === 'title' || !who || !level) return undefined;
-    return { room: found.card.id, person: who, address: this.addressOf(found.card), level };
+    const review = this.reviewIn(found.card);
+    return { room: found.card.id, person: who, address: this.addressOf(found.card), level, ...(review ? { review } : {}) };
   }
 
   /**
@@ -2171,7 +2240,8 @@ export class Library {
     const before = this.levelsIn(card);
     const names = this.namesIn(to);
     const name = names.has(this.nameOf(card)) ? notebookId(this.nameOf(card), (candidate) => names.has(candidate)) : this.nameOf(card);
-    const { members: _members, ...rest } = card;
+    // Whose commits need review goes with who can see it (since 0.13.0): it starts again from the new space.
+    const { members: _members, review: _review, ...rest } = card;
     const next: NotebookCard = { ...rest, space: to, name, updatedAt: this.now(), ...(to.kind === 'org' ? { members: this.orgs.record(to.id)?.rules.newNotebooks ?? 'edit', maker: person } : {}) };
     const who = this.auditWho(person);
     this.sql.transaction(() => {

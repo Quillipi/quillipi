@@ -70,6 +70,7 @@ import {
   isLevel,
   isMembersGet,
   isNotebookAiRule,
+  isReviewRule,
 } from '@inklog/core';
 import { library } from './door.js';
 import { withPerson } from './editor-door.js';
@@ -355,6 +356,14 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     const card = await library(env).setNotebookAi(user, decodeURIComponent(aiRule[1]!), rule);
     return json((await library(env).cardsFor(user)).find((each) => each.id === card.id) ?? card);
   }
+  // Whose commits need review in a notebook (since 0.13.0): `ais` or `everyone`, or null for nobody's.
+  const review = /^\/api\/notebooks\/([^/]+)\/review$/.exec(path);
+  if (review && method === 'POST') {
+    const { rule } = await body<{ rule?: unknown }>(request);
+    if (rule !== null && !isReviewRule(rule)) throw new Error('Send the rule as ais or everyone, or null for none.');
+    const card = await library(env).setReview(user, decodeURIComponent(review[1]!), rule);
+    return json((await library(env).cardsFor(user)).find((each) => each.id === card.id) ?? card);
+  }
   // Moving a notebook between the person's spaces (since 0.9.0): `to` is an organization's ID, or null for their own notebooks.
   const move = /^\/api\/notebooks\/([^/]+)\/move$/.exec(path);
   if (move && method === 'POST') {
@@ -510,8 +519,8 @@ async function notebookCall(request: Request, path: string, env: Env, { opened, 
   if (!opened) return json({ error: `No notebook "${parsed.address}".` }, 404);
   const url = new URL(request.url);
   url.pathname = `/api/n/${encodeURIComponent(opened.room)}${parsed.rest}`;
-  // The room hears who it is and their level there from the Worker alone (since 0.10.0 the level too).
-  const answer = await env.NOTEBOOK.get(env.NOTEBOOK.idFromName(opened.room)).fetch(withPerson(new Request(url, request), opened.person, opened.level));
+  // The room hears who it is, their level there and whose commits need review from the Worker alone (since 0.10.0 the level, and since 0.13.0 the rule).
+  const answer = await env.NOTEBOOK.get(env.NOTEBOOK.idFromName(opened.room)).fetch(withPerson(new Request(url, request), opened.person, opened.level, opened.review));
   // The notebook's address now, so the app can put it in the address bar when it came by an older one (since 0.9.1).
   if (answer.status === 101 || opened.address === parsed.address) return answer;
   const moved = new Response(answer.body, answer);

@@ -15,6 +15,7 @@ import {
   type MapFolder,
   type MapSection,
   type PatchOp,
+  type ReviewRule,
   TEXT_TYPES,
   type TextBlockType,
   agentActor,
@@ -262,7 +263,8 @@ export const TOOLS = {
       const heard = engine.heardBy(agent);
       const caller = [
         // Held commits wait for the person the AI works for (since 0.9.1, when there are several), whom the line names (since 0.11.0).
-        youLine(agent, context.offer, modeWords(context.mode, limitNames(engine, agent, context), context.limits, agent.org !== undefined)),
+        youLine(agent, context.offer, modeWords(context.mode, limitNames(engine, agent, context), context.limits, agent.org !== undefined, context.review)),
+        heard.answers,
         heard.line,
         engine.hereNow(agent),
         engine.sinceRead(agent, heard.blocks),
@@ -353,7 +355,7 @@ export const TOOLS = {
   commit: tool({
     title: 'Commit',
     description:
-      "Commit this chat's uncommitted changes with a message that says what changed and why. The person's changes are never included. Deleting a long block, or cutting one by more than 40%, is held for the person to approve.",
+      "Commit this chat's uncommitted changes with a message that says what changed and why. The person's changes are never included. Deleting a long block, or cutting one by more than 40%, waits for the person to approve, as every commit does where commits need review; a later reply says how it was answered.",
     schema: {
       message: z.string().min(1),
       sections: z.array(z.string()).max(MAX_READ).optional().describe('Only these sections, for one commit per task; the folders and order go in only without it'),
@@ -432,6 +434,8 @@ export interface ToolContext {
    * who changes it, in place of pointing to the Agents page.
    */
   limits?: AiLimit[];
+  /** The notebook's own review rule (since 0.13.0, core's review.ts), which has every AI commit wait for someone who can review it, whatever the caller's mode. */
+  review?: ReviewRule;
   /** The notebook's address, as AIs name it, and its organization's name when it is in one: what those sentences name (since 0.11.0). */
   address?: string;
   org?: string;
@@ -488,6 +492,8 @@ export async function runTool(engine: Engine, agent: AgentRef, name: string, arg
     const notice = name === 'map' ? context.notice : undefined;
     // Labels go on lines of their own, after the reply, so no AI copies them into a block. What the
     // person did to this chat's work comes first, and 'since you read' doesn't name those blocks again.
+    // How its commits that waited were answered goes before the reply (since 0.13.0): the chat acts on
+    // that first.
     const heard = name === 'map' ? undefined : engine.heardBy(actor);
     const notes = [
       heard?.line ?? '',
@@ -498,9 +504,10 @@ export async function runTool(engine: Engine, agent: AgentRef, name: string, arg
         ? "note: no visit was passed, so this counts as your app's shared visit v0. Pass visit from map's you: line with every call."
         : '',
     ].filter(Boolean);
-    reply = `${instructions ? `${instructions}\n\n` : ''}${notice ? `${notice}\n` : ''}${reply}${notes.length ? `\n\n${notes.join('\n')}` : ''}`;
+    reply = `${instructions ? `${instructions}\n\n` : ''}${notice ? `${notice}\n` : ''}${heard?.answers ? `${heard.answers}\n\n` : ''}${reply}${notes.length ? `\n\n${notes.join('\n')}` : ''}`;
     if (call && applied) engine.rememberCall(actor, call, reply);
-    ok = true;
+    // A refusal the reply says after something else is still one, for the call log.
+    ok = applied;
     return reply;
   } catch (error) {
     reply = error instanceof Error ? error.message : String(error);
@@ -534,13 +541,14 @@ function mapReads(engine: Engine, args: Record<string, unknown>): string[] {
 
 /**
  * Who made a commit, after its author, for history: the other people it credits (since 0.8.0), then
- * the AI and the other AIs, such as " with Priya (ChatGPT, with Claude via claude.ai)".
+ * the AI and the other AIs, such as " with Priya (ChatGPT, with Claude via claude.ai)"; and who
+ * approved it, when it waited for review (since 0.13.0).
  */
 function madeBy(commit: CommitSummary): string {
   const people = commit.coAuthors?.length ? ` with ${andNames(commit.coAuthors)}` : '';
   const others = commit.coAgents?.length ? `with ${commit.coAgents.join(', ')}` : '';
   const who = [commit.agent, others].filter(Boolean).join(', ');
-  return `${people}${who ? ` (${who})` : ''}`;
+  return `${people}${who ? ` (${who})` : ''}${commit.reviewedBy ? `, reviewed by ${commit.reviewedBy}` : ''}`;
 }
 
 /** Names for a sentence: "Priya", "Priya and Ravi", "Priya, Ravi and Sam". */
@@ -549,10 +557,12 @@ function andNames(names: readonly string[]): string {
 }
 
 /**
- * For an AI whose commits wait (since 0.7.4): every commit it makes, by any tool, is held for review;
- * since 0.11.0 under the rule that holds them, when a rule does rather than its own mode.
+ * For an AI whose commits wait (since 0.7.4): every commit it makes, by any tool, waits for review;
+ * since 0.11.0 under the rule that holds them, when a rule does rather than its own mode; and since
+ * 0.13.0 for someone who can review it, where the notebook's own review rule asks for one.
  */
-function waits(engine: Engine, agent: AgentActor, context: ToolContext): { review?: true; rule?: string } {
+function waits(engine: Engine, agent: AgentActor, context: ToolContext): { review?: true; rule?: string; reviewers?: true } {
+  if (context.review) return { review: true, reviewers: true };
   if (context.mode !== 'review') return {};
   const rule = context.limits?.length ? ruleName(context.limits, limitNames(engine, agent, context)) : '';
   return { review: true, ...(rule ? { rule } : {}) };
@@ -590,9 +600,11 @@ function youLine(agent: AgentActor, offer: string | undefined, mode: string): st
  * its person's level (since 0.10.0), its organization's rule or the notebook's own (since 0.11.0);
  * nothing on the laptop.
  */
-function modeWords(mode: AiMode | undefined, names: LimitNames, limits: readonly AiLimit[] = [], org = false): string {
+function modeWords(mode: AiMode | undefined, names: LimitNames, limits: readonly AiLimit[] = [], org = false, review?: ReviewRule): string {
   const why = limitLine(limits, names);
   if (mode === 'read') return why ? `read only${why.startsWith('since') ? ', ' : ' '}${why}` : 'read only';
+  // The notebook's own review rule (since 0.13.0) asks for someone who can review it, more than any mode does.
+  if (review) return `read and write, commits wait for someone who can review ${names.address}`;
   // An organization key's commits wait for anyone who can review them, since it has no person (since 0.11.2).
   if (mode === 'review') return why ? `read and write, commits wait for review ${why}` : org ? 'read and write, commits wait for review by someone who can review them' : `read and write, commits wait for ${names.person}'s review`;
   return mode === 'edit' ? 'read and write' : '';
@@ -644,7 +656,7 @@ export function mapText(engine: Engine, sinceVisit: string[] = [], notebooks?: N
     entries,
     head: latest && { number: latest.number, author: latest.agent ?? latest.author, at: latest.at },
     uncommitted: info.pending.length,
-    held: info.held.length,
+    held: info.waiting?.length ?? 0,
     sinceVisit,
     ...(notebooks ? { notebooks: notebooksLine(notebooks) } : {}),
     caller,

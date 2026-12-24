@@ -8,16 +8,19 @@
  * measures block positions; the document changes only through those buttons, as the person's
  * own edits.
  */
-import { type Block, type Conflict, type ConflictDetails, type Hold, type PendingChange, diffBlocks, diffCanvas, mergeBlockKeeping, plainText, removalKey, wordDiff } from '@inklog/core';
+import { type Block, type Conflict, type ConflictDetails, type Hold, type PendingChange, diffBlocks, diffCanvas, mergeBlockKeeping, plainText, firstLine, removalKey, wordDiff } from '@inklog/core';
 import type { Editor } from '@tiptap/core';
 import { useEffect, useRef, useState } from 'react';
 import { api, untilAnswered } from '../api';
+import { follow } from '../frame/Rail';
 import { clipLabel, keptWords, withBlock } from '../kept';
 import { aiNames, lastAi, listed, madeBy } from '../makers';
 import { holdSentence, holdWords, holdsNow, nextHoldEnd } from '../news';
+import { href } from '../router';
 import { useApp, useCan } from '../store';
 import { Tooltip } from '../ui/Tooltip';
 import { docToBlocks, showBlocks } from './convert';
+import { TYPE_NAMES } from './names';
 
 type Kind = 'added' | 'modified' | 'moved' | 'removed';
 
@@ -32,22 +35,6 @@ interface MarginMark {
 }
 
 const KIND_NAMES: Record<Kind, string> = { added: 'Added', modified: 'Edited', moved: 'Moved', removed: 'Removed' };
-const TYPE_NAMES: Record<Block['type'], string> = {
-  p: 'Normal text',
-  h1: 'Title',
-  h2: 'Heading',
-  h3: 'Subheading',
-  li: 'Bulleted item',
-  ol: 'Numbered item',
-  task: 'Checklist item',
-  quote: 'Quote',
-  callout: 'Callout',
-  code: 'Code block',
-  hr: 'Divider',
-  table: 'Table',
-  image: 'Image',
-  canvas: 'Drawing',
-};
 
 interface MarginProps {
   editor: Editor;
@@ -412,6 +399,11 @@ function ChangeCard({ mark, before, keys, changes, section, readOnly, onRevert, 
   const change = changes.get(keys[0]);
   const included = keys.every((key) => changes.get(key)?.included ?? true);
   const held = keys.some((key) => changes.get(key)?.held);
+  // The commit it waits in, if it does (since 0.13.0), read and answered on a page of its own.
+  const waits = keys.map((key) => changes.get(key)?.waits).find(Boolean);
+  const waiting = useApp((state) => (waits ? state.info?.waiting?.find((commit) => commit.id === waits) : undefined));
+  const newer = keys.some((key) => changes.get(key)?.newer);
+  const notebook = useApp((state) => state.notebook);
   const me = useApp((state) => state.info?.person.id);
   // Someone else's work goes into a commit only from someone who can review (since 0.10.0).
   const review = useCan('review');
@@ -430,7 +422,16 @@ function ChangeCard({ mark, before, keys, changes, section, readOnly, onRevert, 
         </button>
       </header>
       <ChangeDetails mark={mark} before={before} />
-      {held && <p className="muted">Held for your review. Approve it from Commit.</p>}
+      {held && (
+        <p className="muted">
+          It waits for review{waiting ? ` in “${firstLine(waiting.message, 60)}”` : ''}.{newer && ' It changed again since that was asked for, and those words aren’t in it.'}{' '}
+          {waiting && notebook && (
+            <a href={href({ page: 'review', id: notebook, review: waiting.id })} onClick={follow}>
+              See the commit
+            </a>
+          )}
+        </p>
+      )}
       {change && !held && !included && change.working !== undefined && <p className="muted">{lastAi(change.makers) ?? 'An AI'} is still working here, so it isn’t ticked for your commit yet.</p>}
       {!readOnly && (
         <footer>

@@ -291,7 +291,7 @@ describe('what an AI commits, and what it is told', () => {
   });
 });
 
-describe('risky changes are held per maker', () => {
+describe('risky changes wait, each AI’s apart', () => {
   it('holds only the committing AI’s own changes, with everyone who made them, and approves them as that AI’s commit', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const { store, engine } = await planned();
@@ -303,30 +303,29 @@ describe('risky changes are held per maker', () => {
     expect(await runTool(engine, CLAUDE, 'commit', { message: 'Shorten the members line' })).toBe(
       `⏸ held the changes to overview for Karan to review: cuts ^${long.id} from 21 to 3 words`,
     );
-    expect(engine.info().held).toEqual([
+    expect(engine.info().waiting).toEqual([
       expect.objectContaining({
-        section: 'overview',
-        keys: [long.id],
-        agent: 'Claude via claude.ai',
-        makers: [
-          { kind: 'agent', name: 'ChatGPT' },
-          { kind: 'agent', name: 'Claude via claude.ai' },
-        ],
+        sections: [{ id: 'overview', title: expect.any(String), count: 1 }],
+        by: { kind: 'agent', name: 'Claude via claude.ai' },
+        with: [{ kind: 'agent', name: 'ChatGPT' }],
+        reasons: [`cuts ^${long.id} from 21 to 3 words`],
       }),
     ]);
     // ChatGPT's own line isn't held: it commits it, and hears that its earlier words in the members line wait.
     expect(await runTool(engine, CHATGPT, 'commit', { message: 'Start in Pune' })).toBe(
-      `✓ committed #3: Start in Pune\n1 change you worked on waits for Karan's review: overview ^${long.id}.`,
+      `✓ committed #3: Start in Pune\n1 change you worked on waits for review: overview ^${long.id}. You're told here how it is answered.`,
     );
     // Asked again, Claude hears the same.
     expect(await runTool(engine, CLAUDE, 'commit', { message: 'Shorten the members line' })).toBe(
-      `Nothing of yours to commit.\n1 change you worked on waits for Karan's review: overview ^${long.id}.`,
+      `Nothing of yours to commit.\n1 change you worked on waits for review: overview ^${long.id}. You're told here how it is answered.`,
     );
 
-    expect(await engine.approveHeld(0)).toMatchObject({ number: 4, agent: 'Claude via claude.ai', coAgents: ['ChatGPT'] });
-    expect(await lastMessage(store)).toBe('Shorten the members line\n\nInkLog-Agent: Claude via claude.ai\nInkLog-Co-Agent: ChatGPT');
+    expect(await engine.approve(engine.info().waiting![0]!.id)).toMatchObject({ number: 4, agent: 'Claude via claude.ai', coAgents: ['ChatGPT'], reviewedBy: 'Karan' });
+    expect(await lastMessage(store)).toBe('Shorten the members line\n\nInkLog-Agent: Claude via claude.ai\nInkLog-Co-Agent: ChatGPT\nReviewed-by: Karan <karan@example.com>');
     expect(engine.pending()).toEqual([]);
-    expect(await runTool(engine, CLAUDE, 'map', {})).toContain(`your changes went in #4 by Karan (overview ^${long.id}), crediting you`);
+    // The one that asked hears the answer; the other, where its words went.
+    expect(await runTool(engine, CLAUDE, 'map', {})).toContain('Karan approved your commit "Shorten the members line": it went in as #4.');
+    expect(await runTool(engine, CHATGPT, 'map', {})).toContain(`your changes went in #4 by Karan (overview ^${long.id}), crediting you`);
   });
 });
 

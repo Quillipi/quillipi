@@ -137,7 +137,7 @@ describe('AI text', () => {
       now: Date.now(),
     });
     expect(map).toContain('memedeck · 1 sections · 1 folder · 3 blocks');
-    expect(map).toContain('no commits yet · 2 uncommitted · 1 held for review');
+    expect(map).toContain('no commits yet · 2 uncommitted · 1 commit waits for review');
     expect(map).toContain('\nproduct/ "Product" · 1 section\n');
     expect(map).toContain('\n  sound "Sound intelligence" · 3 blocks');
     expect(map).toContain('terms: Sound Intelligence');

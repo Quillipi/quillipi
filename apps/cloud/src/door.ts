@@ -126,19 +126,20 @@ export function library(env: Env) {
  * to the door, not to the tool. A caller from the door is made an actor by the library, in the same
  * call that finds the notebook and says what the caller may do now; the dev routes name an agent
  * themselves. A caller that may only read runs only the tools that read, and the room is told its
- * mode too, so it refuses the others itself and holds every commit of one whose commits wait.
+ * mode too, so it refuses the others itself and has every commit of one whose commits wait do so, as
+ * it has every AI's where the notebook's own review rule says so (since 0.13.0).
  */
 export async function callTool(env: Env, who: Caller | AgentRef, tool: string, args: unknown): Promise<string> {
   if (tool === 'create_notebook') return createNotebook(env, who, (args ?? {}) as NewNotebook);
   const { notebook, ...toolArgs } = (args ?? {}) as { notebook?: string };
   // map names the notebooks, so an app that kept the instructions from when it connected still learns of new ones.
-  const { id, name, renamed, shared, directory, actor, mode, limits, org } = await library(env).route(notebook, tool === 'map', isCaller(who) ? who : undefined);
+  const { id, name, renamed, shared, directory, actor, mode, limits, review, org } = await library(env).route(notebook, tool === 'map', isCaller(who) ? who : undefined);
   const agent = actor ?? agentActor(who as AgentRef);
   // What limited it, for the sentences that say why (since 0.11.0): its person, the notebook and its organization.
   const names: LimitNames = { person: agent.person?.name ?? agent.org?.name ?? 'The person it works for', address: name, ...(org ? { org } : {}) };
   const refusal = mode && refusalFor(tool, { name: agent.agent, mode, ...(agent.org ? { org: agent.org.name } : {}) }, limits ? { limits, names } : undefined);
   if (refusal) throw new UserError(refusal);
-  const reply = await room(env, id).runTool(id, agent, tool, toolArgs, { shared, directory, name, ...(mode ? { mode } : {}), ...(limits ? { limits } : {}), ...(org ? { org } : {}) });
+  const reply = await room(env, id).runTool(id, agent, tool, toolArgs, { shared, directory, name, ...(mode ? { mode } : {}), ...(limits ? { limits } : {}), ...(review ? { review } : {}), ...(org ? { org } : {}) });
   // An old name still works, and the AI is told the new one first, so it uses that from now on.
   return renamed ? `Note: "${renamed}" is now called "${name}". Pass notebook: "${name}" from now on.\n\n${reply}` : reply;
 }

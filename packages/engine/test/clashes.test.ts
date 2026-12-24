@@ -374,6 +374,18 @@ describe('a call sent twice', () => {
     expect(texts(reopened).filter((text) => text === 'Once only.')).toHaveLength(3);
   });
 
+  it('is applied again once a person undid what it did, since then it is no retry (0.13.0)', async () => {
+    const { engine, ids } = await planned();
+    const call = { path: 'plan', ops: [{ op: 'insert', after: ids.heading, text: 'Once more.' }], visit: 'v1abc' };
+    await runTool(engine, CLAUDE, 'patch', call);
+    await engine.undoAi('Claude via claude.ai');
+    expect(texts(engine)).not.toContain('Once more.');
+    expect(await runTool(engine, CLAUDE, 'patch', call)).not.toContain('came again');
+    expect(texts(engine).filter((text) => text === 'Once more.')).toHaveLength(1);
+    // And from then on it is a retry again.
+    expect(await runTool(engine, CLAUDE, 'patch', call)).toContain('came again');
+  });
+
   it('is applied again when the first was refused, and an organize is made once', async () => {
     const { engine, ids } = await planned();
     const refused = { path: 'plan', ops: [{ op: 'replace', id: ids.intro, base: '000000', text: 'x' }] };

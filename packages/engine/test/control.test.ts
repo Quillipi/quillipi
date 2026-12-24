@@ -187,12 +187,12 @@ describe('undo one AI', () => {
     expect(await nextReply(engine, CHATGPT, gpt)).toBe('No blocks match "zzzz".\n\nKaran undid your uncommitted changes to marketing. Karan undid your uncommitted changes to the folders and order.');
   });
 
-  it('leaves the folders and order when others changed them too, and leaves changes held for review', async () => {
+  it('leaves the folders and order when others changed them too, and leaves a commit that waits for review', async () => {
     const { engine } = await planned();
     const gpt = await chat(engine, CHATGPT);
     await runTool(engine, CHATGPT, 'organize', { visit: gpt, ops: [{ op: 'folder', name: 'Money' }] });
     await engine.organize([{ op: 'move', id: 'pricing', to: 'money' }], { kind: 'person' });
-    // A long line Karan wrote and committed, which ChatGPT deletes: held for his review.
+    // A long line Karan wrote and committed, which ChatGPT deletes: it waits for his review.
     const data = engine.section('plan')!;
     const quick = line(engine, 'Quillipi').id;
     engine.save('plan', data.version, data.blocks.map((block) => (block.id === quick ? { ...block, text: 'Quillipi is fast and cheap for small teams, and it keeps every change.' } : block)));
@@ -200,7 +200,7 @@ describe('undo one AI', () => {
     await engine.commit('Longer line', engine.pending().filter((change) => change.section === 'plan').map((change) => `plan ${change.key}`));
     const long = line(engine, 'Quillipi');
     await runTool(engine, CHATGPT, 'patch', { path: 'plan', visit: gpt, ops: [{ op: 'delete', id: long.id, base: blockHash(long) }], commit: 'Shorter plan' });
-    expect(engine.info().held).toHaveLength(1);
+    expect(engine.info().waiting).toHaveLength(1);
     expect(engine.undoAiPlan('ChatGPT').lines).toEqual([{ section: '', block: '', how: 'left', words: '', why: 'others', others: ['Karan'] }]);
   });
 

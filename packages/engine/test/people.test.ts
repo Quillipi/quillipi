@@ -121,8 +121,8 @@ describe('makers and commits per person', () => {
     expect(engine.pending(PRIYA).filter((candidate) => candidate.included).map((candidate) => candidate.key)).toEqual([ids.second, ids.third]);
 
     const commit = await engine.commit('Pune, and Priya’s lines', undefined, KARAN);
-    // History keeps showing the Co-authored-by line in the message, as for any commit, until it shows people itself.
-    expect(commit).toMatchObject({ author: 'Karan', coAgents: ['ChatGPT'], coAuthors: ['Priya'], message: `Pune, and Priya’s lines\n\nCo-authored-by: Priya <${PRIYA.email}>` });
+    // History names a commit's people itself, so their lines leave the message it shows (since 0.13.0); the commit keeps them.
+    expect(commit).toMatchObject({ author: 'Karan', coAgents: ['ChatGPT'], coAuthors: ['Priya'], message: 'Pune, and Priya’s lines' });
     expect(store.authors.at(-1)).toEqual({ name: 'Karan', email: KARAN.email });
     expect(store.messages.at(-1)).toBe(`Pune, and Priya’s lines\n\nInkLog-Co-Agent: ChatGPT\nCo-authored-by: Priya <${PRIYA.email}>`);
     expect(await runTool(engine, CLAUDE, 'history', { limit: 1 })).toMatch(/· Karan with Priya \(with ChatGPT\): Pune, and Priya’s lines$/);
@@ -223,7 +223,7 @@ describe('typing and who is here, per person', () => {
 });
 
 describe('undo by a person, and of a person', () => {
-  it('tells the AI the name of the person who undid, rejected or reverted its work', async () => {
+  it('tells the AI the name of the person who undid, sent back or reverted its work', async () => {
     const { engine, ids } = await teamNotebook();
     await runTool(engine, CLAUDE, 'read', { path: ['plan'], visit: 'vcla1' });
     await edit(engine, CLAUDE, 'vcla1', ids.first, 'Open in Pune first.');
@@ -234,8 +234,8 @@ describe('undo by a person, and of a person', () => {
     // Each edit differs: the very same call within 5 minutes is taken for an app's retry and applied once.
     await edit(engine, CLAUDE, 'vcla1', ids.first, 'Open in Pune first, in March.');
     await engine.agentCommit('Pune', { ...CLAUDE, visit: 'vcla1' }, { review: true });
-    await engine.rejectHeld(0, PRIYA);
-    expect(await nextReply(engine, CLAUDE, 'vcla1')).toContain(`Priya rejected your changes held for review in plan ^${ids.first}.`);
+    await engine.sendBack(engine.info().waiting![0]!.id, 1, { note: 'Not before the lease.', takeOut: true }, PRIYA);
+    expect(await nextReply(engine, CLAUDE, 'vcla1')).toContain('Priya sent back your commit "Pune": "Not before the lease." Its changes are out of the text again.');
 
     await edit(engine, CLAUDE, 'vcla1', ids.first, 'Open in Pune first, in April.');
     const committed = await runTool(engine, CLAUDE, 'commit', { message: 'Pune', visit: 'vcla1' });
@@ -245,14 +245,13 @@ describe('undo by a person, and of a person', () => {
     expect(change(engine, ids.first).makers).toEqual([{ kind: 'person', name: 'Priya', id: '1234' }]);
   });
 
-  it("approves a held commit as the commit of the person the AI works for", async () => {
+  it("approves a waiting commit as the commit of the person the AI works for", async () => {
     const { store, engine, ids } = await teamNotebook();
     await edit(engine, CHATGPT, 'vgpt1', ids.second, 'Quillipi is quick.');
     await engine.agentCommit('Quick', { ...CHATGPT, visit: 'vgpt1' }, { review: true });
-    expect(engine.info().held).toEqual([expect.not.objectContaining({ by: expect.anything() })]);
-    await engine.approveHeld(0, KARAN);
+    await engine.approve(engine.info().waiting![0]!.id, 1, KARAN);
     expect(store.authors.at(-1)).toEqual({ name: 'Priya', email: PRIYA.email });
-    expect(store.messages.at(-1)).toBe('Quick\n\nInkLog-Agent: ChatGPT');
+    expect(store.messages.at(-1)).toBe(`Quick\n\nInkLog-Agent: ChatGPT\nReviewed-by: Karan <${KARAN.email}>`);
   });
 
   it("takes one person's own words out, leaving everyone else's, as undoing an AI does", async () => {

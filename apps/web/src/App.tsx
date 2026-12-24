@@ -21,8 +21,9 @@ import { Home } from './pages/Home';
 import { NotebookSettings } from './pages/NotebookSettings';
 import { OrgSettings } from './pages/OrgSettings';
 import { Overview } from './pages/Overview';
+import { Review } from './pages/Review';
 import { SectionPage } from './pages/SectionPage';
-import { href, navigate, notebookOf, orgOf, parseRoute, useRoute } from './router';
+import { href, inNotebook, navigate, notebookOf, orgOf, parseRoute, useRoute } from './router';
 import { rememberSpace } from './spaces';
 import { rememberNotebook, useApp, useShelf } from './store';
 import { Button } from './ui/Button';
@@ -99,6 +100,8 @@ function Page() {
     <OpenNotebook id={id}>
       {route.page === 'section' ? (
         <SectionPage key={`${id}/${route.section}`} section={route.section} />
+      ) : route.page === 'review' ? (
+        <Review key={`${id}/${route.review}`} id={route.review} />
       ) : route.page === 'notebook-settings' ? (
         <NotebookSettings key={id} />
       ) : (
@@ -129,7 +132,7 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
     whenMoved((address) => {
       if (useApp.getState().notebook !== id || address === id) return;
       const route = parseCurrent();
-      if (route.page !== 'notebook' && route.page !== 'section' && route.page !== 'notebook-settings') return;
+      if (!inNotebook(route)) return;
       // Words this device kept under the old address follow it, so they come back at the new one.
       try {
         moveDrafts(localStorage, id, address);

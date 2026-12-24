@@ -1,8 +1,8 @@
 /**
  * What an AI may do (0.7.4), as the cloud's door tells the engine for each call: Read and write,
  * Commits wait for you, or Read only (read-only.test.ts). map's you: line names it, and an AI whose
- * commits wait has every change it commits held for the person's review, the folders and order
- * included, each to approve or undo as before.
+ * commits wait has every commit it makes wait for the person's review, the folders and order
+ * included, to approve or send back (review.test.ts has the rest of it).
  */
 import { type AgentActor, blockHash } from '@inklog/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -61,19 +61,21 @@ describe('map’s you: line', () => {
 });
 
 describe('an AI whose commits wait for you', () => {
-  it('edits as any AI does, and every commit it makes is held for Karan’s review, with the reason', async () => {
+  it('edits as any AI does, and every commit it makes waits for Karan’s review, with the reason', async () => {
     const engine = await planned();
     const { visit } = await chat(engine, CHATGPT, 'review');
     expect(await edit(engine, CHATGPT, visit, 'Open', 'Open in Pune first.', 'review')).toMatch(/^✓ edited /);
     const reply = await runTool(engine, CHATGPT, 'commit', { message: 'Pune first', visit }, { mode: 'review' });
     expect(reply.split('\n')[0]).toBe("⏸ held the changes to plan for Karan to review: every commit of yours here waits for Karan's review");
     expect(engine.commitList()).toHaveLength(2);
-    expect(engine.info().held).toEqual([expect.objectContaining({ section: 'plan', reasons: ['is set to Commits wait for you'], message: 'Pune first', agent: 'ChatGPT' })]);
+    expect(engine.info().waiting).toEqual([
+      expect.objectContaining({ sections: [{ id: 'plan', title: 'Plan', count: 1 }], reasons: ['is set to Commits wait for you'], message: 'Pune first', by: { kind: 'agent', name: 'ChatGPT' } }),
+    ]);
     // A second commit with nothing new commits nothing, and says what waits.
-    expect(await runTool(engine, CHATGPT, 'commit', { message: 'Again', visit }, { mode: 'review' })).toContain('1 change you worked on waits for Karan\'s review');
+    expect(await runTool(engine, CHATGPT, 'commit', { message: 'Again', visit }, { mode: 'review' })).toContain('1 change you worked on waits for review');
     // Approving commits it as ChatGPT's, with its message.
-    expect(await engine.approveHeld(0)).toMatchObject({ number: 3, message: 'Pune first', agent: 'ChatGPT' });
-    expect(engine.info().held).toEqual([]);
+    expect(await engine.approve(engine.info().waiting![0]!.id)).toMatchObject({ number: 3, message: 'Pune first', agent: 'ChatGPT', reviewedBy: 'Karan' });
+    expect(engine.info().waiting).toEqual([]);
   });
 
   it('adds the risky reasons after its mode, and leaves other AIs’ commits alone', async () => {
@@ -84,29 +86,30 @@ describe('an AI whose commits wait for you', () => {
     await edit(engine, CLAUDE, claude.visit, 'Open', 'Open in Pune first.', 'edit');
     const held = await runTool(engine, CHATGPT, 'commit', { message: 'Shorter', visit: gpt.visit }, { mode: 'review' });
     expect(held.split('\n')[0]).toMatch(/^⏸ held the changes to plan for Karan to review: every commit of yours here waits for Karan's review, and it cuts \^\w+ from 18 to 3 words$/);
-    expect(engine.info().held[0]!.reasons).toEqual(['is set to Commits wait for you', expect.stringMatching(/^cuts \^\w+ from 18 to 3 words$/)]);
+    expect(engine.info().waiting![0]!.reasons).toEqual(['is set to Commits wait for you', expect.stringMatching(/^cuts \^\w+ from 18 to 3 words$/)]);
     expect(await runTool(engine, CLAUDE, 'commit', { message: 'Pune', visit: claude.visit }, { mode: 'edit' })).toMatch(/^✓ committed #3: Pune$/m);
   });
 
-  it('has its folders and order held too: approving commits them, undoing puts them back and tells it', async () => {
+  it('has its folders and order wait too: approving commits them, taking them out puts them back and tells it', async () => {
     const engine = await planned();
     const { visit } = await chat(engine, CHATGPT, 'review');
     await runTool(engine, CHATGPT, 'organize', { visit, ops: [{ op: 'folder', name: 'Money' }, { op: 'move', id: 'pricing', in: 'money' }] }, { mode: 'review' });
     const reply = await runTool(engine, CHATGPT, 'commit', { message: 'Pricing in Money', visit }, { mode: 'review' });
     expect(reply.split('\n')[0]).toBe("⏸ held the changes to the folders and order for Karan to review: every commit of yours here waits for Karan's review");
-    expect(engine.info().held).toEqual([expect.objectContaining({ section: '', message: 'Pricing in Money' })]);
+    expect(engine.info().waiting).toEqual([expect.objectContaining({ sections: [], layout: true, message: 'Pricing in Money' })]);
+    expect(engine.reviewPage(engine.info().waiting![0]!.id)).toMatchObject({ sections: [], layout: ['New folder “Money”', 'Pricing moves from the top to “Money”'] });
     expect(engine.info().sections.find((section) => section.id === 'pricing')?.folder).toBe('money');
 
-    await engine.rejectHeld(0);
-    expect(engine.info().held).toEqual([]);
+    await engine.sendBack(engine.info().waiting![0]!.id, 1, { takeOut: true });
+    expect(engine.info().waiting).toEqual([]);
     expect(engine.info().sections.find((section) => section.id === 'pricing')?.folder ?? '').toBe('');
     expect(engine.info().tree.every((item) => typeof item === 'string')).toBe(true);
-    expect(await runTool(engine, CHATGPT, 'search', { query: 'zzzz', visit })).toContain('Karan rejected your changes held for review in the folders and order.');
+    expect(await runTool(engine, CHATGPT, 'search', { query: 'zzzz', visit })).toContain('Karan sent back your commit "Pricing in Money" without a note. Its changes are out of the text again.');
 
     // Undoing took the new folder away too. The very same call within 5 minutes would be answered as a retry, so this one names another.
     await runTool(engine, CHATGPT, 'organize', { visit, ops: [{ op: 'folder', name: 'Prices' }, { op: 'move', id: 'pricing', in: 'prices' }] }, { mode: 'review' });
     await runTool(engine, CHATGPT, 'commit', { message: 'Pricing in Money', visit }, { mode: 'review' });
-    expect(await engine.approveHeld(0)).toMatchObject({ number: 3, message: 'Pricing in Money', agent: 'ChatGPT' });
+    expect(await engine.approve(engine.info().waiting![0]!.id)).toMatchObject({ number: 3, message: 'Pricing in Money', agent: 'ChatGPT' });
     expect(engine.pending()).toEqual([]);
     expect(engine.info().sections.find((section) => section.id === 'pricing')?.folder).toBe('prices');
   });

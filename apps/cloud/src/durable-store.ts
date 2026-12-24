@@ -37,10 +37,13 @@ export const CHUNK_BYTES = 512 * 1024;
  * owner, and what each person left out, ticked and last visited is kept per person; the engine
  * renames the owner's `person` everywhere in local state and the change log when it opens the room
  * (engine.ts, upgradeState). An older release would read `person:<number>` as an AI's key and could
- * commit a person's words as an AI, so it must refuse the room. A release that changes the shape
- * raises this and moves older rooms forward when it opens them.
+ * commit a person's words as an AI, so it must refuse the room. 4 (0.13.0): the commits that wait for
+ * review are in local state as `waiting`, each sealed in a file of its own (the engine's waiting.ts),
+ * where version 3 had `held` changes, which the engine seals when it opens the room. An older release
+ * would see nothing wait, and commit what does, so it refuses the room. A release that changes the
+ * shape raises this and moves older rooms forward when it opens them.
  */
-export const ROOM_STORAGE = 3;
+export const ROOM_STORAGE = 4;
 
 /** A table every version keeps, holding the storage version under the key `storage`. */
 const META = 'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)';

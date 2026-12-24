@@ -152,7 +152,7 @@ describe('other people’s work needs Can review', () => {
     expect(await ask(api, PRIYA, 'edit', 'POST', 'include', { section: 'plan', key: 'plan0002', included: true })).toEqual({ status: 200, json: { ok: true } });
     const committed = await ask(api, PRIYA, 'edit', 'POST', 'commit', { message: 'Pune, and one trainer', keys: ['plan plan0000', 'plan plan0001', 'plan plan0002'] });
     // Ravi co-wrote the third line, so he is its co-author (T1).
-    expect(committed).toMatchObject({ status: 200, json: { commit: { message: expect.stringMatching(/^Pune, and one trainer\n\nCo-authored-by: Ravi/), coAuthors: ['Ravi'] } } });
+    expect(committed).toMatchObject({ status: 200, json: { commit: { message: 'Pune, and one trainer', coAuthors: ['Ravi'] } } });
     // Ravi's own line stays uncommitted, for him or someone who can review.
     expect(engine.pending(KARAN).map((change) => change.key)).toEqual(['plan0001']);
   });
@@ -172,21 +172,22 @@ describe('other people’s work needs Can review', () => {
     expect(engine.pending(KARAN).map((change) => change.key)).toEqual(['plan0001']);
   });
 
-  it('lets a person approve or reject their own AI’s waiting commit with Can edit, and someone else’s only with Can review', async () => {
+  it('lets a person approve or send back their own AI’s waiting commit with Can edit, and someone else’s only with Can review', async () => {
     const { api, engine } = await room();
     await edit(engine, PRIYAS_GPT, 'plan0000', 'Open in Pune first.');
     await runTool(engine, PRIYAS_GPT, 'commit', { message: 'Pune first' }, { mode: 'review' });
-    const held = (viewer: Person) => (engine.info(viewer).held[0] ?? {}) as { others?: true };
-    expect(held(PRIYA).others).toBeUndefined();
-    expect(held(RAVI).others).toBe(true);
-    expect(await ask(api, RAVI, 'edit', 'POST', 'held', { index: 0, approve: true })).toEqual(DENIED);
-    expect(engine.info(KARAN).held).toHaveLength(1);
-    expect(await ask(api, PRIYA, 'edit', 'POST', 'held', { index: 0, approve: true })).toMatchObject({ status: 200, json: { commit: { message: 'Pune first' } } });
+    const first = (viewer: Person) => engine.info(viewer).waiting![0]!;
+    expect(first(PRIYA).yours).toBe(true);
+    expect(first(RAVI).yours).toBeUndefined();
+    const { id, version } = first(KARAN);
+    expect(await ask(api, RAVI, 'edit', 'POST', 'review', { id, version, answer: 'approve' })).toEqual(DENIED);
+    expect(engine.info(KARAN).waiting).toHaveLength(1);
+    expect(await ask(api, PRIYA, 'edit', 'POST', 'review', { id, version, answer: 'approve' })).toMatchObject({ status: 200, json: { commit: { message: 'Pune first' } } });
 
     await edit(engine, PRIYAS_GPT, 'plan0001', 'Quillipi is quick.');
     await runTool(engine, PRIYAS_GPT, 'commit', { message: 'Quick' }, { mode: 'review' });
-    expect(await ask(api, RAVI, 'review', 'POST', 'held', { index: 0, approve: false })).toEqual({ status: 200, json: { ok: true } });
-    expect(engine.info(KARAN).held).toHaveLength(0);
+    expect(await ask(api, RAVI, 'review', 'POST', 'review', { id: first(KARAN).id, version: 1, answer: 'send-back' })).toEqual({ status: 200, json: { kept: 0 } });
+    expect(engine.info(KARAN).waiting).toEqual([]);
   });
 
   it('lets a person undo their own and their own AIs’ uncommitted work with Can edit, and others’ only with Can review', async () => {

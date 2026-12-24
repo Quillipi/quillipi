@@ -158,7 +158,7 @@ describe('what a connection may do, in the library', () => {
     expect(library.keys(OWNER)).toEqual([expect.objectContaining({ id: 'n8nkey22', mode: 'read' })]);
     // Modes alone left it at 2; 0.9.1 raised it to 3 when people could join, 0.10.0 to 4 with who
     // may do what in each notebook, 0.10.2 to 5 with Guests, and 0.11.0 to 6 with the rules for AIs.
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '6' }]);
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '7' }]);
     // A list it can't read gives no notebook, never every one.
     sql.exec("UPDATE connections SET notebooks = 'not json' WHERE id = 'chatgpt2'");
     expect(library.access(chatgpt)).toMatchObject({ notebooks: [] });
@@ -224,7 +224,7 @@ describe('what an AI may do, at the door', () => {
     const reply = text(await gpt.callTool({ name: 'patch', arguments: { path: 'about', ops, commit: 'Waiting', visit } }));
     expect(reply).toContain("⏸ held the changes to about for The Octocat to review: every commit of yours here waits for The Octocat's review");
     const engine = await c.notebooks.room('inklog-notebook-test').host.open();
-    expect(engine.info().held).toEqual([expect.objectContaining({ agent: 'ChatGPT', message: 'Waiting', reasons: ['is set to Commits wait for you'] })]);
+    expect(engine.info().waiting).toEqual([expect.objectContaining({ by: expect.objectContaining({ kind: 'agent', name: 'ChatGPT' }), yours: true, message: 'Waiting', reasons: ['is set to Commits wait for you'] })]);
     // It can't make a notebook either: its first commit couldn't wait.
     const made = await gpt.callTool({ name: 'create_notebook', arguments: { title: 'Sneaky' } });
     expect(text(made)).toBe('✗ ChatGPT can’t make notebooks: its commits wait for review, and a new notebook’s first commit couldn’t. Only people change what an AI may do, on the Agents page.');

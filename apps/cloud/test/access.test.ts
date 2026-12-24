@@ -301,7 +301,7 @@ describe('an AI through the door, at its person’s level', () => {
 describe('the library’s storage 4 (0.10.0)', () => {
   it('opens a library 0.9.2 kept, giving Members of every notebook from before what they had, and 0.9.2 then refuses it', async () => {
     // 0.10.2 and 0.11.0 raised it again, to 5 and 6 (guests.test.ts and ai-rules.test.ts in this folder); this move still runs on the way.
-    expect(LIBRARY_STORAGE).toBe(6);
+    expect(LIBRARY_STORAGE).toBe(7);
     const sql = nodeSql();
     const make = () => new Library(sql, { rooms: { create: async () => 'made', adopt: async () => '' } });
     const before = make();
@@ -320,11 +320,11 @@ describe('the library’s storage 4 (0.10.0)', () => {
     sql.exec("UPDATE settings SET value = '3' WHERE key = 'storage'");
     const library = make();
     library.keepSettings(SETTINGS);
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('6');
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()[0]?.value).toBe('7');
     expect(levelOf(library, PRIYA.id, 'acme-roadmap')).toBe('edit');
     expect(library.orgsOf(PRIYA.id)[0]!.rules).toEqual({ makeNotebooks: true, invite: false, newNotebooks: 'edit' });
     // 0.9.2 reads up to 3, so it changes nothing in this library.
-    expect(() => claimStorage(sql, 'settings', 3, 'Quillipi’s library')).toThrow('Quillipi’s library was saved by a newer Quillipi (storage version 6; this one reads up to 3).');
+    expect(() => claimStorage(sql, 'settings', 3, 'Quillipi’s library')).toThrow('Quillipi’s library was saved by a newer Quillipi (storage version 7; this one reads up to 3).');
   });
 });
 

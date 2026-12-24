@@ -62,6 +62,8 @@ packages/engine   The engine, the agent tools and the stores. Runs anywhere Java
   calls.ts          the call log: every agent tool call, in .inklog/calls/ (inklog calls)
   change-log.ts     the change log: every change to a block for a week, and its earlier versions,
                     in .inklog/log/
+  waiting.ts        commits that wait for review: their records and what each holds, sealed in
+                    .inklog/waiting/ (since 0.13.0)
   mcp.ts            the tools over the Model Context Protocol
   emitter.ts        a small event emitter that runs anywhere, used by the engine
   digest.ts         SHA hashes with the Web Crypto API
@@ -101,6 +103,8 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
                     and how they are named and reached (since 0.9.0)
   levels.ts         what the app offers at each level (since 0.10.0): Share's choices, the line
                     above a notebook you can only view, who can be added, who manages a notebook
+  review.ts         which waiting commits you may answer, whether yours would wait, the words for
+                    them, and how each change shows to its reviewer (since 0.13.0)
   audit.ts          an organization's audit log in sentences
   deleting.ts       what each space's Recently deleted lists, and the Delete dialogs' sentences
                     (since 0.10.3)
@@ -124,17 +128,20 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
   dialogs/          New notebook, naming, moving and deleting, the AI instructions editor, New
                     key, what an AI may do (Rights), Make an organization (MakeOrg), Move to…
                     (MoveNotebook), an organization's address as it is typed (address.tsx),
-                    Invite with the invite link (Invite, since 0.9.1), Share (since 0.10.0), and
-                    deleting a notebook (DeleteNotebook, since 0.10.3)
+                    Invite with the invite link (Invite, since 0.9.1), Share (since 0.10.0),
+                    deleting a notebook (DeleteNotebook, since 0.10.3), and sending a waiting commit
+                    back (SendBack, since 0.13.0)
   pages/            Home (yours or an organization's), a notebook's overview, a section, Agents,
                     an organization's Settings (OrgSettings, with People since 0.9.1 and Notebooks
-                    since 0.10.0), a notebook's Settings (NotebookSettings, since 0.10.0) and a
-                    space's Recently deleted (Deleted, since 0.10.3)
+                    since 0.10.0), a notebook's Settings (NotebookSettings, since 0.10.0), a
+                    space's Recently deleted (Deleted, since 0.10.3) and a commit that waits for
+                    review (Review, since 0.13.0)
   components/       the tabs, the toolbar, the line above a notebook you can only view (ViewOnly),
                     the breadcrumb and the views; an access key's row and dialogs (Keys, since
                     0.11.2), for your keys on Agents and an organization's in its Settings; the
                     faces of who is here, AIs too since 0.12.1, following and the follow bar
-                    (People, since 0.12.0)
+                    (People, since 0.12.0); a waiting commit's changes (ReviewChanges) and blocks
+                    drawn without an editor (BlockView, since 0.13.0)
 
 apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner's own account
   src/index.ts           the Worker: workers-oauth-provider in front, /status, and the /dev/
@@ -159,7 +166,8 @@ apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner'
                          since 0.10.3 deleting, Recently deleted, Restore and erasing; since
                          0.11.0 what AIs may do in each space, which may come in, and the
                          instructions in layers; since 0.11.2 an organization's own keys, which
-                         work for it rather than a person
+                         work for it rather than a person; since 0.13.0 whose commits need review
+                         in each notebook
   src/orgs.ts            organizations, their members and roles, the addresses they gave up, and
                          their audit logs (since 0.9.0); invites, joining, leaving and removal
                          (since 0.9.1); Guests' invites with their notebooks, and guest places
@@ -285,8 +293,9 @@ Goal: earn **organic installs** first. ^k3f9b2m4
   can still undo that in the editor. Images a commit holds stay.
 - `.inklog/` holds local state that is never committed: who made each uncommitted block and who
   changed the arrangement (their makers, below), what the person left out of the next commit,
-  agent changes held for review, which process owns the folder, the call log (`calls/`), and the
-  change log (`log/`, one file per section, since 0.7.0).
+  the commits that wait for review (each one's content sealed in a file of its own under `waiting/`,
+  since 0.13.0), which process owns the folder, the call log (`calls/`), and the change log (`log/`,
+  one file per section, since 0.7.0).
 
 The reader is tolerant: Markdown from other tools (hard-wrapped paragraphs, nested lists, deep
 headings, front matter, GitHub alerts) loads, and front matter survives a save. Blocks that
@@ -436,10 +445,12 @@ an op whose @hash is old
   Before 0.7.0 such a move could be credited to nobody, so the person, and an AI's commit left it.
 - **A call sent twice**, the same writing tool with the same arguments from the same chat within 5
   minutes, as an app retrying after a timeout, is answered with the first call's reply and a note,
-  instead of being applied again (`LocalState.replies`, by a SHA-256 of the call, at most 20). A
-  commit has its own answer, 'Already committed as #157.', since the same message may commit new
-  work; and in the cloud an AI asking again for the notebook it made within 5 minutes, with the
-  same title and line, gets that notebook (`Library.create`).
+  instead of being applied again (`LocalState.replies`, by a SHA-256 of the call, at most 20). Once a
+  person took the chat's changes out, by Undo or by sending its commit back with taking out, the call
+  is one to carry out again (`forgetCalls`, since 0.13.0). A commit has its own answer, 'Already
+  committed as #157.', since the same message may commit new work; and in the cloud an AI asking again
+  for the notebook it made within 5 minutes, with the same title and line, gets that notebook
+  (`Library.create`).
 - **Same-name sections.** An AI asking for a section whose title another section in that folder
   has (in any case) is told to write in it: `A section called "Pricing" is already in the top:
   pricing, made by Claude via claude.ai just now. Write in it with path: "pricing", or give the new
@@ -649,8 +660,7 @@ an AI's revert of another's change, twice in 10 min ── the block held for AI
   undo-ai {name}`; since 0.8.0 `?person=` and `{person}` take one person's words out the same
   way). The AI is named as the app shows it, so every chat of its app goes together
   (`keysNamed`). For each uncommitted change it made that isn't held for review: a block only it
-  changed goes back as committed (`stagedBlocks` from the blocks now to the last commit's, as
-  `rejectHeld` does): edited back, added gone, deleted back where it was, moved back. Where others
+  changed goes back as committed (`stagedBlocks` from the blocks now to the last commit's): edited back, added gone, deleted back where it was, moved back. Where others
   changed the block too, its own changes come out one by one, newest first, each a three-way merge
   (`mergeBlock`) against its versions before and after, which the change log keeps; a deletion of
   its is put back as it was. The block stays as it is, and the card says why, when someone changed
@@ -727,8 +737,8 @@ nobody named ────── the notebook's own person: a laptop's one person
   them. A person's maker key is `person:<number>`; plain `person` stays for a laptop's one person.
   Local state keeps each person's name, email and username (`people`) and the person each AI app
   works for (`aiPeople`), for as long as anything still names them.
-- **Every person's act names them.** `save`, `typingIn`, `commit`, `setIncluded`, `approveHeld`,
-  `rejectHeld`, `undoCommit`, `undoAi`, `undoPerson`, `deleteSection`, `deleteFolder`,
+- **Every person's act names them.** `save`, `typingIn`, `commit`, `setIncluded`, `approve`,
+  `sendBack` (since 0.13.0; `approveHeld` and `rejectHeld` before), `undoCommit`, `undoAi`, `undoPerson`, `deleteSection`, `deleteFolder`,
   `setInstructions`, `setDetails`, `personVisit` and `dismissConflict` take the person (`by`), the own
   person when it is left out; `organize` and `createSection` take a `PersonActor`. EditorApi's
   `call(call, by)` and `receive(text, from, by)` require it, so a host can't forget: the laptop passes
@@ -1000,8 +1010,9 @@ a change        library ──► rooms.access(room, person, level) ──► op
   your AIs is yours to tick and commit with Can edit (`pending(viewer, review)`: `others` marks a
   change made only by others); with Can review, anyone's. Undoing an AI's changes needs every AI
   of that name to be yours (`aiIsTheirs`), since two people's AIs can share a name until T4 names
-  them with their person; the app hears which AIs those are (`yourAis`). Approving or rejecting
-  your own AI's waiting commit needs Can edit (`heldIsTheirs`); anyone else's, Can review.
+  them with their person; the app hears which AIs those are (`yourAis`). Answering your own AI's
+  waiting commit needs Can edit, unless the notebook's review rule asks for a reviewer (since 0.13.0);
+  anyone else's, Can review (`mayAnswer`, Review below).
   Undoing a commit makes the undo your own uncommitted work, so it needs Can edit.
 - **An AI never does more than its person** (`aiModeIn`): with Can view its mode drops to read,
   and its `you:` line and every refusal say so: "read only, since Priya can only view this
@@ -1027,11 +1038,12 @@ a change        library ──► rooms.access(room, person, level) ──► op
 - **The app shows only what you may use** (`info.level`, `card.access`; `levels.ts`,
   `useLevel` and `useCan` in `store.ts`): someone who can only view sees the page with a calm line
   above it in place of the editor's tools, naming who can give them edit access; no New, no
-  dragging in the tree, and History to read. Share is a button in the notebook's tab bar; a
-  notebook's Settings (General, Access, AI instructions, Backup) and Move to… and Archive are for
-  Full access; View on GitHub is for the owner of this Quillipi, whose organization holds the
-  repos. A save refused because a level dropped keeps the words on the device, says so with Copy,
-  and sends them if edit access comes back.
+  dragging in the tree, and History to read. Share is a button in the notebook's tab bar, and on a
+  phone at the end of the list of open sections (since 0.13.0, as others' faces left the section's
+  name no room); a notebook's Settings (General, Access, AI instructions, Backup) and Move to… and
+  Archive are for Full access; View on GitHub is for the owner of this Quillipi, whose organization
+  holds the repos. A save refused because a level dropped keeps the words on the device, says so with
+  Copy, and sends them if edit access comes back.
 - **Storage 4 for the library** (`LIBRARY_STORAGE`): 0.9.2 knows nothing of levels and would show
   a notebook with No access to everyone in its organization, so it must not open a library 0.10.0
   saved. The upgrade adds the `grants` table and the organizations' `rules` column; every notebook
@@ -1299,9 +1311,9 @@ Acme's key ─► /mcp (Bearer qpk_…) ─► keys.ts: resolveKey ─► librar
   `aiPeople` entry is then `org:<id>` and `people` keeps the organization's name and email, so
   `aiCalled` gives "n8n (Acme)" to everyone, `aiAs` "Acme's n8n" to other AIs, and a commit's Git
   author is the organization (`personOf`). `AiPerson.id` is `org:<id>` for it, which no GitHub
-  number can be, so nobody takes it for their own: `heldIsTheirs` and `aiIsTheirs` are false for
-  everyone, so approving its held commits and undoing its changes need Can review, and its replies
-  say "someone in Acme who can review it" (`orgNameOf`, `heldFor`). Its email is its ID and
+  number can be, so nobody takes it for their own: `isTheirsWaiting` and `aiIsTheirs` are false for
+  everyone, so approving its waiting commits and undoing its changes need Can review, and its replies
+  say "someone in Acme who can review it" (`orgNameOf`). Its email is its ID and
   address at this Quillipi's own host (`orgEmail`), which receives no mail, so GitHub links its
   commits to nobody. The laptop has no organizations, and nothing there changes.
 - **The screens** were chosen from previews on 2026-12-19: **Acme's keys**, a card in an
@@ -1469,6 +1481,79 @@ Priya draws ─ live {the drawing as it looks, pointer} ─► Karan's page: sha
   wrote 53 rows and made 6 requests besides their own, against 131 and 17 in 0.12.0.
 - **Storage**: none raised. A visit's `at` and `wrote` in `state.json`, which 0.12.0 never reads.
 
+### Review (since 0.13.0)
+
+Step T6a of Design: Teams (TD12). Like a sealed envelope on the reviewer's desk. Until now a helper wrote
+in the register in ink. In a room whose commits need review, the page goes into an envelope instead,
+exactly as it was when they asked. The reviewer opens it, sees the old line beside the new one, and
+stamps it, which puts just that page in the register, or hands it back with a note. What anyone
+writes on the same page after it was sealed stays outside the envelope.
+
+```
+who commits              no rule   AIs' commits need review      everyone's need review   (needsReview)
+an AI                    goes in   waits                         waits
+a person who can edit    goes in   waits if it holds AI work     waits
+someone who can review   goes in   goes in                       goes in
+
+the rule      card.review (library) ─► Worker stamps quillipi-review, or RoomContext.review for an AI
+              ─► the room has the commit wait
+a commit asks ask() seals it: .inklog/waiting/<id>.json holds the sections it changes, whole;
+              state.waiting its record: id, version, by, message, reasons, parts, makers
+read          GET review?id=   the sealed text against the last commit now, change by change
+answer        POST review {id, version, approve | send-back | take-back | again}
+approve       the sealed text goes in on top of the last commit ─► author: its writer; Reviewed-by
+send back     its changes are uncommitted again, or taken out ─► the note: History, and the AI's next reply
+```
+
+- **The rule** (`ReviewRule`, core's `review.ts`): `ais` or `everyone` on a notebook's card, or none.
+  `setReview` in the library takes it from people with Full access, for an organization's notebooks
+  only: in one's own there is nobody else to review. It goes when the notebook moves. The Worker
+  stamps it on every call to the room beside the person and their level (`withPerson`,
+  `quillipi-review`), and `route` gives it to the door for AIs, so it holds from the next commit. A
+  room that can't read the stamp has everyone's commits wait (`reviewFrom`). The app reads it on the
+  notebook's card, which the library keeps live. A page opened by its address has it from its own first
+  call (`RepoInfo.review`, `ruleHere`): the cards come over another connection, often later, and until
+  then it would offer someone an answer the room refuses.
+- **Who waits and who answers** are two functions the app and the room both ask: `needsReview` and
+  `mayAnswer`. Whoever can review answers. The one a commit belongs to, who asked or whose AI did,
+  answers it too, while no rule needs a reviewer for it: an AI's own Commits wait for you, a risky
+  cut, or a person's own words once the rule is gone.
+- **A waiting commit is sealed** (`waiting.ts`): what it holds is copied when it is asked, each section
+  it changes whole, and never read from the text again. `unsealed` puts it on top of the last commit
+  now, block by block, as a partial commit is (`stagedBlocks`), so commits made meanwhile stay, and its
+  page (`reviewPage`) is that same difference: what the page shows is what Approve does. Its blocks are
+  in no other commit until it is answered (`waitsIn`); words written in them since are marked `newer`,
+  and stay uncommitted, their writer's (`WaitingPart.n`, the change count when it was asked).
+- **An answer names the version it read.** Asking again raises `version`, so an answer to older words is
+  refused, and the page shows the newer ones first. Before 0.13.0 an answer named a place in a list,
+  and a second click could approve the next one.
+- **One ask per piece of work.** An AI that commits again about blocks of its own waiting commit joins it:
+  same ID, next version, the new message under the first (`joinMessages`). Blocks it took back leave
+  it; a commit that waited only for a cut goes in once the cut is gone (`risksNothing`). Other blocks
+  wait beside it, or go in. A person asks again with a button.
+- **Sending it back** takes a note (`reviewNote`, at most 1,000 characters). The person it comes back to
+  has it in their info (`sentBack`) until they commit or ask about any of its blocks, or say they have
+  seen it. An AI reads it first in its next reply, before the tool's own answer (`heardBy`'s `answers`).
+  With `takeOut` its changes go back to the last commit by a three-way merge, so words changed since
+  stay; the reply says how many did.
+- **Who did what.** The commit is its writer's, or the AI's person's, with a `Reviewed-by` trailer for
+  whoever approved it (`credit.ts`), but not for someone who approves only their own words. History shows
+  co-authors and the reviewer by name, so those lines leave the message it shows. The room tells the
+  library who approved or sent back what (`reviewed`), for the organization's audit log, before it
+  answers.
+- **The page** (`pages/Review.tsx`, `components/ReviewChanges.tsx`) draws blocks without an editor
+  (`BlockView.tsx`), since a hundred changes would be a hundred editors. `changeLook` picks how a change
+  shows, and puts every difference in the text or in a note: `inlineDiff` compares words with their
+  formatting and link addresses, so a link that only changed where it goes still shows. Below half the
+  text kept, the paragraph shows as it was and then as it would be.
+- **Home** gets the waiting commits on each card (`NotebookSummary.waiting`, at most 20), with who asked
+  by GitHub number, so each person's bell and Needs review count only what they may answer (`toReview`).
+- **The screens** were chosen from previews on 2026-12-24: a page of its own for each waiting commit,
+  and sending back with a note. The Inbox comes with T6b.
+- **Storage** goes to 7 for the library and 4 for rooms. A room from before seals its held changes when
+  it opens (`joinHeld`: sections an AI's one commit held apart become one again). An older release would
+  see nothing wait, and commit what does, so it refuses both.
+
 ### The editor's addresses
 
 `EditorApi` (`packages/engine/src/editor-api.ts`) answers everything the editor asks of a
@@ -1480,8 +1565,10 @@ editor's files and its sockets.
 /n/<id>                     the notebook's overview (the app reads where it is from the address)
 /n/<id>/f/<folder path>     the overview of a folder in it
 /n/<id>/s/<section>         a section, in the editor
+/n/<id>/review/<commit>     a commit that waits for review, or how it was answered (since 0.13.0)
+/n/<id>/settings            the notebook's settings, in the cloud (since 0.10.0)
 /api/n/<id>/<call>          repo, overview, visit, details, section, snapshot, agent-view,
-                            sections, organize, delete, commit, include, held, undo,
+                            sections, organize, delete, commit, include, review, sent-back, undo,
                             undo-ai, conflict, instructions, assets
 /api/n/<id>/files/<path>    images and drawings, only from assets/ and canvas/
 /api/n/<id>/ws              the live connection: saves out, changes from elsewhere in
@@ -1600,9 +1687,9 @@ History is real Git through isomorphic-git, so people don't need Git installed.
   directly, so the working files keep everything. Git's index is then reset to the new commit,
   so Git tools see what was left out as ordinary unstaged edits.
 - **Agent commits** include only the blocks the agent changed last, where no person also made
-  changes (makers, below). If a commit would delete a long block or cut one by more than 40%, it
-  is held until the person approves it; undoing a held change puts those blocks back as they were
-  at the last commit.
+  changes (makers, below). If a commit would delete a long block or cut one by more than 40%, that
+  part of it waits until a person who may answer it does (since 0.13.0 as a waiting commit, sealed;
+  Review, below).
 - **Makers** (since 0.6.0, step M1 of Design: many AIs and people at once). Every uncommitted
   block keeps who changed it since the last commit, the last at the end: a person (`person:<GitHub
   number>` since 0.8.0, plain `person` on a laptop), or an AI by its connection, `ai:<connection>` (in
@@ -1693,10 +1780,11 @@ History is real Git through isomorphic-git, so people don't need Git installed.
   left and for whom: 'Left 2 changes uncommitted for Karan, who also changed them: pricing ^p2
   ^p7.', '… for ChatGPT, who changed it after you and will credit you: …', and '1 change you worked
   on waits for Karan's review: …'.
-- **Risky changes are held per maker.** The review looks only at the committing chat's own blocks,
-  and the held change records everyone who made them (`HeldChange.makers`, shown on its card in
-  the app). Approving it commits its changes as they are then, with the AI's message, crediting
-  that AI and every other AI with a change there; the AIs are told where their changes went.
+- **Risky changes wait per maker.** `reviewReasons` looks only at the committing chat's own blocks,
+  and the waiting commit records everyone who made them (`WaitingRecord.makers`, shown on its card and
+  its page). Approving it commits what it holds as it was asked (since 0.13.0; before, as the blocks
+  were by then), with the AI's message, crediting that AI and every other AI with a change there; the
+  AIs are told where their changes went.
 - **The person's commit** credits the AIs whose changes it holds. A change whose last maker is an
   AI that changed it less than 2 minutes ago (`WORKING_MS`, core's `protocol.ts`, by the block's
   last change in the change log; the arrangement's is there too, as the section "") may still be that AI's work in
@@ -1944,10 +2032,11 @@ rules; they differ in small ways, each handled once in the door, for every app (
   its own by title (`defaultFor`); it returns the mode, which `callTool` checks again and passes to
   the room (`RoomContext.mode`), whose engine refuses a tool that writes for `read`
   (`ToolContext.mode`), holds every commit for `review`, by any tool (`agentCommit`'s `review`:
-  every change it would commit is held, the folders and order included, with the reason 'is set
+  every change it would commit waits, the folders and order included, with the reason 'is set
   to Commits wait for you' first), and names the mode in map's `you:` line ('read and write',
-  'read and write, commits wait for Karan's review', 'read only'; the laptop says none). Undoing a
-  held arrangement puts the folders and order back as the last commit has them (`rejectHeld`).
+  'read and write, commits wait for Karan's review', 'read only'; the laptop says none). Sending an
+  arrangement back, out of the text, puts the folders and order back as the last commit has them
+  (`takeOut`).
 - **The rights log** (since 0.7.4, the `rights` table, the latest 200): an app connecting, or
   connecting again after a disconnect (`out` in `connections`, set by `disconnected`), with its mode
   and notebooks; a mode or notebooks change, with what it was; a disconnect; a key made or deleted.
@@ -2287,7 +2376,9 @@ everyone in it (Who may do what in a notebook); rooms stay 3, as no level is kep
 raises the library to 5: Guests' invites, which 0.10.1 would read as Members' (Guests). 0.10.3 raises
 neither: Recently deleted is in tables of its own, which 0.10.2 never reads (Deleting). 0.11.0 raises
 the library to 6: organizations' rules for AIs and notebooks' own, which 0.10.3 would ignore and so
-let AIs write where an organization said Read only (AIs in teams); rooms stay 3. A change an older
+let AIs write where an organization said Read only (AIs in teams); rooms stay 3. 0.13.0 raises the
+library to 7 and rooms to 4: notebooks' review rules and sealed waiting commits, without which 0.12.2
+would commit what waits for review (Review). A change an older
 release would simply not read doesn't raise them: 0.6.3 added the access keys' two columns
 to `connections` (`addColumns`, on every open, as new tables are made), which 0.6.2 never reads,
 so 0.6.2 still opens a library 0.6.3 saved, where keys don't work. 0.7.4 added two more columns
@@ -2296,12 +2387,12 @@ library; there every app may read and write every notebook again, and a key keep
 (it reads `review` as read and write), until Quillipi is updated again.
 `claimStorage` checks it before anything else is written: a database saved by a newer Quillipi is
 refused (`StorageTooNew`) and left exactly as it was, so going back to an older release can never
-damage a notebook; that room or library stays closed, saying why in `/status`, until Quillipi is
-updated again. A release that changes a shape raises its version and moves older databases
-forward as it opens them: `claimStorage` raises the recorded version, so the older release won't
-open them again, and the code that opens them brings their shape up to date (new tables are made
-on every open; the engine reads `touches` as makers). Releases record both
-versions, and a copy's update notice and commit say when an update moves them, as reverting it
+damage a notebook; that room or library stays closed, saying why in `/status` for the library (which
+opens it to answer, since 0.13.0), until Quillipi is updated again. A release that changes a shape
+raises its version and moves older databases forward as it opens them: `claimStorage` raises the
+recorded version, so the older release won't open them again, and the code that opens them brings
+their shape up to date (new tables are made on every open; the engine reads `touches` as makers).
+Releases record both versions, and a copy's update notice and commit say when an update moves them, as reverting it
 afterwards would close what the newer one saved.
 
 ## Toward several people
@@ -2348,8 +2439,9 @@ more AIs, is where it is going. What is in place for that, and what comes next:
   they are typed, paragraphs that wait, following, and kept versions between people.
 - **In place since 0.12.1**: AIs live, with their faces, cursors and words as they come in, and
   drawings live (T5b).
-- **Next**, in Design: Teams (the InkLog notebook): review and the Inbox (T6); then ready for teams
-  (T7).
+- **In place since 0.13.0**: review (T6a): whose commits need review in a notebook, waiting commits
+  sealed as they were asked, a page for each, answers with notes, and who reviewed what.
+- **Next**, in Design: Teams (the InkLog notebook): the Inbox (T6b); then ready for teams (T7).
   Workers KV's free plan allows 1,000 writes a day, which a team's sign-ins would reach (Risks
   there).
 
@@ -2423,6 +2515,9 @@ are remembered per notebook in local storage.
 | Who is here kept in the WebSocket attachments, not in storage (since 0.12.0) | It changes with every page that opens or moves; kept with the connections, that costs no writes, and it goes when they do. Only the room's word to Home is written, when the people change or the word runs low, and it is leased, so a room that stopped can't keep a face on a tile for long |
 | A save a second after typing stops, and every 5 s while it goes on (since 0.12.1) | Each save costs a request and several stored rows, and the free plan's 100,000 rows a day were gone after 2 hours of watched typing; the others see live words meanwhile, and the device keeps the person's own after a quarter of a second |
 | An AI's words come in by decorations over text that is there already (since 0.12.1) | Adding them bit by bit would put half an edit in reach of saves, merges, undo and other people; this way only the look waits, and dropping it at any moment is harmless |
+| A waiting commit is a sealed copy of the sections it changes (since 0.13.0) | Read from the text again when it is approved, it would hold words nobody reviewed; and a list of block versions would need the change log, which keeps a week. The copy is one small file, gone once it is answered |
+| Whose commits wait is stamped on each call, not kept in the room (since 0.13.0) | The library is the one place that knows who may do what, as with levels: a rule changed there holds from the next call, and no room can miss the news |
+| The review page draws blocks without editors (since 0.13.0) | A commit can hold a hundred changes, and an editor for each takes a second or more to start; the page's own styles make them look the same |
 | Where AIs are goes in the notebook's info, not in messages of its own (since 0.12.1) | Every page gets the info after each AI call anyway, so it costs nothing more, and it works on the laptop, which has no room |
 | Settings kept in the library, a Worker variable winning when it holds a value | A fresh deploy works with no file to edit, the public repo holds nobody's values, and anyone can still keep a key as a Worker secret |
 | Renaming a notebook is a commit of its own | The title lives in `inklog.json` so it travels with the history; committing it at once, like renaming a repository, says when it was called what and leaves other work uncommitted |
@@ -2731,6 +2826,20 @@ are remembered per notebook in local storage.
   a follower who looks around, goes back, scrolls as the cursor moves, and loads the page again, and an
   AI's words that finish first. A rehearsal under `wrangler dev` checked each in Chrome with a mouse and,
   at 390 pixels wide, a finger.
+- Review (0.13.0): `packages/core/test/review.test.ts` has who waits and who answers in every case, notes
+  tidied, and changes in the order they read; `diff-merge.test.ts` words compared with their formatting
+  and links. `packages/engine/test/review.test.ts` has a commit across sections waiting as one, approved
+  just as it was asked while others write in it, answers to an older version or a second time refused, a
+  disk that fails, sending back with and without taking out, asking again and joining, taking back,
+  sections made, deleted and moved in it, the notes an AI hears first, a reopened notebook, held changes
+  from before 0.13.0, and a randomized run of people and AIs asking, answering and typing at once, where
+  what is approved is always what was asked. `apps/cloud/test/review.test.ts` has the rule on the library,
+  its stamp on the way to a room, and through the Worker as two people and an AI, with the audit log and
+  the library's storage 7. `apps/web/test/review.test.tsx` has what waits for whom, the words, and each
+  kind of change drawn to plain HTML; `service-worker.test.ts` the pages it opens offline. A rehearsal
+  under `wrangler dev` checked it on the screens as four people with their AIs, at 1440 and 390 pixels
+  wide, with two reviewers answering at the same moment, a page opened before the library's cards were
+  in, and the connection gone, on the laptop program too, and moved what 0.12.2 kept forward.
 - By hand for 0.3.0: the release built twice is the same file; a copy made from `deploy/`, with
   Wrangler from its own lockfile, builds from it and uploads exactly what a deploy from source
   does, and runs under `wrangler dev`; `deploy.mjs` and `publish.mjs` ran against stand-ins for
@@ -2753,3 +2862,6 @@ are remembered per notebook in local storage.
   one run two ways (`/^(.+?)\s*</`), tries every place in a long run of one character, so its time
   grows with the square of the length: walk the text instead, or use `trim` and `trimEnds`
   (`core/text.ts`). GitHub's code scanning reports these as polynomial regular expressions.
+- `npm run build` compiles every package each time (`tsc -b --force`, a second or two; since 0.13.0).
+  Without it TypeScript goes by the files' times, and source files copied in from a zip can be older
+  than the last build, which then kept the packages' old code in `dist/`.

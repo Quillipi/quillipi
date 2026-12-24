@@ -43,6 +43,8 @@ import {
   type Pointing,
   type RepoInfo,
   type Restored,
+  type ReviewPage,
+  type ReviewRule,
   type SectionData,
   type ServerMessage,
   type UndoPlan,
@@ -124,8 +126,14 @@ export function signIn(): void {
   location.assign(`/signin?next=${encodeURIComponent(location.pathname + location.search)}`);
 }
 
+/** What a call that got no answer says, on every page that shows why something failed (since 0.13.0): a browser's own words, such as "Failed to fetch", say nothing to a reader. */
+export const NO_ANSWER = 'Quillipi couldn’t be reached. Check your connection, then try again.';
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init);
+  const response = await fetch(path, init).catch((failure: unknown) => {
+    // Browsers say a dropped connection with a TypeError; a call the page itself gave up stays as it was.
+    throw failure instanceof TypeError ? new Error(NO_ANSWER, { cause: failure }) : failure;
+  });
   const body = await response.json().catch(() => ({}));
   // The cloud says where to sign in; the laptop's own refusal says to use the link it printed.
   if (response.status === 401 && body.signIn) {
@@ -296,6 +304,8 @@ export const api = {
   setOrgInstructions: (id: string, text: string) => post<OrgInstructions>(`/api/orgs/${encodeURIComponent(id)}/instructions`, { text }),
   /** A notebook's own rule for AIs, by its room: people with Full access change it; null to follow its organization's. */
   setNotebookAi: (room: string, rule: NotebookAiRule | null) => post<NotebookCard>(`/api/notebooks/${encodeURIComponent(room)}/ai`, { rule }),
+  /** Whose commits need review in an organization's notebook, by its room (since 0.13.0): people with Full access change it; null for nobody's. */
+  setNotebookReview: (room: string, rule: ReviewRule | null) => post<NotebookCard>(`/api/notebooks/${encodeURIComponent(room)}/review`, { rule }),
   setDefault: (id: string) => post('/api/default', { id }),
   agents: () => request<AgentsData>('/api/agents'),
   disconnectAgent: (id: string) => post('/api/agents/disconnect', { id }),
@@ -324,8 +334,11 @@ export const api = {
   renameFolder: (path: string, name: string) => post<{ lines: string[] }>(`${calls()}/organize`, { ops: [{ op: 'rename', id: `${path}/`, name }] }),
   deleteSection: (section: string) => post(`${calls()}/delete`, { section }),
   deleteFolder: (folder: string) => post<{ sections: number }>(`${calls()}/delete`, { folder }),
-  /** Commits the changes shown ticked, by `section key`; `note` says when an AI changed one of them again just now, so it waits. */
-  commit: (message: string, keys: string[]) => post<{ commit: CommitSummary | null; note?: string }>(`${calls()}/commit`, { message, keys }),
+  /**
+   * Commits the changes shown ticked, by `section key`; `note` says when an AI changed one of them again just
+   * now, so it waits. Where commits need review it may wait instead (since 0.13.0): `asked` is then its ID.
+   */
+  commit: (message: string, keys: string[]) => post<{ commit: CommitSummary | null; asked?: string; note?: string }>(`${calls()}/commit`, { message, keys }),
   /** What a commit changed, for its row in the History panel, and the commits that changed one section. */
   commitDetails: (commit: string) => request<CommitDetails>(`${calls()}/commit?commit=${encodeURIComponent(commit)}`),
   sectionHistory: (section: string) => request<{ commits: string[] }>(`${calls()}/history?section=${encodeURIComponent(section)}`),
@@ -334,7 +347,18 @@ export const api = {
   instructions: () => request<{ text: string; given: string; tokens: number }>(`${calls()}/instructions`),
   setInstructions: (text: string) => post(`${calls()}/instructions`, { text }),
   include: (section: string, key: string, included: boolean) => post(`${calls()}/include`, { section, key, included }),
-  resolveHeld: (index: number, approve: boolean) => post(`${calls()}/held`, { index, approve }),
+  /**
+   * A commit that waits for review (since 0.13.0), with every change it makes, or how it was answered.
+   * An answer names the version that was read, so newer words asked for since are never approved
+   * unread; whoever asked, or whose AI did, takes it back or asks again.
+   */
+  reviewPage: (id: string, signal?: AbortSignal) => request<ReviewPage>(`${calls()}/review?id=${encodeURIComponent(id)}`, { signal }),
+  approve: (id: string, version: number) => post<{ commit: CommitSummary | null }>(`${calls()}/review`, { id, version, answer: 'approve' }),
+  sendBack: (id: string, version: number, note: string, takeOut: boolean) => post<{ kept: number }>(`${calls()}/review`, { id, version, answer: 'send-back', note, takeOut }),
+  takeBack: (id: string) => post(`${calls()}/review`, { id, answer: 'take-back' }),
+  askAgain: (id: string) => post<{ asked: string | null }>(`${calls()}/review`, { id, answer: 'again' }),
+  /** You have seen to a commit that was sent back to you: its card goes. */
+  seenSentBack: (id: string) => post(`${calls()}/sent-back`, { id }),
   /** A version kept for the person, in full, for its card; and done with it: used, merged or dismissed (since 0.7.1). */
   conflict: (id: string, signal?: AbortSignal) => request<ConflictDetails>(`${calls()}/conflict?id=${encodeURIComponent(id)}`, { signal }),
   /**

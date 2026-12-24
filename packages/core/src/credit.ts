@@ -7,6 +7,7 @@
  *     InkLog-Agent: ChatGPT
  *     InkLog-Co-Agent: Claude via claude.ai
  *     Co-authored-by: Priya Shah <1234+priya@users.noreply.github.com>
+ *     Reviewed-by: Karan Bhutak <5678+karan@users.noreply.github.com>
  *
  * `InkLog-Agent` names the AI that made the commit; each `InkLog-Co-Agent` names another AI whose
  * changes it holds. A person's commit that holds AIs' work has only the co-agent lines. Commits
@@ -15,6 +16,9 @@
  * `Co-authored-by` names each other person whose work the commit holds, their own or their AIs'
  * (since 0.8.0): the commit's Git author is whoever made it, and GitHub shows these people beside
  * them, as it does for any commit with these lines.
+ *
+ * `Reviewed-by` names the person who approved a commit that waited for review (since 0.13.0,
+ * review.ts), as Git's own projects write it. The commit stays its writer's.
  */
 import type { Person } from './protocol.js';
 
@@ -25,12 +29,16 @@ export interface Credit {
   coAgents: string[];
   /** Other people whose work the commit holds, the first to change first (since 0.8.0). */
   coAuthors?: Person[];
+  /** Who approved it, when it waited for review (since 0.13.0). */
+  reviewedBy?: Person;
 }
 
 const AGENT = 'InkLog-Agent';
 const CO_AGENT = 'InkLog-Co-Agent';
 /** GitHub's own trailer for a commit's other authors; Git reads a trailer's key in any case. */
 const CO_AUTHOR = 'Co-authored-by';
+/** Git's usual trailer for who reviewed a commit (since 0.13.0). */
+const REVIEWER = 'Reviewed-by';
 /** A trailer line: a key of letters, digits and dashes, then ": " and its value. */
 const TRAILER = /^([A-Za-z0-9][A-Za-z0-9-]*): (.+)$/;
 /** One or more blank lines, which end a paragraph. */
@@ -44,20 +52,21 @@ export function withCredit(message: string, credit: Credit): string {
     ...(credit.agent && oneName(credit.agent) ? [`${AGENT}: ${oneName(credit.agent)}`] : []),
     ...credit.coAgents.filter((name) => oneName(name)).map((name) => `${CO_AGENT}: ${oneName(name)}`),
     ...(credit.coAuthors ?? []).flatMap((person) => {
-      const line = coAuthorLine(person);
+      const line = personLine(CO_AUTHOR, person);
       return line ? [line] : [];
     }),
+    ...(credit.reviewedBy ? [personLine(REVIEWER, credit.reviewedBy)].filter((line) => line !== undefined) : []),
   ];
   const text = message.trimEnd();
   return lines.length ? `${text}\n\n${lines.join('\n')}` : text;
 }
 
 /**
- * A commit message's credit, and the message without its InkLog lines. Only a last paragraph made
- * wholly of trailer lines is read, as Git reads trailers, so the same words inside a message credit
- * nobody. Other trailers there stay in the message, and so do Co-authored-by lines, which are also
- * read as co-authors (since 0.8.0): the History panel shows them in the message, as it always has,
- * until it shows a commit's people itself (Design: Teams).
+ * A commit message's credit, and the message without the lines that carry it. Only a last paragraph
+ * made wholly of trailer lines is read, as Git reads trailers, so the same words inside a message
+ * credit nobody. Co-authored-by lines, and the first Reviewed-by, leave the message since 0.13.0, when
+ * History began to show a commit's people by name (before, it showed those lines); other trailers, and
+ * lines that name nobody, stay in it. The commit itself, here and on GitHub, keeps every line.
  */
 export function readCredit(text: string): { message: string } & Credit {
   const trimmed = text.trimEnd();
@@ -71,29 +80,31 @@ export function readCredit(text: string): { message: string } & Credit {
   let agent: string | undefined;
   const coAgents: string[] = [];
   const coAuthors: Person[] = [];
+  let reviewedBy: Person | undefined;
   const kept: string[] = [];
   trailers.forEach((trailer, index) => {
     const [, key, value] = trailer!;
-    const author = key!.toLowerCase() === CO_AUTHOR.toLowerCase() ? coAuthorOf(value!) : undefined;
+    const named = (trailerKey: string) => (key!.toLowerCase() === trailerKey.toLowerCase() ? personOf(value!) : undefined);
+    const author = named(CO_AUTHOR);
+    const reviewer = reviewedBy ? undefined : named(REVIEWER);
     if (key === AGENT && agent === undefined) agent = value!.trim();
     else if (key === CO_AGENT) coAgents.push(value!.trim());
-    else {
-      if (author) coAuthors.push(author);
-      kept.push(lines[index]!);
-    }
+    else if (author) coAuthors.push(author);
+    else if (reviewer) reviewedBy = reviewer;
+    else kept.push(lines[index]!);
   });
-  const people = coAuthors.length ? { coAuthors } : {};
-  if (agent === undefined && !coAgents.length) return { message: trimmed, coAgents: [], ...people };
+  const people = { ...(coAuthors.length ? { coAuthors } : {}), ...(reviewedBy ? { reviewedBy } : {}) };
+  if (kept.length === lines.length) return { message: trimmed, coAgents: [] };
   const body = trimmed.slice(0, start).trimEnd();
   return { message: kept.length ? `${body}\n\n${kept.join('\n')}` : body, ...(agent ? { agent } : {}), coAgents, ...people };
 }
 
 /**
- * A co-author as the trailer names them: a name, then their email in angle brackets at the end.
+ * A person as a trailer names them: a name, then their email in angle brackets at the end.
  * Read by walking the line, since 0.8.1: the pattern it replaced, /^(.+?)\s*<([^<>\s]+)>$/, tried
  * every length of name against the spaces after it, so one long line could keep Quillipi busy.
  */
-function coAuthorOf(value: string): Person | undefined {
+function personOf(value: string): Person | undefined {
   const text = value.trim();
   const open = text.lastIndexOf('<');
   if (open < 1 || !text.endsWith('>')) return undefined;
@@ -101,12 +112,12 @@ function coAuthorOf(value: string): Person | undefined {
   return EMAIL_CHARS.test(email) ? { name: text.slice(0, open).trim(), email } : undefined;
 }
 
-/** A co-author's trailer, or nothing for a person whose name or email can't go on one line. */
-function coAuthorLine({ name, email }: Person): string | undefined {
+/** A trailer that names a person, or nothing for one whose name or email can't go on one line. */
+function personLine(key: string, { name, email }: Person): string | undefined {
   const who = oneName(name).replace(/[<>]/g, '');
   const address = email.trim();
   if (!who || !isEmail(address)) return undefined;
-  return `${CO_AUTHOR}: ${who} <${address}>`;
+  return `${key}: ${who} <${address}>`;
 }
 
 /**

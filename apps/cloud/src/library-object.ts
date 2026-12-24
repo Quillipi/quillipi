@@ -43,6 +43,7 @@ import type {
   OrgRules,
   PeopleNews,
   Person,
+  ReviewRule,
   RightsChange,
   Space,
 } from '@inklog/core';
@@ -68,6 +69,7 @@ import {
   type NewNotebook,
   type Opened,
   type PeopleView,
+  type ReviewAnswer,
   type Rights,
   type Route,
   type SessionCheck,
@@ -284,6 +286,15 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().setNotebookAi(person, room, rule);
   }
 
+  /** Whose commits need review in a notebook, and a room's word that a waiting one was answered, for the audit log (since 0.13.0). */
+  setReview(person: string, room: string, rule: ReviewRule | null): NotebookCard {
+    return this.open().setReview(person, room, rule);
+  }
+
+  reviewed(room: string, person: string, answer: ReviewAnswer): void {
+    this.open().reviewed(room, person, answer);
+  }
+
   orgAis(person: string, id: string): OrgAis {
     return this.open().orgAis(person, id);
   }
@@ -496,9 +507,12 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().admitSignIn(visitor);
   }
 
-  /** Proves the object and its database answer, for /status. */
+  /**
+   * Proves the library opens, for /status. Since 0.13.0 it does open it, so /status says when a newer
+   * Quillipi saved it, as the deploy's own check waits to hear; before, the database answering was enough.
+   */
   ping(): string {
-    this.ctx.storage.sql.exec('SELECT 1').toArray();
+    this.open();
     return 'ok';
   }
 

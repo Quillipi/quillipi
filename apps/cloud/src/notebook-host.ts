@@ -14,10 +14,10 @@
  * unless a release from before 0.10.3, rolled back to, has since started one there, which knows
  * nothing of marks: then the room is that notebook's, and the mark no longer counts.
  */
-import { type Actor, type AgentRef, type AiLimit, type AiMode, type AiPerson, type BackupState, type Hold, type HostInstructions, type Level, type NotebookSummary, type PendingChange, type Person, type RecentEdit, type RepoInfo, type SectionMark, type ServerMessage, type TreeItem, onGitHub, orgWhose } from '@inklog/core';
-import { EditorApi, type EditorCall, type EditorReply, Engine, LAYOUT, type Update, UserError, initNotebook, runTool } from '@inklog/engine';
+import { type Actor, type AgentRef, type AiLimit, type AiMode, type AiPerson, type BackupState, type Hold, type HostInstructions, type Level, type NotebookSummary, type PendingChange, type Person, type RecentEdit, type RepoInfo, type ReviewRule, type SectionMark, type ServerMessage, type TreeItem, type WaitingBrief, type WaitingCommit, firstLine, onGitHub, orgWhose } from '@inklog/core';
+import { type AnsweredEvent, EditorApi, type EditorCall, type EditorReply, Engine, LAYOUT, type Update, UserError, initNotebook, runTool } from '@inklog/engine';
 import type { DurableStore } from './durable-store.js';
-import type { Directory } from './library.js';
+import type { Directory, ReviewAnswer } from './library.js';
 import type { Mirror } from './mirror.js';
 
 export interface NotebookStatus {
@@ -47,6 +47,8 @@ export interface RoomContext {
    * person's level alone): its person's level, its organization's rule for AIs or the notebook's own.
    */
   limits?: AiLimit[];
+  /** The notebook's own review rule, when it has one (since 0.13.0): every AI's commit there waits for someone who can review it. */
+  review?: ReviewRule;
   /** The notebook's organization's name, which those sentences name (since 0.11.0). */
   org?: string;
   /** The notebook's address, as AIs name it (since 0.9.0): `inklog`, or `acme/roadmap` in an organization. Its room's name when left out. */
@@ -72,6 +74,8 @@ export interface NotebookHostOptions {
    * hibernating WebSockets, each of which keeps its person.
    */
   broadcast?: (update: Update, except?: unknown) => void;
+  /** Tells the library which commit that waited for review a person approved or sent back, for its organization's audit log (since 0.13.0). */
+  reviewed?: (person: string, answer: ReviewAnswer) => Promise<void>;
   now?: () => number;
 }
 
@@ -86,8 +90,11 @@ export const TIMES_GAP_MS = 30_000;
 const RECENT_KEPT = 12;
 const RECENT_SHOWN = 4;
 const AGENT_COMMITS_SHOWN = 10;
-/** Sections listed with uncommitted or held changes on the card, at most. */
+/** Sections listed with uncommitted changes on the card, at most, and commits that wait for review (since 0.13.0). */
 const MARKED_SHOWN = 20;
+const WAITING_SHOWN = 20;
+/** The most of a waiting commit's message, and of its sections' titles, that a card carries. */
+const TITLES_SHOWN = 5;
 const RECENT_KEY = 'recent-edits';
 /**
  * The mark an erased room keeps (since 0.10.3): when it was erased and whether GitHub had all of its
@@ -111,6 +118,8 @@ export class NotebookHost {
   /** Who edited which section lately, and when storage last heard the first one's time. */
   private recent?: Omit<RecentEdit, 'title' | 'folder'>[];
   private recentKept = 0;
+  /** The library told of the last answered commit (since 0.13.0), which a call waits for before it answers. */
+  private logged: Promise<void> = Promise.resolve();
 
   constructor(
     readonly store: DurableStore,
@@ -192,7 +201,7 @@ export class NotebookHost {
    * Runs an agent's tool call. Everything it changed is saved before the reply goes back, and any
    * new commit is then pushed to GitHub. With a mirror, the first call imports the notebook.
    */
-  async runTool(agent: AgentRef, tool: string, args: unknown, { shared, directory, mode, limits, org, name }: RoomContext = {}): Promise<string> {
+  async runTool(agent: AgentRef, tool: string, args: unknown, { shared, directory, mode, limits, review, org, name }: RoomContext = {}): Promise<string> {
     this.live();
     await this.mirror?.ready();
     const engine = await this.open();
@@ -200,7 +209,7 @@ export class NotebookHost {
     const notebooks = directory && { ids: directory.notebooks.map((notebook) => notebook.name), fallback: directory.defaultName, here: name ?? this.name };
     try {
       // map shows how the mirror stands when it needs a person, and names the notebooks.
-      const why = { ...(limits?.length ? { limits } : {}), ...(org ? { org } : {}), address: name ?? this.name };
+      const why = { ...(limits?.length ? { limits } : {}), ...(review ? { review } : {}), ...(org ? { org } : {}), address: name ?? this.name };
       return await runTool(engine, agent, tool, args, { sharedInstructions: shared, notice: tool === 'map' ? this.mirror?.notice() : undefined, notebooks, ...(mode ? { mode } : {}), ...why });
     } finally {
       await this.settle();
@@ -213,6 +222,7 @@ export class NotebookHost {
     await engine.flush();
     // A push that can't be scheduled is reported by the mirror later; it never fails the call.
     await this.mirror?.changed().catch((error: unknown) => console.error('Could not schedule a push:', error));
+    await this.logged;
     await this.reportSoon();
   }
 
@@ -224,16 +234,17 @@ export class NotebookHost {
 
   /**
    * One call from the editor (editor-api.ts), the same calls the laptop answers, by `by`, the person
-   * signed in (since 0.8.0), at `level`, what they may do here (since 0.10.0). Like a tool call,
-   * everything it changed is saved before the reply goes back, and a commit is then pushed.
+   * signed in (since 0.8.0), at `level`, what they may do here (since 0.10.0), under the notebook's
+   * `review` rule (since 0.13.0). Like a tool call, everything it changed is saved before the reply
+   * goes back, and a commit is then pushed.
    */
-  async editorCall(call: EditorCall, by: Person, level: Level, sharedInstructions?: string | HostInstructions): Promise<EditorReply> {
+  async editorCall(call: EditorCall, by: Person, level: Level, sharedInstructions?: string | HostInstructions, review?: ReviewRule): Promise<EditorReply> {
     if (this.erased()) return { status: 410, json: { error: `${this.name} was deleted, and its copy here erased.` } };
     await this.mirror?.ready();
     const editor = await this.editor();
     this.shared = sharedInstructions;
     try {
-      return await editor.call(call, by, level);
+      return await editor.call(call, by, level, review);
     } finally {
       await this.settle();
     }
@@ -317,7 +328,8 @@ export class NotebookHost {
       ...(latest ? { last: { number: latest.number, message: latest.message, ...(latest.agent ? { agent: latest.agent } : {}), at: latest.at } } : {}),
       uncommitted: info.pending.length,
       agentUncommitted: info.pending.filter((change) => change.by.includes('agent')).length,
-      held: info.held.length,
+      held: info.waiting?.length ?? 0,
+      ...(info.waiting?.length ? { waiting: info.waiting.slice(0, WAITING_SHOWN).map(brief) } : {}),
       ...(info.conflicts?.length ? { kept: info.conflicts.length } : {}),
       // Blocks held for AIs after an edit war, while the hold lasts: Home's bell says so (since 0.7.3).
       ...(info.holds?.length ? { holds: holdsWith(info.holds, engine.holdPeople(), places) } : {}),
@@ -326,8 +338,7 @@ export class NotebookHost {
         .filter((commit) => commit.agent)
         .slice(0, AGENT_COMMITS_SHOWN)
         .map((commit) => ({ number: commit.number, agent: commit.agent!, message: commit.message, at: commit.at, author: commit.author })),
-      pendingSections: marks(info.pending.filter((change) => !change.held), places),
-      heldSections: marks(info.pending.filter((change) => change.held), places),
+      pendingSections: marks(info.pending.filter((change) => !change.held || change.newer), places),
       ...(engine.lastAgent() ? { lastAgent: engine.lastAgent() } : {}),
       backup,
     };
@@ -387,8 +398,16 @@ export class NotebookHost {
       info: (info) => ({ ...info, backup: this.backup() }),
       sharedInstructions: () => this.shared,
     });
-    const { broadcast } = this.options;
+    const { broadcast, reviewed } = this.options;
     if (broadcast) this.editorApi.listen(broadcast);
+    if (reviewed) {
+      // The answer stands whether or not the log hears of it.
+      engine.on('answered', (event) => {
+        const [person, answer] = [event.answeredBy.id, forLog(event)];
+        if (!person || !answer) return;
+        this.logged = this.logged.then(() => reviewed(person, answer)).catch((error: unknown) => console.error('Could not log a review:', error));
+      });
+    }
     return engine;
   }
 
@@ -417,6 +436,17 @@ export class NotebookHost {
     }
     return this.recent;
   }
+}
+
+/** An answer as an organization's audit log keeps it (since 0.13.0): approved or sent back, by a person. What someone took back themselves was never answered. */
+function forLog({ how, message, by, number, note }: AnsweredEvent): ReviewAnswer | undefined {
+  if (how !== 'approved' && how !== 'sent-back') return undefined;
+  return { how, message, by: by.of ? `${by.name} (${by.of.name})` : by.name, ...(number ? { number } : {}), ...(note ? { note } : {}) };
+}
+
+/** A waiting commit as Home's cards carry it (since 0.13.0): what it is, who asked and whether it holds an AI's work, which say whom it waits for. */
+function brief({ id, message, at, by, ai, count, sections }: WaitingCommit): WaitingBrief {
+  return { id, message: firstLine(message), at, by, ...(ai ? { ai } : {}), count, sections: sections.slice(0, TITLES_SHOWN).map((section) => section.title) };
 }
 
 /**

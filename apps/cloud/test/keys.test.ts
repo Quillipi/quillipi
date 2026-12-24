@@ -145,7 +145,7 @@ describe('access keys in the library', () => {
     const key = shelf.makeKey(OWNER, 'n8n', 'read', SECRET, []);
     // Keys alone left it at 2, so 0.6.2 could still open it; 0.9.1 raised it to 3 when people could
     // join, 0.10.0 to 4 with who may do what in each notebook, 0.10.2 to 5 with Guests, and 0.11.0 to 6 with the rules for AIs.
-    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '6' }]);
+    expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '7' }]);
     // Opening it again adds nothing twice, and 0.6.2's own way of adding a connection still works.
     expect(library(undefined, sql).library.keys(OWNER)).toEqual([key]);
     sql.exec("INSERT INTO connections (id, person, client, app, label, made) VALUES ('cursor22', ?, 'cursor-1', 'Cursor', 'Cursor', ?)", OWNER, Date.UTC(2026, 11, 1));

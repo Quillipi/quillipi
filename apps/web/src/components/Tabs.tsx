@@ -11,15 +11,16 @@
  * Tabs can be dragged into another order, closed with a middle-click, and the arrow keys move
  * between them. Shortcuts stay off the browser's own (Ctrl+W, Ctrl+T, Ctrl+Tab): Alt+W closes the
  * tab, Alt+Shift+T opens the last closed one again, and Alt+[ and Alt+] go to the tab before or
- * after. On a phone the tabs fold into one button that names the section and lists the others.
+ * after. On a phone the tabs fold into one button that names the section and lists the others, with
+ * Share at the list's end (since 0.13.0).
  */
 import { Check, ChevronDown, CloudOff, Eye, FileText, History, House, LoaderCircle, Plus, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ShareButton } from '../dialogs/Share';
+import { ShareButton, useSharing } from '../dialogs/Share';
 import { Account, Bell, PanelButton, ROUND_BUTTON, UpdateButton } from '../frame/TopBar';
 import { cn } from '../lib/cn';
 import { href, navigate, useRoute } from '../router';
-import { useApp, useCan } from '../store';
+import { useApp, useCan, useWaitingForYou } from '../store';
 import { aisIn } from '../makers';
 import { AgentMark, Face, WetDot, changedBy } from '../ui/Marks';
 import { MenuButton, type MenuItem } from '../ui/Menu';
@@ -120,21 +121,25 @@ export function TabBar() {
   const list: MenuItem[] = tabs.map((id) => ({ label: title(id), hint: id === current ? 'Open now' : undefined, icon: <FileText />, onSelect: () => navigate({ page: 'section', id: notebook, section: id }) }));
   const overview: MenuItem = { label: 'Overview', icon: <House />, onSelect: () => navigate({ page: 'notebook', id: notebook, folder: '' }) };
   const reopenItem: MenuItem = { label: 'Reopen closed tab', keys: 'Alt+Shift+T', onSelect: reopen };
+  // On a phone Share is in the list of sections, not in the bar (since 0.13.0).
+  const sharing = useSharing();
+  const share: MenuItem[] = sharing ? [{ label: 'Share', hint: sharing.text, icon: <sharing.Icon />, onSelect: sharing.open }] : [];
 
   return (
-    <header className="flex h-12 shrink-0 items-end gap-1 border-b border-border bg-surface pr-3 pl-2 max-md:h-14 max-md:items-center max-md:gap-2 max-md:px-3">
+    <header className="flex h-12 shrink-0 items-end gap-1 border-b border-border bg-surface pr-3 pl-2 max-md:h-14 max-md:items-center max-md:gap-1.5 max-md:px-3">
       <PanelButton className="mb-1.5 max-md:mb-0" />
 
-      {/* A phone: one button that names where you are and lists the open sections. */}
+      {/* A phone: one button that names where you are and lists the open sections, counted where the count leaves the name room. */}
       <MenuButton
         label={`Open sections: ${tabs.length}`}
-        className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-xl border border-border bg-background px-3 text-[14px] font-medium outline-none md:hidden"
-        items={[overview, ...(list.length ? ['divider' as const, ...list] : []), ...(reopenable ? ['divider' as const, reopenItem] : [])]}
+        className="@container flex h-10 min-w-0 flex-1 items-center gap-1.5 rounded-xl border border-border bg-background px-2.5 text-[14px] font-medium outline-none md:hidden"
+        items={[overview, ...(list.length ? ['divider' as const, ...list] : []), ...(reopenable ? ['divider' as const, reopenItem] : []), ...(share.length ? ['divider' as const, ...share] : [])]}
       >
-        {tabs.length > 0 && <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-md bg-brand-soft px-1 text-[11.5px] font-semibold text-brand">{tabs.length}</span>}
-        <span className="min-w-0 flex-1 truncate text-left">{current ? title(current) : 'Overview'}</span>
+        {tabs.length > 0 && <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-md bg-brand-soft px-1 text-[11.5px] font-semibold text-brand @max-[104px]:hidden">{tabs.length}</span>}
+        <span className="min-w-0 flex-1 truncate text-left">{current ? title(current) : route.page === 'review' ? 'Review' : route.page === 'notebook-settings' ? 'Settings' : 'Overview'}</span>
         <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       </MenuButton>
+      {sharing?.dialog}
 
       <div ref={strip} role="tablist" aria-label="Open sections" onKeyDown={onKeyDown} className="no-scrollbar flex min-w-0 items-end gap-0.5 self-stretch overflow-x-auto overflow-y-hidden pt-[11px] max-md:hidden">
         <div data-tab className={cn(TAB, onOverview && TAB_CURRENT)}>
@@ -244,7 +249,7 @@ export function TabBar() {
       </div>
 
       <span className="flex-1 max-md:hidden" />
-      <div className="mb-1.5 flex shrink-0 items-center gap-2 max-md:mb-0">
+      <div className="mb-1.5 flex shrink-0 items-center gap-2 max-md:mb-0 max-md:gap-1.5">
         <PeopleHere />
         <Status />
         <ShareButton />
@@ -289,18 +294,18 @@ function Status() {
   );
 }
 
-/** Opens and closes the History panel; it carries the number of uncommitted changes, and ✦ when a change waits for you. */
+/** Opens and closes the History panel; it carries the number of uncommitted changes, and ✦ when a commit waits for you. */
 function HistoryButton() {
   const open = useApp((state) => state.historyOpen);
   const pending = useApp((state) => state.info?.pending.length ?? 0);
-  const held = useApp((state) => state.info?.held.length ?? 0);
-  const label = `History${pending ? `: ${pending} uncommitted` : ''}${held ? `, ${held} waiting for you` : ''}`;
+  const waiting = useWaitingForYou().length;
+  const label = `History${pending ? `: ${pending} uncommitted` : ''}${waiting ? `, ${waiting} waiting for you` : ''}`;
   return (
     <Tooltip label={open ? 'Hide History' : 'History and commit'} keys="Ctrl ↵">
       <button type="button" aria-label={label} aria-pressed={open} onClick={() => useApp.getState().setHistoryOpen(!open)} className={cn(ROUND_BUTTON, 'flex w-auto min-w-9 items-center justify-center gap-1.5 px-2.5 touch:w-auto touch:min-w-10')}>
         <History className="size-[17px]" aria-hidden="true" />
         {pending > 0 && <span className="text-[12.5px] font-semibold tabular-nums">{pending}</span>}
-        {held > 0 && <AgentMark label="A change waits for you" className="text-[11px]" />}
+        {waiting > 0 && <AgentMark label="A commit waits for you" className="text-[11px]" />}
       </button>
     </Tooltip>
   );

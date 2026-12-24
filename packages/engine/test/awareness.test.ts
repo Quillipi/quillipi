@@ -181,7 +181,7 @@ describe('read says who changed what', () => {
     await engine.commit('Longer');
     const grown = line(engine, 'Quillipi');
     await runTool(engine, CLAUDE, 'patch', { path: 'plan', visit: claude, ops: [{ op: 'replace', id: long.id, base: blockHash(grown), text: 'Quillipi.' }], commit: 'Shorter' });
-    expect((await runTool(engine, CLAUDE, 'read', { path: ['plan'], visit: claude })).split('\n').at(-1)).toBe(`uncommitted: ^${long.id} edited by you just now, held for Karan's review`);
+    expect((await runTool(engine, CLAUDE, 'read', { path: ['plan'], visit: claude })).split('\n').at(-1)).toBe(`uncommitted: ^${long.id} edited by you just now, waits for review`);
   });
 
   it('with who, says who last committed each block, grouped by commit, the newest first, the chat’s own as you', async () => {

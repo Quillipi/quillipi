@@ -7,6 +7,8 @@
  * `sections/`; inklog.json adds their names and the order (core/layout.ts).
  */
 import {
+  type Answer,
+  type AnsweredCommit,
   AI_HERE_MS,
   AI_QUIET_MS,
   type Activity,
@@ -25,7 +27,6 @@ import {
   type ConflictDetails,
   type Credit,
   type Doers,
-  type HeldChange,
   type Hold,
   type HostInstructions,
   MAX_NOTEBOOK_TITLE,
@@ -40,9 +41,14 @@ import {
   type Person,
   type PersonActor,
   type RepoInfo,
+  type ReviewPage,
+  type ReviewRule,
+  type ReviewSection,
   type SaveReply,
   type Section,
   type SectionData,
+  type SentBack,
+  type WaitingCommit,
   type TreeItem,
   type UndoLine,
   type UndoPlan,
@@ -61,17 +67,20 @@ import {
   cloneTree,
   countChanges,
   diffBlocks,
+  firstLine,
   folderItems,
   formatAgo,
   folderNames,
   frontMatterId,
   isReservedName,
+  joinMessages,
   joinPath,
   mergeBlock,
   mergeBlocks,
   mergeEdits,
   type EditClash,
   metaFile,
+  needsReview,
   newId,
   outline,
   parseMeta,
@@ -91,6 +100,7 @@ import {
   renderCanvasSvg,
   renderHits,
   restoreIds,
+  reviewChanges,
   reviewReasons,
   sameBlocks,
   sameContent,
@@ -114,6 +124,24 @@ import { ChangeLog, type LogEntry } from './change-log.js';
 import { digestHex } from './digest.js';
 import { Emitter } from './emitter.js';
 import { type FileChanges, LAYOUT, type NotebookStore } from './store.js';
+import {
+  ANSWERED_KEPT_MS,
+  type AnsweredRecord,
+  type HeldBefore,
+  MAX_ANSWERED,
+  MAX_SENT_BACK,
+  MAX_WAITING,
+  type Sealed,
+  type SealedSection,
+  type SentBackRecord,
+  WAITING_DIR,
+  type WaitingPart,
+  type WaitingRecord,
+  joinHeld,
+  readSealed,
+  reasonBlock,
+  waitingFile,
+} from './waiting.js';
 
 /** Versions kept per section, so an editor save based on a recent one can still be merged. */
 const KEPT_VERSIONS = 50;
@@ -211,8 +239,10 @@ const MAX_CHANGES_COMMITS = 50;
 const PERSON_KEY = 'person';
 const PERSON_PREFIX = 'person:';
 const ORG_PREFIX = 'org:';
-/** Why an AI's change is held when its commits wait for the person (since 0.7.4), as the History panel says it: "It is set to …". */
+/** Why an AI's commit waits when its commits wait for the person (since 0.7.4), as its review page says it: "It is set to …". */
 const REVIEW_REASON = 'is set to Commits wait for you';
+/** Why a commit waits under the notebook's own review rule (since 0.13.0, core's review.ts): an AI's, anyone's who can't review, and a person's that takes in an AI's work. */
+const RULE_REASONS = { ai: 'waits since AI commits need review here', person: 'waits since commits need review here', takesAi: 'waits since it takes in an AI’s work, which needs review here' } as const;
 /**
  * An AI from before 0.6.0, when local state kept only 'person' or 'agent' for each block: which AI
  * isn't known, so any AI may commit its changes, as then.
@@ -272,7 +302,13 @@ interface LocalState {
   excluded?: string[];
   ticked?: string[];
   visited?: number;
-  held: HeldRecord[];
+  /** Commits that wait for review, oldest first (since 0.13.0, waiting.ts); what each holds is in a file of its own. */
+  waiting?: WaitingRecord[];
+  /** How the last of them were answered, for a page still open on one, and the ones sent back, for the people they came back to (since 0.13.0). */
+  answered?: AnsweredRecord[];
+  sentBack?: SentBackRecord[];
+  /** Before 0.13.0, the changes held for review, by section; sealed as waiting commits when the notebook opens. */
+  held?: HeldBefore[];
   /** The commit each agent saw on its last visit, by its maker key (by its name before 0.6.0). */
   seen: Record<string, string>;
   /** When each agent last got the owner's instructions, and which version of them, by its maker key (by its name before 0.6.0). */
@@ -372,7 +408,12 @@ interface ConflictRecord {
  * after it did (since 0.7.3).
  */
 interface Heard {
-  what: Conflict['how'] | 'undone' | 'rejected' | 'reverted' | 'held' | 'moved';
+  what: Conflict['how'] | 'undone' | 'rejected' | 'reverted' | 'held' | 'moved' | Answer;
+  /** For its commit that waited for review and was answered (since 0.13.0): which, its message, the note it was sent back with, and whether its changes were taken out of the text. */
+  review?: string;
+  message?: string;
+  note?: string;
+  out?: true;
   section?: string;
   blocks?: string[];
   /** For `reverted`: the commit the person is undoing. */
@@ -465,6 +506,8 @@ interface Staged {
   agents?: { text: string | undefined };
   /** The change count when it was asked for: every change it takes has a number up to this. */
   n: number;
+  /** For a commit that waited for review (since 0.13.0): the change count when each of its changes was asked, by `section key`, where that was before `n`. */
+  upTo?: Map<string, number>;
 }
 
 /**
@@ -475,11 +518,21 @@ interface Committer {
   key: string;
   agent?: string;
   author: string;
+  /** For a commit that waited for review (since 0.13.0): whom it credits, as it was asked, its reviewer included; and who had asked, whom the answer tells itself. */
+  credit?: Credit;
+  asker?: string;
 }
 
-/** A change held for the person's review, with the maker key of the AI whose commit it was (since 0.8.0), whose person the commit is made as. */
-interface HeldRecord extends HeldChange {
-  by?: string;
+/** A commit that waited for review was answered (since 0.13.0), for the host: an organization's audit log keeps it. */
+export interface AnsweredEvent {
+  how: Answer;
+  message: string;
+  /** Who asked, as everyone reads it: a person, or an AI by name, with whom it works for. */
+  by: Maker;
+  /** The person who answered. */
+  answeredBy: Person;
+  number?: number;
+  note?: string;
 }
 
 /** Every section of one commit: their blocks and their files, by section ID. */
@@ -519,7 +572,7 @@ export interface Organized {
   created: string[];
 }
 
-export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
+export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answered: [AnsweredEvent] }> {
   private sections = new Map<string, SectionState>();
   /** Where each section's file is now, such as `sections/research/pricing.md`. */
   private files = new Map<string, string>();
@@ -540,7 +593,12 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   private snapshots = new Map<string, Snapshot>();
   /** What each commit changed, once it has been asked for (commitDetails). */
   private commitDetailsKept = new Map<string, CommitDetails>();
-  private state: LocalState = { makers: {}, held: [], seen: {} };
+  private state: LocalState = { makers: {}, seen: {} };
+  /** What each waiting commit holds, by its ID (since 0.13.0), and those whose files must be written, or removed once they are answered. */
+  private sealed = new Map<string, Sealed>();
+  private sealedDirty = new Set<string>();
+  /** Waiting commits being answered at this moment, so a second answer is refused. */
+  private answering = new Set<string>();
   /**
    * The notebook's own person: on a laptop its one person, from the folder's Git settings, and in the
    * cloud the Quillipi's owner, whom the host names. A change nobody is recorded for, such as an edit
@@ -587,8 +645,10 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    * Each block's changes since its last commit, oldest first, by `section blockId`, and the
    * arrangement's by LAYOUT_KEY: who made each and its number on the change count. Local state
    * keeps only the makers; these numbers let a commit credit and clear exactly the changes up to
-   * the moment it was asked for. Kept in memory, since no commit waits across a restart: a block's
-   * list starts from its makers, numbered 0, the first time it is needed.
+   * the moment it was asked for. Kept in memory: a block's
+   * list starts from its makers, each numbered by their latest change in the change log, the first
+   * time it is needed (since 0.13.0; before, 0), since a commit that waits for review can be approved
+   * after a restart, and whoever changed its blocks after it was asked keeps those changes.
    */
   private numbered = new Map<string, Change[]>();
   /** This run of the engine; the first part of every section version. */
@@ -639,6 +699,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     this.agents = await this.repo.read(LAYOUT.agents);
     if (this.agents !== undefined) this.written.set(LAYOUT.agents, this.agents);
     await this.loadChangeLog();
+    await this.loadWaiting();
     this.upgradeState();
     await this.tidyAssets();
     if (this.state.conflicts && this.keptNow().length < this.state.conflicts.length) this.keepConflicts(this.keptNow());
@@ -659,11 +720,34 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   }
 
   /**
+   * Reads what each waiting commit holds (since 0.13.0). One whose file can't be read waits no longer:
+   * its changes are still in the text, uncommitted, as they always were.
+   */
+  private async loadWaiting(): Promise<void> {
+    const waiting = Array.isArray(this.state.waiting) ? this.state.waiting : [];
+    const files = new Set(await this.repo.list(WAITING_DIR, '.json'));
+    const kept: WaitingRecord[] = [];
+    for (const record of waiting) {
+      const sealed = files.has(waitingFile(record.id)) ? readSealed(await this.repo.read(waitingFile(record.id))) : undefined;
+      if (!sealed) continue;
+      this.sealed.set(record.id, sealed);
+      kept.push(record);
+      files.delete(waitingFile(record.id));
+    }
+    // A file nothing names is one whose commit was answered just before the notebook closed.
+    for (const file of files) await this.repo.remove(file);
+    if (kept.length) this.state.waiting = kept;
+    else delete this.state.waiting;
+    if (kept.length !== waiting.length) this.repoChanged();
+  }
+
+  /**
    * Moves local state from before 0.8.0 forward as the notebook opens, and keeps the own person's
    * name and email as the host gives them now. What the one person left out, ticked and last visited
    * becomes theirs by their maker key. Where the host knows their GitHub number (the cloud, whose
    * rooms are storage 3 from then on), every plain `person` key, which stood for them, becomes
-   * `person:<number>`, in local state and in the change log. Running it again changes nothing.
+   * `person:<number>`, in local state and in the change log. And changes held for review before 0.13.0
+   * become waiting commits, sealed as they are now. Running it again changes nothing.
    */
   private upgradeState(): void {
     const state = this.state;
@@ -684,6 +768,15 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const logged = own !== PERSON_KEY && this.changeLog.renameMaker(PERSON_KEY, own);
     if (own !== PERSON_KEY) renameMaker(state, PERSON_KEY, own);
     state.people = { ...state.people, [own]: { ...this.own } };
+    if (state.held?.length) {
+      const pending = new Set(this.pending().map((change) => `${change.section} ${change.key}`));
+      for (const items of joinHeld(state.held)) {
+        const keys = new Set(items.flatMap((item) => item.keys.map((key) => `${item.section} ${key}`)).filter((full) => pending.has(full)));
+        const { by = own, agent, message, at } = items[0]!;
+        if (keys.size) this.ask(keys, message, by, { agent, at, reasons: [...new Set(items.flatMap((item) => item.reasons))] });
+      }
+    }
+    delete state.held;
     if (logged || JSON.stringify(state) !== before) this.repoChanged();
   }
 
@@ -728,7 +821,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const records = await this.repo.log();
     this.parents = new Map(records.map((record) => [record.oid, record.parent]));
     this.commits = records.map((record, index) => {
-      const { message, agent, coAgents, coAuthors } = readCredit(record.message);
+      const { message, agent, coAgents, coAuthors, reviewedBy } = readCredit(record.message);
       return {
         oid: record.oid,
         number: records.length - index,
@@ -738,6 +831,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
         ...(agent ? { agent } : {}),
         ...(coAgents.length ? { coAgents } : {}),
         ...(coAuthors?.length ? { coAuthors: coAuthors.map((person) => person.name) } : {}),
+        ...(reviewedBy ? { reviewedBy: reviewedBy.name } : {}),
       };
     });
   }
@@ -810,7 +904,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       const space = full.indexOf(' ');
       return space < 0 ? full : `${renamed(full.slice(0, space))}${full.slice(space)}`;
     });
-    this.state.held = this.state.held.map((held) => ({ ...held, section: renamed(held.section) }));
+    if (this.state.held) this.state.held = this.state.held.map((held) => ({ ...held, section: renamed(held.section) }));
     this.repoChanged();
   }
 
@@ -857,7 +951,9 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       tree: cloneTree(this.tree),
       commits: this.commits,
       pending,
-      held: this.state.held.map((held) => this.heldAs(held, plain ? undefined : me)),
+      waiting: (this.state.waiting ?? []).map((record) => this.waitingAs(record, plain ? undefined : me, pending)),
+      ...(plain ? {} : this.sentBackTo(me)),
+      held: [],
       activity: this.activity.slice(-50),
       // Each AI as this person reads it: their own alone, anyone else's with its person's name (since 0.11.0).
       agents: [...new Set([...this.agentsSeen].filter(([, { at }]) => at > cutoff).map(([app, { name }]) => (plain ? name : this.aiCalled(name, app, me))))],
@@ -917,20 +1013,6 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   /** The two AIs of each hold with the person each works for, for Home's cards, which everyone reads alike (since 0.11.0). */
   holdPeople(): (AiPerson | null)[][] {
     return this.holdsNow().map(({ between }) => between.map((key) => this.aiPerson(key) ?? null));
-  }
-
-  /**
-   * A held review as one person sees it (since 0.11.0): its AI and makers named as they read them,
-   * and whether it is someone else's AI's, which takes Can review to answer (since 0.10.0).
-   */
-  private heldAs({ by, ...held }: HeldRecord, me: string | undefined): HeldChange {
-    const key = by ?? this.ownKey;
-    if (me === undefined) return held;
-    const theirs = this.personOf(key) === me;
-    if (theirs || !isAi(key)) return theirs ? held : { ...held, others: true };
-    const agent = this.aiCalled(held.agent, key, me);
-    const makers = held.makers?.map((maker) => (maker.kind === 'agent' && maker.name === held.agent ? { ...maker, name: agent } : maker));
-    return { ...held, agent, ...(makers ? { makers } : {}), others: true };
   }
 
   /** Every section, in tree order. */
@@ -996,7 +1078,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /**
    * Changes since HEAD, with who made them and whether `viewer`'s next commit includes them (by
-   * default the own person's): not held for review, not left out by them, and either theirs, made
+   * default the own person's): not in a commit that waits for review, not left out by them, and either theirs, made
    * only by them and their own AIs and not an AI's work of the last 2 minutes, or ticked by them
    * (TD10, since 0.8.0). With one person every change is theirs, as before. Someone who can't review
    * the notebook (`review` false, since 0.10.0) takes in only the changes they ticked that they had a
@@ -1005,7 +1087,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    */
   pending(viewer: Person = this.own, review = true, plain = false): PendingChange[] {
     const me = this.personKey(viewer);
-    const held = new Set(this.state.held.flatMap((item) => item.keys.map((key) => `${item.section} ${key}`)));
+    const waits = this.waitingSlots();
     const leftOut = new Set(this.state.leftOut?.[me]);
     const ticked = new Set(this.state.tickedBy?.[me]);
     const now = Date.now();
@@ -1017,8 +1099,10 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       const idle = working === undefined ? this.idleFor(section, key, makers, now) : undefined;
       const theirs = this.theirsAlone(makers, me) && working === undefined;
       const yours = makers.some((maker) => this.personOf(maker) === me);
-      const included = !held.has(full) && !leftOut.has(full) && (theirs || (ticked.has(full) && (review || yours)));
-      changes.push({ section, key, change, ...this.made(makers, plain ? undefined : me), held: held.has(full), included, ...(working === undefined ? {} : { working }), ...(idle === undefined ? {} : { idle }), ...(yours ? {} : { others: true as const }) });
+      const waiting = this.waitsIn(waits, section, key);
+      const included = !waiting && !leftOut.has(full) && (theirs || (ticked.has(full) && (review || yours)));
+      const held = waiting ? { held: true, waits: waiting.id, ...(this.newerThan(waiting, slotOf(section, key)) ? { newer: true as const } : {}) } : { held: false };
+      changes.push({ section, key, change, ...this.made(makers, plain ? undefined : me), ...held, included, ...(working === undefined ? {} : { working }), ...(idle === undefined ? {} : { idle }), ...(yours ? {} : { others: true as const }) });
     };
     for (const id of this.allSectionIds()) {
       const diff = diffBlocks(this.headSections.get(id) ?? [], this.sections.get(id)?.blocks ?? []);
@@ -1074,7 +1158,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /**
    * Makers as one person reads them, by a person's maker key, by name, and the kinds among them; with
-   * no viewer, each AI by its name alone, as it is kept with a held review and sent on Home's cards.
+   * no viewer, each AI by its name alone, as it is sent on Home's cards.
    */
   private made(keys: readonly string[], viewer?: string): Pick<PendingChange, 'makers' | 'by'> {
     const named = keys.map((key) => this.makerOf(key, viewer));
@@ -1746,17 +1830,22 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    * person. `adopt` names other visits of the same app whose changes go in too: v0, the app's
    * shared visit, at any time, and an earlier chat once it has been idle for 30 minutes. `sections`
    * narrows the commit to some sections, like committing some files; the arrangement goes in only
-   * without it. Risky changes (long deletions, big cuts) are held until the person approves them,
-   * each AI's apart. Changes from before 0.6.0, whose AI isn't known, go with any AI's commit, as
-   * they did then. The reply says what went in, what was held, and what was left for whom.
+   * without it. Risky changes (long deletions, big cuts) wait until the person approves them, a
+   * whole section with one at a time. Changes from before 0.6.0, whose AI isn't known, go with any
+   * AI's commit, as they did then. The reply says what went in, what waits, and what was left for whom.
    *
    * `review` is for an AI whose commits wait for the person (Commits wait for you, since 0.7.4):
-   * every change it would commit is held for review, the folders and order included, so nothing it
-   * does reaches the history until the person approves it. Since 0.11.0 `rule` names the rule that
+   * every change it would commit waits for review, the folders and order included, so nothing it
+   * does reaches the history until someone approves it. Since 0.11.0 `rule` names the rule that
    * holds them when it isn't the AI's own mode, such as "Acme’s rule for AIs", which its reasons say;
-   * and a held commit waits for the person the AI works for, not always the own person.
+   * and its commit waits for the person the AI works for, not always the own person. Since 0.13.0
+   * `reviewers` says the notebook's own review rule does: only someone who can review it answers.
+   *
+   * What waits is one commit, whatever sections it changes, sealed as it is now (since 0.13.0,
+   * waiting.ts). An AI that changed the same blocks again and commits again joins what already waited:
+   * one commit, with the newest words; and what it took back out of the text itself leaves it.
    */
-  async agentCommit(message: string, agent: AgentRef, options: { adopt?: readonly string[]; sections?: readonly string[]; review?: boolean; rule?: string } = {}): Promise<string> {
+  async agentCommit(message: string, agent: AgentRef, options: { adopt?: readonly string[]; sections?: readonly string[]; review?: boolean; rule?: string; reviewers?: boolean } = {}): Promise<string> {
     const actor = agentActor(agent);
     const me = this.seeAgent(actor);
     const notes: string[] = [];
@@ -1768,12 +1857,21 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     // No AI commits a person's words: a block anyone changed besides AIs waits for a person.
     const byPeople = (keys: readonly string[]) => keys.some(isPerson);
     const ours = (keys: readonly string[]) => madeLast(keys) && !byPeople(keys);
+    // A commit of its own that waited for a cut it has put back since has no reason to wait any more: its changes go in now.
+    const theirs = () => (this.state.waiting ?? []).filter((record) => takes.has(record.by) && !this.answering.has(record.id));
+    if (!options.review) for (const record of theirs()) if (this.risksNothing(record)) this.leaveWaiting(record, 'taken-back', me);
     const all = this.pending().map((change) => ({ change, keys: this.makerKeys(change.section, change.key) }));
     const pending = only ? all.filter(({ change }) => only.has(change.section)) : all;
-    const mine = pending.filter(({ change, keys }) => ours(keys) && !change.held).map(({ change }) => change);
-    const outside = only ? all.filter(({ change, keys }) => !only.has(change.section) && ours(keys) && !change.held).map(({ change }) => change) : [];
-    const forPeople = pending.filter(({ keys }) => madeAny(keys) && byPeople(keys));
-    const waiting = pending.filter(({ change, keys }) => change.held && madeAny(keys) && !byPeople(keys)).map(({ change }) => change);
+    // What it asked for that waits: words of its own on top of those join them, everything else there waits for the answer.
+    const own = theirs();
+    const asked = new Set(own.map((record) => record.id));
+    const free = (change: PendingChange) => !change.held || (change.newer === true && asked.has(change.waits!));
+    const mine = pending.filter(({ change, keys }) => ours(keys) && free(change)).map(({ change }) => change);
+    const outside = only ? all.filter(({ change, keys }) => !only.has(change.section) && ours(keys) && free(change)).map(({ change }) => change) : [];
+    const forPeople = pending.filter(({ change, keys }) => !change.held && madeAny(keys) && byPeople(keys));
+    const waiting = pending.filter(({ change, keys }) => madeAny(keys) && change.held && !(ours(keys) && free(change))).map(({ change }) => change);
+    // Blocks of a commit of its own that waits, which it has taken back out of the text since: they leave that commit.
+    const undone = new Set(only ? [] : own.flatMap((record) => this.undoneIn(record, all.map(({ change }) => change), (key) => takes.has(key))));
     const forOthers = pending.filter(({ change, keys }) => !change.held && madeAny(keys) && !madeLast(keys) && !byPeople(keys));
     // Work of this app's other chats that this one never touched, which it may adopt.
     const app = connectionKey(me);
@@ -1783,38 +1881,42 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const org = this.orgNameOf(me);
     const lines: string[] = [];
     const included = new Set<string>();
+    const wait = new Set<string>();
+    const risky: string[] = [];
 
     for (const section of new Set(mine.map((change) => change.section))) {
       const items = mine.filter((change) => change.section === section);
-      const layout = section === LAYOUT_CHANGE.section;
-      if (layout && !options.review) {
-        for (const change of items) included.add(`${section} ${change.key}`);
-        continue;
-      }
-      const ids = new Set(items.map((change) => blockIdOf(change.key)));
-      const reasons = layout ? [] : reviewReasons(this.blocksAtHead(section), this.sections.get(section)?.blocks ?? [], ids);
-      if (options.review) reasons.unshift(options.rule ? `waits for review under ${options.rule}` : REVIEW_REASON);
-      if (reasons.length) {
-        // Only this AI's changes are held, with everyone who made them.
-        const { makers } = this.made(this.firstMakers(items.map((change) => slotOf(section, change.key))));
-        this.state.held.push({ section, keys: items.map((change) => change.key), reasons, message, agent: actor.agent, at: Date.now(), makers, by: me });
-        const place = layout ? 'the folders and order' : section;
-        const also = reasons.length > 1 ? `, and it ${reasons.slice(1).join('; ')}` : '';
+      const found = section === LAYOUT_CHANGE.section ? [] : reviewReasons(this.blocksAtHead(section), this.sections.get(section)?.blocks ?? [], new Set(items.map((change) => blockIdOf(change.key))));
+      risky.push(...found);
+      // More words for a commit that waits wait with it.
+      const waits = options.review || found.length > 0 || items.some((change) => change.held);
+      for (const change of items) (waits ? wait : included).add(`${section} ${change.key}`);
+    }
+
+    if (wait.size || undone.size) {
+      const why = !options.review ? [] : [options.reviewers ? RULE_REASONS.ai : options.rule ? `waits for review under ${options.rule}` : REVIEW_REASON];
+      const about = new Set([...undone, ...[...wait].map((full) => slotOf(...splitKey(full)))]);
+      const { record, joined } = this.ask(wait, message, me, { agent: actor.agent, reasons: [...why, ...risky], undone, join: own.filter((other) => slotsOf(other).some((slot) => about.has(slot))) });
+      const places = andList([...new Set([...wait].map((full) => splitKey(full)[0]))].map((section) => section || 'the folders and order'));
+      const also = risky.length ? `, and it ${risky.join('; ')}` : '';
+      if (wait.size && record) {
         lines.push(
-          org
-            ? !options.review
-              ? `⏸ held the changes to ${section} for someone in ${org} who can review it: ${reasons.join('; ')}`
-              : options.rule
-                ? `⏸ held the changes to ${place} for review: every AI commit here waits under ${options.rule}, until someone who can review it approves${also}`
-                : `⏸ held the changes to ${place} for review: every commit of yours here waits for someone in ${org} who can review it${also}`
+          options.reviewers
+            ? `⏸ held the changes to ${places} for review: every AI commit here waits until someone who can review it approves${also}`
             : !options.review
-              ? `⏸ held the changes to ${section} for ${reviewer} to review: ${reasons.join('; ')}`
+              ? `⏸ held the changes to ${places} for ${org ? `someone in ${org} who can review it` : `${reviewer} to review`}: ${risky.join('; ') || 'they belong to a commit that waits'}`
               : options.rule
-                ? `⏸ held the changes to ${place} for review: every AI commit here waits under ${options.rule}, until ${reviewer} or someone who can review it approves${also}`
-                : `⏸ held the changes to ${place} for ${reviewer} to review: every commit of yours here waits for ${reviewer}'s review${also}`,
+                ? `⏸ held the changes to ${places} for review: every AI commit here waits under ${options.rule}, until ${org ? '' : `${reviewer} or `}someone who can review it approves${also}`
+                : `⏸ held the changes to ${places} for ${org ? 'review' : `${reviewer} to review`}: every commit of yours here waits for ${org ? `someone in ${org} who can review it` : `${reviewer}'s review`}${also}`,
         );
-      } else {
-        for (const change of items) included.add(`${section} ${change.key}`);
+      }
+      // One commit waits, not two, when it is about the same blocks.
+      for (const other of joined) {
+        lines.push(
+          record
+            ? `${wait.size ? 'They join' : 'Took what you undid out of'} your commit that already waited, "${firstLine(other.message)}", which holds ${changeCount(Object.keys(record.parts).length)} now.`
+            : `Took back your commit that waited, "${firstLine(other.message)}": nothing of it is in the text any more.`,
+        );
       }
     }
 
@@ -1844,7 +1946,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       lines.push(`Left ${changeCount(changes.length)} uncommitted for ${this.whoFor(key, me)}, who changed ${them(changes.length)} after you and will credit you: ${changeList(changes)}.`);
     }
     if (waiting.length) {
-      lines.push(`${changeCount(waiting.length)} you worked on ${waiting.length === 1 ? 'waits' : 'wait'} for ${reviewer}'s review: ${changeList(waiting)}.`);
+      lines.push(`${changeCount(waiting.length)} you worked on ${waiting.length === 1 ? 'waits' : 'wait'} for review: ${changeList(waiting)}. You're told here how it is answered.`);
     }
     if (outside.length) {
       lines.push(`${changeCount(outside.length)} of yours ${outside.length === 1 ? 'is' : 'are'} outside the sections you named: ${changeList(outside)}.`);
@@ -1920,6 +2022,12 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const kept = (this.state.replies ?? []).filter((entry) => now - entry.at < REPEAT_MS && !(entry.by === by && entry.call === call));
     this.state.replies = [...kept, { by, call, at: now, reply }].slice(-MAX_REPLIES);
     this.repoChanged();
+  }
+
+  /** A person took these makers' changes out again (since 0.13.0): the same call from one of them is one to carry out, not a retry of what was applied. */
+  private forgetCalls(makers: Iterable<string>): void {
+    const gone = new Set(makers);
+    if (this.state.replies) this.state.replies = this.state.replies.filter((entry) => !gone.has(entry.by));
   }
 
   // ---------------------------------------------------------------------------
@@ -2006,7 +2114,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       const entry = change.change === 'moved' ? undefined : this.changeLog.last(section, blockIdOf(change.key));
       const when = entry && entry.by === keys.at(-1) ? ` ${formatAgo(entry.at, now)}` : '';
       const before = [...new Set(keys.slice(0, -1).map((key) => this.whoFor(key, me)))].filter((who) => who !== last);
-      return `^${blockIdOf(change.key)} ${CHANGE_WORDS[change.change]} by ${last}${when}${before.length ? `, ${andList(before)} before` : ''}${change.held ? `, ${this.heldFor(section, change.key)}` : ''}`;
+      return `^${blockIdOf(change.key)} ${CHANGE_WORDS[change.change]} by ${last}${when}${before.length ? `, ${andList(before)} before` : ''}${change.held ? ', waits for review' : ''}`;
     });
     if (!parts.length) return '';
     const shown = parts.slice(0, MAX_LISTED);
@@ -2326,7 +2434,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   }
 
   /**
-   * Undoes one AI's uncommitted changes that aren't held for review, as a person's change (by
+   * Undoes one AI's uncommitted changes that aren't in a commit that waits for review, as a person's change (by
    * default the own person's), and tells its chats in their next replies, naming that person. A
    * block only it changed goes back as committed. Where others changed it too, only its own changes
    * come out, each merged out word by word against its versions before and after (M4's three-way
@@ -2373,6 +2481,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     for (const [key, sections] of plan.told) {
       for (const [section, blocks] of sections) this.tell(key, { what: 'undone', section, blocks: [...blocks], by: me });
     }
+    this.forgetCalls(plan.keys);
     this.logActivity(this.nameOf(me), `undid ${name}'s uncommitted changes`);
     this.repoChanged();
     return { name, lines: plan.lines };
@@ -2447,7 +2556,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       const head = this.blocksAtHead(section);
       const inHead = new Set(head.map((block) => block.id));
       const alone = changes.filter((change) => this.makerKeys(section, change.key).every((key) => keys.has(key)));
-      // Reverting is a partial commit in the other direction, from the blocks now to the last commit's, as rejectHeld does.
+      // Reverting is a partial commit in the other direction, from the blocks now to the last commit's.
       const reverse = new Set(alone.map((change) => (change.key.startsWith('removed:') ? blockIdOf(change.key) : inHead.has(change.key) ? change.key : removalKey(change.key))));
       let next = stagedBlocks(current, head, (key) => reverse.has(key));
       const sectionLines: UndoLine[] = [];
@@ -2648,18 +2757,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     return id && details ? { id, name: details.name } : undefined;
   }
 
-  /**
-   * Whose review a held change waits for, as an AI reads it: "held for Priya Shah's review", the person
-   * the AI that held it works for (since 0.11.0; before, the own person); or for an organization key's,
-   * which has no person, anyone who can review it there (since 0.11.2).
-   */
-  private heldFor(section: string, key: string): string {
-    const held = this.state.held.find((item) => item.section === section && item.keys.includes(key));
-    if (held?.by && this.orgNameOf(held.by)) return 'held for review by someone who can review it';
-    return `held for ${held?.by ? this.personNameOf(held.by) : this.own.name}'s review`;
-  }
-
-  /** The person an AI works for, as they are named, for its own replies: who reviews its held commits and whom to ask. */
+  /** The person an AI works for, as they are named, for its own replies: who answers its commits that wait and whom to ask. */
   private personNameOf(agentKey: string): string {
     return this.personDetails(this.personOf(agentKey))?.name ?? this.own.name;
   }
@@ -2901,10 +2999,10 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const record = this.state.visits?.[key];
     if (!record) return;
     const notes = record.heard ?? [];
-    // A hold and a move are told each with its own details, the latest replacing an earlier one of the same block or section.
+    // A hold and a move are told each with its own details, the latest replacing an earlier one of the same block or section; and each answer to a commit that waited on its own.
     const own = heard.what === 'held' || heard.what === 'moved';
     const same = notes.find(
-      (note) => note.what === heard.what && note.section === heard.section && note.commit === heard.commit && (!own || (note.blocks ?? []).join() === (heard.blocks ?? []).join()),
+      (note) => note.what === heard.what && note.section === heard.section && note.commit === heard.commit && note.review === heard.review && (!own || (note.blocks ?? []).join() === (heard.blocks ?? []).join()),
     );
     if (!same) notes.push(heard);
     else if (own) Object.assign(same, heard);
@@ -2915,15 +3013,17 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /**
    * What the person did to this AI chat's work since it was last told, as one line for its reply,
-   * and the blocks it names, so 'since you read' doesn't name them again; '' when nothing.
+   * and the blocks it names, so 'since you read' doesn't name them again; '' when nothing. How its
+   * commits that waited for review were answered (since 0.13.0) is apart, as `answers`, a line each,
+   * since a note that sends one back is for the chat to act on before anything else.
    */
-  heardBy(agent: AgentRef): { line: string; blocks: Set<string> } {
+  heardBy(agent: AgentRef): { answers: string; line: string; blocks: Set<string> } {
     const me = aiKey(agentActor(agent));
     const record = this.state.visits?.[me];
     const blocks = new Set<string>();
-    if (!record?.heard) return { line: '', blocks };
+    if (!record?.heard) return { answers: '', line: '', blocks };
     const now = Date.now();
-    const sentences = record.heard.flatMap(({ what, section = '', blocks: ids = [], commit, by, until, to }) => {
+    const sentence = ({ what, section = '', blocks: ids = [], commit, by, until, to, message = '', note = '', out }: Heard): string[] => {
       for (const id of ids) blocks.add(`${section} ${id}`);
       // The person who did it (since 0.8.0); a note from before names the own person. A hold's
       // note names the other AI, and it is the own person who can still edit the block until T3.
@@ -2951,16 +3051,31 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
         case 'undone':
           return [`${person} undid your uncommitted changes to ${place}.`];
         case 'rejected':
-          return [`${person} rejected your changes held for review in ${place}.`];
+          return [`${person} sent back a commit with your changes to ${place} in it, and took them out of the text.`];
         case 'reverted': {
           const number = this.commits.find((candidate) => candidate.oid === commit)?.number;
           return number ? [`${person} undid your commit #${number}; the undo isn't committed yet.`] : [];
         }
+        // How its commits that waited for review were answered (since 0.13.0).
+        case 'approved': {
+          const number = this.commits.find((candidate) => candidate.oid === commit)?.number;
+          return [`${person} approved your commit "${firstLine(message)}"${number ? `: it went in as #${number}` : ''}.`];
+        }
+        case 'sent-back': {
+          const said = note.replace(/\s*\n\s*/g, ' ');
+          return [`${person} sent back your commit "${firstLine(message)}"${said ? `: "${said}"` : ' without a note.'} ${out ? 'Its changes are out of the text again.' : 'Its changes are uncommitted again; fix them and commit again.'}`];
+        }
+        case 'taken-back':
+          return [`${person} took back your commit "${firstLine(message)}", which waited for review. Its changes are uncommitted again.`];
+        case 'gone':
+          return [`Your commit "${firstLine(message)}" waits for review no more: ${person} deleted what it changed.`];
       }
-    });
+    };
+    const answers = record.heard.filter((heard) => heard.review !== undefined).flatMap(sentence);
+    const others = record.heard.filter((heard) => heard.review === undefined).flatMap(sentence);
     delete record.heard;
     this.repoChanged();
-    return { line: sentences.join(' '), blocks };
+    return { answers: answers.join('\n'), line: others.join(' '), blocks };
   }
 
   /**
@@ -2999,7 +3114,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   private tidyVisits(now: number): void {
     const visits = this.state.visits;
     if (!visits) return;
-    const busy = new Set([...Object.values(this.state.makers).flatMap((blocks) => Object.values(blocks).flat()), ...(this.state.layout ?? [])]);
+    const busy = new Set([...Object.values(this.state.makers).flatMap((blocks) => Object.values(blocks).flat()), ...(this.state.layout ?? []), ...(this.state.waiting ?? []).map((record) => record.by)]);
     const drop = (key: string) => {
       delete visits[key];
       delete this.state.seen[key];
@@ -3163,7 +3278,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /**
    * Commits what a person included (by default the own person), as it is when they ask, except
-   * changes held for review: by default the changes made only by them and their own AIs, and any
+   * changes in a commit that waits for review: by default the changes made only by them and their own AIs, and any
    * they ticked (since 0.8.0); without `review` (since 0.10.0), only ticked changes they had a hand
    * in. The app passes `shown`, the changes it showed ticked, and only those go in: a change an AI
    * made after the person looked starts unticked, so it never slips in. They are its Git author; the
@@ -3171,23 +3286,18 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    */
   async commit(message: string, shown?: readonly string[], by?: Person, review = true): Promise<CommitSummary | undefined> {
     const me = this.noteActor(personActor(by));
+    const keys = this.tickedBy(by, review, shown);
+    return this.commitKeys(keys, message.trim() || this.draftMessage(keys), { key: me, author: me });
+  }
+
+  /** The changes a person's next commit takes, as `section key`: included, and where the app says what it showed ticked, among those. */
+  private tickedBy(by: Person | undefined, review: boolean, shown?: readonly string[]): Set<string> {
     const ticked = shown && new Set(shown);
-    const keys = new Set(
+    return new Set(
       this.pending(by, review)
         .filter((change) => change.included && (!ticked || ticked.has(`${change.section} ${change.key}`)))
         .map((change) => `${change.section} ${change.key}`),
     );
-    return this.commitKeys(keys, message.trim() || this.draftMessage(keys), { key: me, author: me });
-  }
-
-  /**
-   * Whether a held review's AI works for this person (since 0.10.0): they approve or reject their
-   * own AI's with Can edit, as they could have committed its changes themselves; anyone else's needs
-   * Can review. A review that is no longer pending is no one's.
-   */
-  heldIsTheirs(index: number, viewer: Person = this.own): boolean {
-    const held = this.state.held[index];
-    return held !== undefined && this.personOf(held.by ?? this.ownKey) === this.personKey(viewer);
   }
 
   /**
@@ -3201,44 +3311,529 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     return keys.size > 0 && [...keys].every((key) => this.personOf(key) === me);
   }
 
+  // ---------------------------------------------------------------------------
+  // Commits that wait for review (since 0.13.0, waiting.ts and core's review.ts)
+
   /**
-   * Commits a held review, as its changes are when a person approves them (by default the own
-   * person): the AI's message, crediting it and every AI with a change there, with the person the AI
-   * works for as its Git author, as the commit would have been (since 0.8.0).
+   * A person's commit where a review rule may have it wait (since 0.13.0): commits what they ticked, as
+   * commit does, or, where the rule asks for a reviewer, keeps it waiting, sealed as it is now.
    */
-  async approveHeld(index: number, by?: Person): Promise<CommitSummary | undefined> {
+  async commitOrAsk(message: string, shown?: readonly string[], by?: Person, { review = true, rule }: { review?: boolean; rule?: ReviewRule } = {}): Promise<{ commit?: CommitSummary; asked?: string }> {
     const me = this.noteActor(personActor(by));
-    const held = this.state.held[index];
-    if (!held) throw new UserError('That review is no longer pending.');
-    this.state.held.splice(index, 1);
-    const author = held.by ? this.personOf(held.by) : this.ownKey;
-    return this.commitKeys(new Set(held.keys.map((key) => `${held.section} ${key}`)), held.message, { key: me, agent: held.agent, author });
+    const keys = this.tickedBy(by, review, shown);
+    const holdsAi = [...keys].some((full) => this.makerKeys(...splitKey(full)).some((key) => !isPerson(key)));
+    if (!needsReview({ ...(rule ? { rule } : {}), reviews: review, byAi: false, holdsAi })) {
+      const commit = await this.commitKeys(keys, message.trim() || this.draftMessage(keys), { key: me, author: me });
+      return commit ? { commit } : {};
+    }
+    if (!keys.size) return {};
+    const { record } = this.ask(keys, message.trim() || this.draftMessage(keys), me, { reasons: [rule === 'everyone' ? RULE_REASONS.person : RULE_REASONS.takesAi] });
+    this.logActivity(this.nameOf(me), `asked for a review of "${firstLine(record!.message)}"`);
+    return { asked: record!.id };
   }
 
   /**
-   * Undoes the agent changes in a held review, as a person's change (by default the own person's),
-   * putting those blocks back as they are at HEAD. A held arrangement (an AI whose commits wait,
-   * since 0.7.4) puts the folders and order back as the last commit has them.
+   * Keeps changes waiting for review in place of committing them: sealed as they are now, with who made
+   * them. `join` are waiting commits of the same asker about the same blocks: the oldest takes the new
+   * words and the others' changes in, under its own name, and `undone` are blocks that leave it since
+   * they are no longer in the text. Returns the commit that waits, or none when nothing is left of it.
    */
-  async rejectHeld(index: number, by?: Person): Promise<void> {
+  private ask(
+    keys: ReadonlySet<string>,
+    message: string,
+    by: string,
+    { agent, reasons, at = Date.now(), join = [], undone = new Set() }: { agent?: string; reasons: readonly string[]; at?: number; join?: readonly WaitingRecord[]; undone?: ReadonlySet<string> },
+  ): { record?: WaitingRecord; joined: readonly WaitingRecord[] } {
+    const waiting = this.state.waiting ?? [];
+    if (!join.length && waiting.length >= MAX_WAITING) throw new UserError(`${MAX_WAITING} commits already wait for review here. Someone who can review them answers some first.`);
+    const staged = this.stage(new Set(keys));
+    const kinds = new Map(this.pending().map((change) => [`${change.section} ${change.key}`, change.change]));
+    const slots = new Set([...keys].map((full) => slotOf(...splitKey(full))));
+    // What it holds: the changes asked now, and those of the commits it joins that nobody touched again.
+    const parts: Record<string, WaitingPart> = {};
+    const kept = (record: WaitingRecord) => Object.entries(record.parts).filter(([full]) => !slots.has(slotOf(...splitKey(full))) && !undone.has(slotOf(...splitKey(full))));
+    for (const record of join) for (const [full, part] of kept(record)) parts[full] = part;
+    for (const full of keys) parts[full] = { change: kinds.get(full) ?? 'modified', by: [...this.makerKeys(...splitKey(full))], n: staged.n };
+    if (!Object.keys(parts).length) {
+      for (const record of join) this.leaveWaiting(record, 'taken-back', by);
+      return { joined: join };
+    }
+
+    const sealed: Sealed = { sections: {} };
+    for (const section of new Set(Object.keys(parts).map((full) => splitKey(full)[0]))) {
+      if (!section) continue;
+      const now = staged.sections.get(section);
+      const asked = [...keys].some((full) => splitKey(full)[0] === section);
+      const older = join
+        .map((record) => ({ as: this.sealed.get(record.id)?.sections[section], keys: new Set(kept(record).flatMap(([full]) => (splitKey(full)[0] === section ? [splitKey(full)[1]] : []))) }))
+        .filter((entry) => entry.keys.size);
+      const base = asked || !older.length ? now && { file: staged.files.get(section)!, frontMatter: now.frontMatter, blocks: now.blocks } : older[0]!.as;
+      // The earlier asks' blocks as those had them: words someone else wrote there since aren't asked for.
+      const blocks = older.reduce((text, { as, keys: theirs }) => stagedBlocks(text, as?.blocks ?? [], (key) => theirs.has(key)), base?.blocks ?? []);
+      const from: SealedSection | undefined = base ?? older.find((entry) => entry.as)?.as;
+      if (from && (base || blocks.length)) sealed.sections[section] = { file: from.file, frontMatter: from.frontMatter, blocks };
+    }
+    if (keys.has(LAYOUT_KEY)) sealed.arrangement = { files: Object.fromEntries(staged.files), tree: staged.tree };
+    else if (parts[LAYOUT_KEY]) sealed.arrangement = join.map((record) => this.sealed.get(record.id)?.arrangement).find(Boolean)!;
+    if (keys.has(INSTRUCTIONS_KEY)) sealed.agents = { text: this.agents ?? null };
+    else if (parts[INSTRUCTIONS_KEY]) sealed.agents = join.map((record) => this.sealed.get(record.id)?.agents).find(Boolean)!;
+
+    // A reason about a block asked again is the new ask's to give.
+    const about = new Set([...slots, ...undone].map((slot) => splitKey(slot)[1]));
+    const before = join.flatMap((record) => record.reasons).filter((reason) => !about.has(reasonBlock(reason) ?? ''));
+    const makers = new Set(Object.values(parts).flatMap((part) => part.by));
+    const first = join[0];
+    const record: WaitingRecord = {
+      id: first?.id ?? this.newReviewId(),
+      version: Math.max(0, ...join.map((other) => other.version)) + 1,
+      by,
+      ...(agent === undefined ? {} : { agent }),
+      message: join.length ? [...join.slice(1).map((other) => other.message), keys.size ? message : ''].reduce(joinMessages, first!.message) : message.trim(),
+      at,
+      reasons: [...new Set([...before, ...reasons])],
+      parts,
+      makers: [...new Set([...join.flatMap((other) => other.makers), ...this.firstMakers([...slots])])].filter((key) => makers.has(key)),
+    };
+    for (const other of join.slice(1)) this.leaveWaiting(other, 'taken-back', by);
+    this.state.waiting = first ? (this.state.waiting ?? []).map((other) => (other === first ? record : other)) : [...waiting, record];
+    this.sealed.set(record.id, sealed);
+    this.sealedDirty.add(record.id);
+    this.seenTo(slots);
+    this.repoChanged();
+    return { record, joined: join };
+  }
+
+  /** A waiting commit's name, unlike any that waits or was answered lately. */
+  private newReviewId(): string {
+    const used = new Set([...(this.state.waiting ?? []), ...(this.state.answered ?? [])].map((record) => record.id));
+    for (;;) {
+      const id = `r${newId().slice(0, 5)}`;
+      if (!used.has(id)) return id;
+    }
+  }
+
+  /**
+   * Approves a waiting commit (by default the own person does): it goes in exactly as it was asked,
+   * under its message, on top of the last commit as it is now, with the asker, or the person their AI
+   * works for, as its Git author, and whoever approved it as its reviewer. Words anyone wrote in the
+   * same blocks since stay uncommitted, theirs. `version` is the one they read: where it was asked
+   * again since, or answered, nothing happens and they are told.
+   */
+  async approve(id: string, version?: number, by?: Person): Promise<CommitSummary | undefined> {
+    const me = this.noteActor(personActor(by));
+    const record = this.waitingNow(id, version);
+    const author = this.personOf(record.by);
+    // Someone who approves their own words, once no rule needs a reviewer, commits them; approving an AI's work is a review of it.
+    const reviewedBy = me === author && !record.makers.some((key) => !isPerson(key)) ? undefined : this.personDetails(me);
+    this.answering.add(id);
+    try {
+      const credit: Credit = { ...this.creditOf(record), ...(reviewedBy ? { reviewedBy: gitAuthor(reviewedBy) } : {}) };
+      const commit = await this.queueCommit(this.unsealed(record), record.message, { key: me, author, ...(record.agent === undefined ? {} : { agent: record.agent }), credit, asker: record.by });
+      // A commit forgets people with nothing of theirs left here, and a reviewer may have written nothing: kept again, for the answer to name.
+      this.noteActor(personActor(by));
+      this.leaveWaiting(record, 'approved', me, commit ? { oid: commit.oid } : {});
+      this.seenTo(new Set(slotsOf(record)));
+      const chat = isAi(record.by) ? this.state.visits?.[record.by] : undefined;
+      if (chat && commit) chat.commits = [...(chat.commits ?? []), commit.oid].slice(-MAX_COMMITS_KEPT);
+      this.logActivity(this.nameOf(me), `approved "${firstLine(record.message)}"${commit ? `, #${commit.number}` : ''}`);
+      return commit;
+    } finally {
+      this.answering.delete(id);
+    }
+  }
+
+  /**
+   * Sends a waiting commit back with a note (by default the own person does). Its changes stay in the
+   * text, uncommitted, for whoever asked to fix and ask again; with `takeOut` they go back to the last
+   * commit, but for blocks someone changed again since, which stay as they are: how many is returned.
+   * The person it comes back to reads the note in History, and an AI in its next reply.
+   */
+  async sendBack(id: string, version?: number, { note = '', takeOut = false }: { note?: string; takeOut?: boolean } = {}, by?: Person): Promise<{ kept: number }> {
     const actor = personActor(by);
     const me = this.noteActor(actor);
-    const held = this.state.held[index];
-    if (!held) throw new UserError('That review is no longer pending.');
-    this.state.held.splice(index, 1);
-    if (held.section === LAYOUT_CHANGE.section) {
-      const makers = new Set(this.makerKeys(LAYOUT_CHANGE.section, LAYOUT_CHANGE.key));
-      for (const key of makers) if (isAi(key)) this.tell(key, { what: 'rejected', section: LAYOUT_CHANGE.section, blocks: [], by: me });
-      await this.undoLayout(makers, actor);
-      return this.repoChanged();
+    const record = this.waitingNow(id, version);
+    const staged = this.unsealed(record);
+    // The folders, the order and the instructions go back whole, so only while nobody changed them since.
+    const whole = new Set([LAYOUT_KEY, INSTRUCTIONS_KEY].filter((slot) => record.parts[slot] && !this.newerThan(record, slot)));
+    this.leaveWaiting(record, 'sent-back', me, { ...(note ? { note } : {}), ...(takeOut ? { out: true } : {}) });
+    const kept = takeOut ? await this.takeOut(staged, whole, actor, record.by) : 0;
+    if (takeOut) this.forgetCalls([record.by, ...record.makers]);
+    const person = this.personOf(record.by);
+    if (isPerson(person) && person !== me) {
+      const { message, by: asker, agent } = record;
+      const back: SentBackRecord = { id, message, by: asker, ...(agent === undefined ? {} : { agent }), from: me, for: person, note, at: Date.now(), ...(takeOut ? { out: true } : {}), slots: slotsOf(record) };
+      this.state.sentBack = [...(this.state.sentBack ?? []), back].slice(-MAX_SENT_BACK);
     }
-    const section = this.sections.get(held.section);
-    if (!section) return this.repoChanged();
-    const head = this.blocksAtHead(held.section);
-    const inHead = new Set(head.map((block) => block.id));
-    // Reverting is a partial commit in the other direction: from the working blocks to HEAD.
-    const reverse = new Set(held.keys.map((key) => (key.startsWith('removed:') ? blockIdOf(key) : inHead.has(key) ? key : removalKey(key))));
-    this.update(held.section, stagedBlocks(section.blocks, head, (key) => reverse.has(key)), actor, { undone: 'rejected' });
+    this.logActivity(this.nameOf(me), `sent back "${firstLine(record.message)}"`);
+    return { kept };
+  }
+
+  /** Whoever asked, or whose AI did, takes a waiting commit back: its changes are uncommitted like any others again. */
+  takeBack(id: string, by?: Person): void {
+    const me = this.noteActor(personActor(by));
+    const record = this.waitingNow(id);
+    this.leaveWaiting(record, 'taken-back', me);
+    this.logActivity(this.nameOf(me), `took back "${firstLine(record.message)}"`);
+  }
+
+  /**
+   * Asks a waiting commit again with its blocks as they are in the text now, for whoever asked it: the
+   * words changed since go in, and a block with nothing left to commit leaves it. Returns its ID, or
+   * nothing when nothing of it is left.
+   */
+  askAgain(id: string, by?: Person): string | undefined {
+    const me = this.noteActor(personActor(by));
+    const record = this.waitingNow(id);
+    const pending = this.pending(by);
+    const newer = pending.filter((change) => change.waits === id && change.newer).map((change) => `${change.section} ${change.key}`);
+    const undone = new Set(this.undoneIn(record, pending, () => true));
+    if (!newer.length && !undone.size) return id;
+    // It stays whoever's it was: a person asks again for their AI as it asked.
+    const { record: asked } = this.ask(new Set(newer), '', record.by, { ...(record.agent === undefined ? {} : { agent: record.agent }), reasons: [], join: [record], undone });
+    this.logActivity(this.nameOf(me), `asked again for a review of "${firstLine(record.message)}"`);
+    return asked?.id;
+  }
+
+  /** Whether a waiting commit is this person's to take back (by default the own person's): they asked for it, or their AI did. */
+  isTheirsWaiting(id: string, viewer: Person = this.own): boolean {
+    const record = (this.state.waiting ?? []).find((candidate) => candidate.id === id);
+    return record !== undefined && this.personOf(record.by) === this.personKey(viewer);
+  }
+
+  /** What a waiting commit is, for the rule that says who answers it: whether an AI asked for it, and whether it holds an AI's work. Undefined once it is answered. */
+  waitingCase(id: string): { byAi: boolean; holdsAi: boolean } | undefined {
+    const record = (this.state.waiting ?? []).find((candidate) => candidate.id === id);
+    return record && { byAi: isAi(record.by), holdsAi: record.makers.some((key) => !isPerson(key)) };
+  }
+
+  /** A person has seen to a commit that was sent back to them: its note goes. */
+  dismissSentBack(id: string, by?: Person): void {
+    const me = this.personKey(by);
+    this.keepSentBack((back) => back.id !== id || back.for !== me);
+  }
+
+  /**
+   * A waiting commit as its page shows it to `viewer`: what it would change against the last commit now,
+   * section by section, which is just what approving it does; or, once it is answered, how. Undefined
+   * for a name nothing here has, or had lately.
+   */
+  reviewPage(id: string, viewer: Person = this.own): ReviewPage | undefined {
+    const me = this.personKey(viewer);
+    const record = (this.state.waiting ?? []).find((candidate) => candidate.id === id);
+    if (!record) {
+      const answered = this.state.answered?.findLast((candidate) => candidate.id === id);
+      return answered && { answered: this.answeredAs(answered, me) };
+    }
+    const pending = this.pending(viewer);
+    const staged = this.unsealed(record);
+    const order = [...new Set([...this.sectionIds(), ...staged.sections.keys(), ...this.headFiles.keys()])];
+    const sections: ReviewSection[] = [];
+    const changed = new Set(Object.keys(record.parts).map((full) => splitKey(full)[0]));
+    const newer = new Set(slotsOf(record).filter((slot) => this.newerThan(record, slot, pending)));
+    for (const section of order) {
+      if (!section || !changed.has(section)) continue;
+      const before = this.blocksAtHead(section);
+      const after = this.stagedIn(staged, section);
+      const file = staged.sections.has(section) ? staged.files.get(section) : this.headFiles.get(section);
+      sections.push({
+        id: section,
+        title: sectionTitle(after) || sectionTitle(before) || section,
+        folder: folderOf(file ?? ''),
+        ...(!this.headFiles.has(section) ? { what: 'made' as const } : !staged.sections.has(section) ? { what: 'deleted' as const } : {}),
+        changes: reviewChanges(before, after).map((change) => ({ ...change, ...(newer.has(`${section} ${change.id}`) ? { newer: true as const } : {}) })),
+        open: this.sections.has(section),
+      });
+    }
+    if (record.parts[INSTRUCTIONS_KEY]) {
+      const text = (instructions: string | undefined): Block => ({ id: INSTRUCTIONS_CHANGE.key, type: 'code', text: readInstructions(instructions) });
+      const [before, after] = [text(this.headAgents), text(staged.agents?.text)];
+      sections.push({ id: '', title: 'AI instructions', folder: '', changes: [{ kind: 'edited', id: INSTRUCTIONS_CHANGE.key, before, after }], open: false });
+    }
+    return { waiting: this.waitingAs(record, me, pending), sections, layout: record.parts[LAYOUT_KEY] ? this.arrangementLines(staged) : [] };
+  }
+
+  // Inside ----------------------------------------------------------------------
+
+  /** The waiting commit with this ID, as it was at `version`, for an answer; or says why it can't be answered now. */
+  private waitingNow(id: string, version?: number): WaitingRecord {
+    const record = (this.state.waiting ?? []).find((candidate) => candidate.id === id);
+    if (!record) {
+      const answered = this.state.answered?.findLast((candidate) => candidate.id === id);
+      throw new UserError(answered ? this.answeredText(answered) : 'That commit isn’t waiting any more.');
+    }
+    if (this.answering.has(id)) throw new UserError('Someone is approving it at this moment.');
+    if (version !== undefined && version !== record.version) throw new UserError('It was asked again since you looked, with newer words. Read it again before you answer.');
+    return record;
+  }
+
+  /** How a commit that waited was answered, in a sentence, for someone who came to answer it too. */
+  private answeredText({ how, answeredBy, oid }: AnsweredRecord): string {
+    const who = this.nameOf(answeredBy);
+    const number = this.commits.find((commit) => commit.oid === oid)?.number;
+    if (how === 'approved') return `${who} approved it already${number ? `: it went in as #${number}` : ''}.`;
+    if (how === 'sent-back') return `${who} sent it back already.`;
+    if (how === 'taken-back') return `${who} took it back, so it doesn’t wait any more.`;
+    return `${who} deleted what it changed, so it doesn’t wait any more.`;
+  }
+
+  /** A waiting commit is answered: it waits no more, what it held goes, and whoever asked, and the host, hear of it. */
+  private leaveWaiting(record: WaitingRecord, how: Answer, by: string, { oid, note, out }: { oid?: string; note?: string; out?: true | boolean } = {}): void {
+    const left = (this.state.waiting ?? []).filter((candidate) => candidate !== record);
+    if (left.length) this.state.waiting = left;
+    else delete this.state.waiting;
+    this.sealed.delete(record.id);
+    this.sealedDirty.add(record.id);
+    const now = Date.now();
+    const { id, message, by: asker, agent } = record;
+    const answered: AnsweredRecord = { id, how, message, by: asker, ...(agent === undefined ? {} : { agent }), answeredBy: by, at: now, ...(oid ? { oid } : {}), ...(note ? { note } : {}), ...(out ? { out: true } : {}) };
+    this.state.answered = [...(this.state.answered ?? []).filter((each) => now - each.at < ANSWERED_KEPT_MS), answered].slice(-MAX_ANSWERED);
+    // An AI hears how its own commit was answered, but not what it did itself.
+    if (isAi(asker) && by !== asker) this.tell(asker, { what: how, review: id, message, by, ...(oid ? { commit: oid } : {}), ...(note ? { note } : {}), ...(out ? { out: true } : {}) });
+    const person = this.personDetails(by);
+    if (isPerson(by) && person) {
+      const number = this.commits.find((commit) => commit.oid === oid)?.number;
+      this.emit('answered', { how, message, by: this.askerOf(record, undefined), answeredBy: { ...person }, ...(number ? { number } : {}), ...(note ? { note } : {}) });
+    }
+    this.repoChanged();
+  }
+
+  /** Every block a waiting commit is about, to the commit that waits, by `section block`. */
+  private waitingSlots(): Map<string, WaitingRecord> {
+    return new Map((this.state.waiting ?? []).flatMap((record) => slotsOf(record).map((slot) => [slot, record] as const)));
+  }
+
+  /**
+   * The waiting commit a change belongs to, if any. A section deleted whole goes, whatever waits in it:
+   * its blocks can only go together, so a commit takes the deletion, and what waited there waits no more.
+   */
+  private waitsIn(waits: ReadonlyMap<string, WaitingRecord>, section: string, key: string): WaitingRecord | undefined {
+    const record = waits.get(slotOf(section, key));
+    if (!record || !section || this.sections.has(section)) return record;
+    return this.sealed.get(record.id)?.sections[section] ? undefined : record;
+  }
+
+  /** Whether a block of a waiting commit changed again since it was asked: the text now isn't what it holds. `pending` tells a move put back. */
+  private newerThan(record: WaitingRecord, slot: string, pending?: readonly PendingChange[]): boolean {
+    const sealed = this.sealed.get(record.id);
+    if (!sealed) return false;
+    if (slot === INSTRUCTIONS_KEY) return (sealed.agents?.text ?? undefined) !== this.agents;
+    if (slot === LAYOUT_KEY) {
+      const { files, tree } = sealed.arrangement ?? { files: {}, tree: [] };
+      const both = new Set([...this.files.keys()].filter((id) => files[id] !== undefined));
+      return [...both].some((id) => files[id] !== this.files.get(id)) || !sameTree(pruneTree(tree, both), pruneTree(this.tree, both));
+    }
+    const [section, block] = splitKey(slot);
+    const asked = sealed.sections[section]?.blocks.find((candidate) => candidate.id === block);
+    const now = this.sections.get(section)?.blocks.find((candidate) => candidate.id === block);
+    if (!asked || !now) return asked !== now;
+    if (!sameContent(asked, now)) return true;
+    return record.parts[slot]?.change === 'moved' && pending !== undefined && !pending.some((change) => slotOf(change.section, change.key) === slot);
+  }
+
+  /** The blocks of a waiting commit that have nothing left to commit in the text, taken back there by someone `byThem` says. */
+  private undoneIn(record: WaitingRecord, pending: readonly PendingChange[], byThem: (key: string) => boolean): string[] {
+    const left = new Set(pending.map((change) => slotOf(change.section, change.key)));
+    return slotsOf(record).filter((slot) => !left.has(slot) && this.newerThan(record, slot, pending) && byThem(this.changeLog.last(...splitKey(slot))?.by ?? record.by));
+  }
+
+  /** Whether a commit that waited only for a cut, not under any rule, cuts nothing any more as the text is now. */
+  private risksNothing(record: WaitingRecord): boolean {
+    if (!record.reasons.every((reason) => reasonBlock(reason) !== undefined)) return false;
+    const blocks = groupBy(slotsOf(record).map(splitKey), ([section]) => section);
+    return [...blocks].every(([section, items]) => !section || !reviewReasons(this.blocksAtHead(section), this.sections.get(section)?.blocks ?? [], new Set(items.map(([, block]) => block))).length);
+  }
+
+  /** A waiting commit as writeCommit takes one: what it holds as it was asked, in the notebook as it is now. */
+  private unsealed(record: WaitingRecord): Staged {
+    const sealed = this.sealed.get(record.id)!;
+    const staged = this.stage(new Set(Object.keys(record.parts)));
+    for (const section of new Set(Object.keys(record.parts).map((full) => splitKey(full)[0]))) {
+      if (!section) continue;
+      const asked = sealed.sections[section];
+      if (asked) {
+        staged.sections.set(section, { blocks: asked.blocks, frontMatter: asked.frontMatter });
+        // Its file where it is now; one gone from the text since goes where it was.
+        if (!staged.files.has(section)) staged.files.set(section, asked.file);
+      } else {
+        staged.sections.delete(section);
+        staged.files.delete(section);
+      }
+    }
+    if (sealed.arrangement) {
+      for (const [section, file] of Object.entries(sealed.arrangement.files)) if (staged.files.has(section)) staged.files.set(section, file);
+      staged.tree = placeTree(sealed.arrangement.tree, placesOf(staged.files), folderNames(this.tree));
+    }
+    if (sealed.agents) staged.agents = { text: sealed.agents.text ?? undefined };
+    else delete staged.agents;
+    const upTo = new Map(Object.entries(record.parts).map(([full, part]) => [full, part.n]));
+    return { ...staged, n: Math.max(...upTo.values()), upTo };
+  }
+
+  /** A section's blocks as a commit would leave them, on top of the last commit now. */
+  private stagedIn(staged: Staged, section: string): Block[] {
+    return stagedBlocks(this.blocksAtHead(section), staged.sections.get(section)?.blocks ?? [], (key) => staged.keys.has(`${section} ${key}`));
+  }
+
+  /**
+   * Takes a commit that was sent back out of the text, as `actor`'s change: each block goes back as the
+   * last commit has it, unless someone changed it again since, and a section the commit deleted comes
+   * back. AIs whose changes were in it are told, but for the one that asked, which hears the answer
+   * itself. `whole` says which of the folders and order, and the AI instructions, go back. Returns how
+   * many changes stay as they are.
+   */
+  private async takeOut(staged: Staged, whole: ReadonlySet<string>, actor: PersonActor, asker: string): Promise<number> {
+    let kept = 0;
+    for (const section of new Set([...staged.keys].map((full) => splitKey(full)[0]))) {
+      if (!section) continue;
+      const was = this.blocksAtHead(section);
+      const made = this.stagedIn(staged, section);
+      const now = this.sections.get(section);
+      if (!now) {
+        if (!staged.sections.has(section) && was.length) await this.restoreSection(section, was, this.head!, this.headFiles.get(section)!, 'the commit', actor);
+        continue;
+      }
+      const { blocks } = mergeBlocks(made, was, now.blocks);
+      kept += changesKept(was, made, blocks);
+      if (!was.length && !blocks.length && !this.headFiles.has(section)) await this.deleteSection(section, actor.person);
+      else this.update(section, blocks, actor, { undone: 'rejected', except: asker });
+    }
+    const me = this.keyOf(actor);
+    if (staged.keys.has(LAYOUT_KEY) && this.layoutChanged()) {
+      if (whole.has(LAYOUT_KEY)) {
+        const makers = new Set(this.makerKeys(LAYOUT_CHANGE.section, LAYOUT_CHANGE.key));
+        for (const key of makers) if (isAi(key) && key !== asker) this.tell(key, { what: 'rejected', section: LAYOUT_CHANGE.section, blocks: [], by: me });
+        await this.undoLayout(makers, actor);
+      } else kept++;
+    }
+    if (staged.keys.has(INSTRUCTIONS_KEY) && this.agents !== this.headAgents) {
+      if (whole.has(INSTRUCTIONS_KEY)) await this.writeAgents(this.headAgents, me);
+      else kept++;
+    }
+    return kept;
+  }
+
+  /**
+   * A section is gone, from the last commit or, never committed, from the text: what waited in it waits
+   * no more, and a commit that only changed it is over. `by` deleted it.
+   */
+  private dropFromWaiting(section: string, by: string): void {
+    for (const record of [...(this.state.waiting ?? [])]) {
+      const left = Object.entries(record.parts).filter(([full]) => splitKey(full)[0] !== section);
+      // One being approved at this moment may be what deleted it.
+      if (left.length === Object.keys(record.parts).length || this.answering.has(record.id)) continue;
+      if (!left.length) {
+        this.leaveWaiting(record, 'gone', by);
+        continue;
+      }
+      const gone = new Set(Object.keys(record.parts).flatMap((full) => (splitKey(full)[0] === section ? [blockIdOf(splitKey(full)[1])] : [])));
+      record.parts = Object.fromEntries(left);
+      const makers = new Set(left.flatMap(([, part]) => part.by));
+      record.makers = record.makers.filter((key) => makers.has(key));
+      record.reasons = record.reasons.filter((reason) => !gone.has(reasonBlock(reason) ?? ''));
+      record.version++;
+      const sealed = this.sealed.get(record.id);
+      if (sealed) {
+        const { [section]: _gone, ...sections } = sealed.sections;
+        this.sealed.set(record.id, { ...sealed, sections });
+        this.sealedDirty.add(record.id);
+      }
+      this.repoChanged();
+    }
+  }
+
+  /** Whom a waiting commit credits besides who asked and their person: every other AI and person whose changes it holds, the first to change first. */
+  private creditOf(record: WaitingRecord): Credit {
+    const author = this.personOf(record.by);
+    const agents = new Set(record.makers.filter(isAi).map((key) => this.nameOf(key)).filter((name) => name !== record.agent));
+    const people = new Set(record.makers.map((key) => this.personOf(key)).filter((key) => key !== author));
+    const coAuthors = [...people].flatMap((key) => {
+      const person = this.personDetails(key);
+      return person ? [gitAuthor(person)] : [];
+    });
+    return { ...(record.agent === undefined ? {} : { agent: record.agent }), coAgents: [...agents], ...(coAuthors.length ? { coAuthors } : {}) };
+  }
+
+  /** Who asked for a commit that waits, or did, as `me`, a person's maker key, reads it; with nobody named, an AI by its name alone. */
+  private askerOf({ by, agent }: Pick<WaitingRecord, 'by' | 'agent'>, me: string | undefined): Maker {
+    if (isPerson(by) || agent === undefined) return this.makerOf(by, me);
+    const of = this.aiPerson(by);
+    return { kind: 'agent', name: me === undefined ? agent : this.aiCalled(agent, by, me), ...(of ? { of } : {}) };
+  }
+
+  /** A waiting commit as one person sees it, by their maker key; with nobody named, as Home's cards carry it. */
+  private waitingAs(record: WaitingRecord, me: string | undefined, pending: readonly PendingChange[]): WaitingCommit {
+    const { id, version, message, at, reasons } = record;
+    const sealed = this.sealed.get(id);
+    const bySection = groupBy(Object.keys(record.parts), (full) => splitKey(full)[0]);
+    const order = new Map(this.sectionIds().map((section, index) => [section, index]));
+    const sections = [...bySection]
+      .filter(([section]) => section)
+      .map(([section, keys]) => ({ id: section, title: sectionTitle(this.sections.get(section)?.blocks ?? sealed?.sections[section]?.blocks ?? this.blocksAtHead(section)) || section, count: keys.length }))
+      .sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+    const others = this.made(
+      record.makers.filter((key) => key !== record.by && !(isAi(key) && connectionKey(key) === connectionKey(record.by))),
+      me,
+    ).makers;
+    const newer = slotsOf(record).filter((slot) => this.newerThan(record, slot, pending)).length;
+    return {
+      id,
+      version,
+      message,
+      by: this.askerOf(record, me),
+      ...(me !== undefined && this.personOf(record.by) === me ? { yours: true } : {}),
+      ...(record.makers.some((key) => !isPerson(key)) ? { ai: true } : {}),
+      at,
+      reasons,
+      count: Object.keys(record.parts).length,
+      sections,
+      ...(record.parts[LAYOUT_KEY] ? { layout: true } : {}),
+      ...(others.length ? { with: others } : {}),
+      ...(newer ? { newer } : {}),
+    };
+  }
+
+  private answeredAs({ id, how, message, by, agent, answeredBy, at, oid, note, out }: AnsweredRecord, me: string): AnsweredCommit {
+    const number = this.commits.find((commit) => commit.oid === oid)?.number;
+    return { id, how, message, by: this.askerOf({ by, ...(agent === undefined ? {} : { agent }) }, me), answeredBy: this.makerOf(answeredBy, me), at, ...(number ? { number } : {}), ...(note ? { note } : {}), ...(out ? { out: true } : {}) };
+  }
+
+  /** The commits sent back to one person, for their info; nothing when there are none. */
+  private sentBackTo(me: string): { sentBack?: SentBack[] } {
+    const now = Date.now();
+    const back = (this.state.sentBack ?? []).filter((record) => record.for === me && now - record.at < ANSWERED_KEPT_MS);
+    if (!back.length) return {};
+    return { sentBack: back.map((record) => ({ id: record.id, message: record.message, by: this.askerOf(record, me), from: this.makerOf(record.from, me), note: record.note, at: record.at, ...(record.out ? { out: true } : {}) })) };
+  }
+
+  private keepSentBack(keep: (back: SentBackRecord) => boolean): void {
+    const all = this.state.sentBack ?? [];
+    const kept = all.filter(keep);
+    if (kept.length === all.length) return;
+    if (kept.length) this.state.sentBack = kept;
+    else delete this.state.sentBack;
+    this.repoChanged();
+  }
+
+  /** Blocks were asked for again, or committed: a commit sent back that changed any of them has been seen to. */
+  private seenTo(slots: ReadonlySet<string>): void {
+    this.keepSentBack((back) => !back.slots.some((slot) => slots.has(slot)));
+  }
+
+  /** What a commit does to the folders and order, a line for each thing, for its review page. */
+  private arrangementLines(staged: Staged): string[] {
+    const both = [...staged.files.keys()].filter((id) => this.headFiles.has(id));
+    const [before, after] = [folderNames(this.headTree), folderNames(staged.tree)];
+    const called = (names: ReadonlyMap<string, string>, path: string) => (path ? `“${names.get(path) ?? path}”` : 'the top');
+    const title = (id: string) => sectionTitle(staged.sections.get(id)?.blocks ?? this.blocksAtHead(id)) || id;
+    const lines = [
+      ...[...after].flatMap(([path, name]) => (!before.has(path) ? [`New folder “${name}”`] : before.get(path) !== name ? [`Folder “${before.get(path)}” is called “${name}”`] : [])),
+      ...both.flatMap((id) => {
+        const [from, to] = [folderOf(this.headFiles.get(id)!), folderOf(staged.files.get(id)!)];
+        return from === to ? [] : [`${title(id)} moves from ${called(before, from)} to ${called(after, to)}`];
+      }),
+      ...[...before].flatMap(([path, name]) => (after.has(path) ? [] : [`Folder “${name}” goes`])),
+    ];
+    return lines.length ? lines : ['The order of the sections changes'];
   }
 
   /**
@@ -3387,7 +3982,12 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    * of the last, but each holds its changes as they were when it was asked for.
    */
   private commitKeys(keys: Set<string>, message: string, by: Committer): Promise<CommitSummary | undefined> {
-    const staged = this.stage(keys);
+    this.seenTo(new Set([...keys].map((full) => slotOf(...splitKey(full)))));
+    return this.queueCommit(this.stage(keys), message, by);
+  }
+
+  /** Queues a commit of what it already took: by commitKeys just now, or when it was asked for a review. */
+  private queueCommit(staged: Staged, message: string, by: Committer): Promise<CommitSummary | undefined> {
     const run = this.committing.then(() => this.writeCommit(staged, message, by));
     this.committing = run.catch(() => undefined);
     return run;
@@ -3440,7 +4040,12 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
         if (atHead) removed.add(atHead);
         continue;
       }
-      const target = withLayout ? (staged.files.get(id) ?? atHead!) : (atHead ?? staged.files.get(id)!);
+      let target = withLayout ? (staged.files.get(id) ?? atHead!) : (atHead ?? staged.files.get(id)!);
+      // A new section whose place another one still has in the last commit goes beside it, never over it.
+      if (!atHead && !withLayout && [...this.headFiles].some(([other, rel]) => other !== id && rel === target)) {
+        const used = new Set([...this.headFiles.values(), ...after.values()]);
+        target = sectionFile(folderOf(target), uniqueName(stemOf(target), (stem) => used.has(sectionFile(folderOf(target), stem))));
+      }
       after.set(id, target);
       const changed = !sameBlocks(blocks, base);
       if (!changed && target === atHead) continue;
@@ -3462,10 +4067,11 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     if (!changes.size) return undefined;
 
     // Its Git author is the person who committed, or the person an AI works for (since 0.8.0).
-    const oid = await this.repo.commit(changes, withCredit(message, this.creditFor(staged, by)), gitAuthor(this.personDetails(by.author) ?? this.own));
+    const oid = await this.repo.commit(changes, withCredit(message, by.credit ?? this.creditFor(staged, by)), gitAuthor(this.personDetails(by.author) ?? this.own));
     this.state.committedN = Math.max(this.state.committedN ?? 0, staged.n);
     for (const [id, blocks] of committed) this.headSections.set(id, blocks);
-    for (const id of [...this.headSections.keys()]) if (!after.has(id)) this.headSections.delete(id);
+    const deleted = [...this.headSections.keys()].filter((id) => !after.has(id));
+    for (const id of deleted) this.headSections.delete(id);
     this.headFiles = after;
     this.headTree = tree;
     if (agents) this.headAgents = agents.text;
@@ -3473,6 +4079,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     await this.loadHistory();
     const summary = this.commits[0];
     this.settle(staged, oid, by);
+    for (const id of deleted) this.dropFromWaiting(id, by.key);
     this.forgetCommitted();
     this.repoChanged();
     await this.tidyAssets();
@@ -3512,8 +4119,8 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
 
   /**
    * After a commit: the changes it took are nobody's to commit any more, but a change made to the
-   * same block while it waited stays its maker's. Each AI chat whose changes it took, other than
-   * the one that made it, is told once where they went.
+   * same block while it waited, for its turn or for a review, stays its maker's. Each AI chat whose
+   * changes it took, other than the one that made it or asked for it, is told once where they went.
    */
   private settle(staged: Staged, oid: string, by: Committer): void {
     const pending = new Set(this.pending().map((change) => slotOf(change.section, change.key)));
@@ -3522,10 +4129,11 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       const [section, key] = splitKey(full);
       const slot = slotOf(section, key);
       const changes = this.changesOf(slot);
-      for (const maker of new Set(changes.filter((change) => change.n <= staged.n && change.by !== by.key && isAi(change.by)).map((change) => change.by))) {
+      const upTo = staged.upTo?.get(full) ?? staged.n;
+      for (const maker of new Set(changes.filter((change) => change.n <= upTo && change.by !== by.key && change.by !== by.asker && isAi(change.by)).map((change) => change.by))) {
         went.set(maker, [...(went.get(maker) ?? []), [section, blockIdOf(key)]]);
       }
-      const later = changes.filter((change) => change.n > staged.n);
+      const later = changes.filter((change) => change.n > upTo);
       if (!pending.has(slot)) this.forgetChanges(slot);
       else if (later.length) this.setChanges(slot, later);
     }
@@ -3540,7 +4148,6 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const pending = new Set(this.pending().map((change) => `${change.section} ${change.key}`));
     this.state.leftOut = keepEach(this.state.leftOut, (keys) => keys.filter((key) => pending.has(key)));
     this.state.tickedBy = keepEach(this.state.tickedBy, (keys) => keys.filter((key) => pending.has(key)));
-    this.state.held = this.state.held.filter((item) => item.keys.some((key) => pending.has(`${item.section} ${key}`)));
     for (const [section, makers] of Object.entries(this.state.makers)) {
       for (const blockId of Object.keys(makers)) {
         if (!pending.has(`${section} ${blockId}`) && !pending.has(`${section} ${removalKey(blockId)}`)) this.forgetChanges(`${section} ${blockId}`);
@@ -3552,8 +4159,11 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     }
     if (!pending.has(INSTRUCTIONS_KEY)) this.forgetChanges(INSTRUCTIONS_KEY);
     for (const slot of [...this.numbered.keys()]) if (!this.storedMakers(slot)) this.numbered.delete(slot);
-    // Names are kept only for AIs that still have uncommitted changes, whose recent changes a chat may be told of, or whose version is kept for a person.
+    // Names are kept only for AIs that still have uncommitted changes, whose recent changes a chat may be told of, whose version is kept for a person, or whose commit waits or was just answered.
     const named = new Set([
+      ...(this.state.waiting ?? []).flatMap((record) => [record.by, ...record.makers]),
+      ...(this.state.answered ?? []).flatMap((record) => [record.by, record.answeredBy]),
+      ...(this.state.sentBack ?? []).flatMap((record) => [record.by, record.from, record.for]),
       ...Object.values(this.state.makers).flatMap((blocks) => Object.values(blocks).flat()),
       ...(this.state.layout ?? []),
       ...(this.state.instructions ?? []),
@@ -3590,9 +4200,9 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   /**
    * Replaces a section's blocks. Returns the IDs of the blocks that changed. When the person takes
    * an AI's uncommitted change back out, that AI's chat is told (since 0.7.1): `undone` says how, and
-   * `told` names blocks it is told of another way.
+   * `told` names blocks it is told of another way, and `except` a chat that is.
    */
-  private update(id: string, blocks: Block[], actor: Actor, { undone = 'undone', told }: { undone?: 'undone' | 'rejected'; told?: ReadonlySet<string> } = {}): string[] {
+  private update(id: string, blocks: Block[], actor: Actor, { undone = 'undone', told, except }: { undone?: 'undone' | 'rejected'; told?: ReadonlySet<string>; except?: string } = {}): string[] {
     const section = this.sections.get(id)!;
     const diff = diffBlocks(section.blocks, blocks);
     const changed = [...diff.changes.keys(), ...diff.removed.flatMap((removal) => removal.blocks.map((block) => block.id))];
@@ -3638,7 +4248,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     // A person put blocks back as the last commit has them: the AIs whose changes those were are told who.
     for (const [blockId, makers] of earlier ?? []) {
       if (differs.has(blockId) || told?.has(blockId)) continue;
-      for (const maker of new Set(makers)) if (isAi(maker)) this.tell(maker, { what: undone, section: id, blocks: [blockId], by: key });
+      for (const maker of new Set(makers)) if (isAi(maker) && maker !== except) this.tell(maker, { what: undone, section: id, blocks: [blockId], by: key });
     }
 
     this.scheduleWrite(id);
@@ -3709,11 +4319,12 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     }
   }
 
-  /** A slot's changes since its last commit, oldest first; from its makers, numbered 0, the first time. */
+  /** A slot's changes since its last commit, oldest first; from its makers, each by their latest in the change log, the first time. */
   private changesOf(slot: string): Change[] {
     let changes = this.numbered.get(slot);
     if (!changes) {
-      changes = (this.storedMakers(slot) ?? []).map((by) => ({ by, n: 0 }));
+      const logged = this.changeLog.entries(...splitKey(slot));
+      changes = (this.storedMakers(slot) ?? []).map((by) => ({ by, n: logged.findLast((entry) => entry.by === by)?.n ?? 0 }));
       this.numbered.set(slot, changes);
     }
     return changes;
@@ -3854,6 +4465,8 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     this.sections.delete(id);
     this.files.delete(id);
     this.onDisk.delete(id);
+    // Never committed, so nothing of it is left anywhere for a waiting commit to change.
+    if (!this.headFiles.has(id)) this.dropFromWaiting(id, by);
     return rel;
   }
 
@@ -3901,7 +4514,9 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const files = await this.repo.list(LAYOUT.assets, '');
     const unused = this.state.unusedAssets ?? {};
     if (!files.length && !Object.keys(unused).length) return;
-    const used = new Set([...this.sections.values()].flatMap((section) => section.blocks.flatMap(assetsOf)));
+    // A waiting commit's images too, though they may be gone from the text by now.
+    const waiting = [...this.sealed.values()].flatMap((sealed) => Object.values(sealed.sections));
+    const used = new Set([...this.sections.values(), ...waiting].flatMap((section) => section.blocks.flatMap(assetsOf)));
     const committed = this.head ? await this.repo.filesAt(this.head) : new Map<string, string>();
     const now = Date.now();
     const still: Record<string, number> = {};
@@ -3941,11 +4556,23 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
    */
   private saveState(): Promise<void> {
     const saved = this.savingState.then(async () => {
+      // What a waiting commit holds is written before the state that names it, and goes after the state that doesn't.
+      for (const id of [...this.sealedDirty]) {
+        const sealed = this.sealed.get(id);
+        if (!sealed) continue;
+        await this.repo.write(waitingFile(id), `${JSON.stringify(sealed)}\n`);
+        if (this.sealed.get(id) === sealed) this.sealedDirty.delete(id);
+      }
       const state = `${JSON.stringify(this.state, null, 2)}\n`;
       if (state !== this.savedState) {
         this.savedState = undefined; // until it is written, in case it can't be
         await this.repo.write(STATE_FILE, state);
         this.savedState = state;
+      }
+      for (const id of [...this.sealedDirty]) {
+        if (this.sealed.has(id)) continue;
+        await this.repo.remove(waitingFile(id));
+        this.sealedDirty.delete(id);
       }
       await this.changeLog.save(this.repo);
     });
@@ -4453,6 +5080,11 @@ function splitKey(full: string): [string, string] {
 /** Where a pending change's makers are kept: its block, as `section blockId`, whether it was changed or removed. */
 function slotOf(section: string, key: string): string {
   return `${section} ${blockIdOf(key)}`;
+}
+
+/** The blocks a waiting commit is about, as `section blockId`, with the arrangement and the AI instructions by their own keys. */
+function slotsOf(record: WaitingRecord): string[] {
+  return [...new Set(Object.keys(record.parts).map((full) => slotOf(...splitKey(full))))];
 }
 
 /** Whether a maker key is an AI whose connection is known: not the person, nor an AI from before 0.6.0. */

@@ -51,7 +51,10 @@ describe('EditorApi', () => {
     expect(await ask(api, 'GET', 'agent-view?section=pricing')).toMatchObject({ json: { map: expect.stringContaining('gym-rollup'), read: expect.stringContaining('Pricing') } });
 
     expect(await ask(api, 'POST', 'include', json({ section: 'pricing', key: 'x', included: false }))).toEqual({ status: 200, json: { ok: true } });
-    expect(await ask(api, 'POST', 'held', json({ index: 0, approve: true }))).toEqual({ status: 400, json: { error: 'That review is no longer pending.' } });
+    expect(await ask(api, 'POST', 'review', json({ id: 'rnope1', version: 1, answer: 'approve' }))).toEqual({ status: 400, json: { error: 'That commit isn’t waiting any more.' } });
+    expect(await ask(api, 'GET', 'review?id=rnope1')).toEqual({ status: 404, json: { error: 'Not found.' } });
+    // A page from before 0.13.0 answered by place in the list: it is told to load again, and nothing is answered.
+    expect(await ask(api, 'POST', 'held', json({ index: 0, approve: true }))).toEqual({ status: 400, json: { error: 'This page is from before Quillipi was updated. Load it again, then answer.' } });
     expect(await ask(api, 'POST', 'commit', '{"message":')).toMatchObject({ status: 400 });
     expect(await ask(api, 'POST', 'commit', '[1]')).toEqual({ status: 400, json: { error: 'Send a JSON object.' } });
     expect(await ask(api, 'POST', 'commit', 'x'.repeat(MAX_JSON_BYTES + 1))).toEqual({ status: 400, json: { error: 'That is too large.' } });
