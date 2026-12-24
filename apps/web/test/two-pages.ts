@@ -17,7 +17,7 @@ const { editorExtensions } = await import('../src/editor/schema');
 const { SectionSync } = await import('../src/editor/sync');
 const { TogetherInSection } = await import('../src/editor/together');
 const { togetherPlugin } = await import('../src/editor/presence');
-const { useHere, watched } = await import('../src/here');
+const { resetHere, useHere, watched } = await import('../src/here');
 
 export const schema = getSchema(editorExtensions());
 export const KARAN: Person = { id: '583231', login: 'Ki-karan', name: 'Karan Bhutak', email: '583231+Ki-karan@users.noreply.github.com' };
@@ -27,7 +27,7 @@ export const p = (id: string, text: string): Block => ({ id, type: 'p', text });
 /** Forgets who is here, and gives the clock back. */
 export function nobodyHere(): void {
   vi.useRealTimers();
-  useHere.setState({ entries: [], ais: [], aisAt: 0, following: undefined, last: undefined, note: undefined });
+  resetHere();
 }
 
 /** A stand-in for TipTap's editor: its document, with the together plugin, and transactions, without a page. */

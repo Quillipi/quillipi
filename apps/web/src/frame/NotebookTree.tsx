@@ -14,6 +14,7 @@ import type { RepoInfo, TreeItem as Item } from '@inklog/core';
 import { Ellipsis, FileText, FolderPlus, House, Plus } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
+import { useHere } from '../here';
 import { href, navigate, notebookOf, useRoute } from '../router';
 import { useApp, useCan } from '../store';
 import { TreeBranch, TreeFolder, TreeItem, TreeSection, TreeView } from '../tree/AnimatedTree';
@@ -336,6 +337,8 @@ export function goToHeading(id: string): void {
   const scroller = element?.closest<HTMLElement>('.editor-main');
   if (!element || !scroller) return;
   const behavior = stillness() ? 'auto' : 'smooth';
+  // Somewhere you chose yourself, so following someone waits (since 0.12.2).
+  useHere.getState().lookAround();
   // The page's own scroller only: scrollIntoView would also shift everything around it.
   scroller.scrollTo({ top: scroller.scrollTop + element.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 16, behavior });
   useApp.getState().setReading(id);

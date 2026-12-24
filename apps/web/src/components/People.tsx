@@ -3,14 +3,16 @@
  * tree's sections, each in their colour, then the AIs at work, in orange (since 0.12.1, step T5b;
  * before, a pill of their own), and following one of them. Tapping a face says where they are and
  * offers Follow: your view then goes where they go, keeping their cursor in sight, under a bar in
- * their colour (Karan's choice), until you scroll, click or type yourself, or press Stop. For screen
- * readers, who comes, goes and starts on the section you are in is read out, and what an AI wrote there.
+ * their colour (Karan's choice), until you press Stop. Scroll them out of sight, click or write in the
+ * page, or go to another section, and following waits: the bar says where they are, and Back takes
+ * you there (since 0.12.2, Karan's choice; before, any move of yours ended it). For screen readers, who
+ * comes, goes and starts on the section you are in is read out, and what an AI wrote there.
  */
 import { type NotebookHere, PEOPLE_COLOURS, type Person, formatAgo, personColour, personKey } from '@inklog/core';
-import { Eye, LocateFixed, X } from 'lucide-react';
+import { Eye, Locate, LocateFixed, X } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { AI_WROTE_EVENT, type AiWrote } from '../editor/ai-writing';
-import { type AiFace, FOLLOW_BACK_MS, type HereFace, aiFacesOf, aiWords, facesOf, followedNow, isMine, keepFollowing, takeUpFollowing, useAis, useHere, whereWords } from '../here';
+import { type AiFace, FOLLOW_BACK_MS, type HereFace, aiFacesOf, aiWords, facesOf, followWords, followedNow, isMine, keepFollowing, stillComingIn, takeUpFollowing, useAis, useHere, whereWords } from '../here';
 import { cn } from '../lib/cn';
 import { href, navigate, useRoute } from '../router';
 import { useApp } from '../store';
@@ -50,6 +52,7 @@ export function PeopleHere() {
   const entries = useHere((state) => state.entries);
   const ais = useAis();
   const following = useHere((state) => state.following);
+  const paused = useHere((state) => state.paused);
   const me = useApp((state) => state.info?.person);
   const sections = useApp((state) => state.info?.sections);
   const notebook = useApp((state) => state.notebook);
@@ -84,11 +87,15 @@ export function PeopleHere() {
   const more = everyone.filter((each) => !shown.includes(each));
   const followed = (each: Shown) => following !== undefined && each.ids.includes(following);
   const turn = (each: Shown) => (followed(each) ? useHere.getState().follow(undefined, `You stopped following ${each.name}.`) : useHere.getState().follow(each.id));
+  // While you look around yourself, the one you follow offers the way back first (since 0.12.2).
+  const back = (each: Shown): MenuItem => ({ label: `Back to ${each.name}`, hint: 'Your view goes there again', icon: <LocateFixed />, onSelect: () => useHere.getState().goBack() });
   const itemsFor = (each: Shown): (MenuItem | 'divider')[] => [
+    ...(followed(each) && paused ? [back(each)] : []),
     followed(each) ? { label: 'Stop following', icon: <X />, onSelect: () => turn(each) } : { label: 'Follow', hint: each.ai ? 'Your view goes where it works' : 'Your view goes where they go', icon: <LocateFixed />, onSelect: () => turn(each) },
     ...(each.section ? [{ label: `Go to ${title(each.section) ?? 'their section'}`, onSelect: () => navigate({ page: 'section', id: notebook, section: each.section! }) }] : []),
   ];
-  const listed = (list: Shown[]): MenuItem[] => list.map((each) => ({ label: `${followed(each) ? 'Stop following' : 'Follow'} ${each.name}`, hint: each.where, onSelect: () => turn(each) }));
+  const listed = (list: Shown[]): MenuItem[] =>
+    list.map((each) => (followed(each) && paused ? { ...back(each), hint: each.where, icon: undefined } : { label: `${followed(each) ? 'Stop following' : 'Follow'} ${each.name}`, hint: each.where, onSelect: () => turn(each) }));
   const label = `${[people.length && (people.length === 1 ? '1 other person' : `${people.length} other people`), agents.length && (agents.length === 1 ? '1 AI' : `${agents.length} AIs`)].filter(Boolean).join(' and ')} here`;
   return (
     <>
@@ -205,11 +212,15 @@ export function SectionFaces({ section }: { section: string }) {
   );
 }
 
-/** The bar under the tabs while you follow someone, in their colour, with Stop; and a moment after, what ended it. */
+/**
+ * The bar under the tabs while you follow someone, in their colour, with Stop; paler while you look
+ * around yourself, with where they are and Back (since 0.12.2); and a moment after, what ended it.
+ */
 export function FollowBar() {
   const entries = useHere((state) => state.entries);
   const ais = useAis();
   const following = useHere((state) => state.following);
+  const paused = useHere((state) => state.paused);
   const last = useHere((state) => state.last);
   const note = useHere((state) => state.note);
   const sections = useApp((state) => state.info?.sections);
@@ -230,16 +241,32 @@ export function FollowBar() {
     );
   }
   const title = (id: string) => sections?.find((section) => section.id === id)?.title;
-  const where = found?.entry ? whereWords(found.entry, title) : found?.ai ? aiWords(found.ai, title) : 'Reconnecting';
+  const where = found?.entry ? whereWords(found.entry, title) : found?.ai ? aiWords(found.ai, title) : undefined;
+  const words = followWords(whose.name, where, paused);
+  const Mark = paused ? Locate : LocateFixed;
   return (
-    <div className="flex h-9 shrink-0 items-center gap-2 px-5 text-[13px] font-medium text-white max-md:px-3" style={{ background: whose.colour }} role="status">
-      <LocateFixed className="size-3.5 shrink-0" aria-hidden="true" />
-      <span className="min-w-0 flex-1 truncate">
-        Following {whose.name} · {where.charAt(0).toLowerCase() + where.slice(1)}
+    <div
+      className={cn('flex h-9 shrink-0 items-center gap-2 px-5 text-[13px] font-medium transition-colors max-md:px-3 touch:h-11', paused ? 'text-foreground' : 'text-white')}
+      style={{ background: paused ? `color-mix(in srgb, ${whose.colour} 12%, var(--background))` : whose.colour }}
+    >
+      <Mark className="size-3.5 shrink-0" style={paused ? { color: whose.colour } : undefined} aria-hidden="true" />
+      <span className="min-w-0 flex-1 truncate" role="status" title={words}>
+        {paused && <span className="max-md:sr-only">Looking around · </span>}
+        {words}
       </span>
+      {paused && (
+        <button
+          type="button"
+          className={cn(BAR_BUTTON, 'max-w-[45%] truncate text-white hover:brightness-110 focus-visible:ring-ring')}
+          style={{ background: whose.colour }}
+          onClick={() => useHere.getState().goBack()}
+        >
+          Back<span className="max-md:sr-only"> to {whose.name}</span>
+        </button>
+      )}
       <button
         type="button"
-        className="h-7 shrink-0 rounded-lg bg-white/15 px-3 text-[12.5px] font-semibold outline-none transition-colors hover:bg-white/25 focus-visible:ring-2 focus-visible:ring-white touch:h-9"
+        className={cn(BAR_BUTTON, paused ? 'bg-foreground/[0.07] hover:bg-foreground/[0.12] focus-visible:ring-ring' : 'bg-white/15 hover:bg-white/25 focus-visible:ring-white')}
         onClick={() => useHere.getState().follow(undefined, `You stopped following ${whose.name}.`)}
       >
         Stop
@@ -248,16 +275,20 @@ export function FollowBar() {
   );
 }
 
+const BAR_BUTTON = 'h-7 shrink-0 rounded-lg px-3 text-[12.5px] font-semibold outline-none transition-[background-color,filter] focus-visible:ring-2 touch:h-9';
+
 /**
  * Goes where the person or AI you follow goes: their section as they open it, or as the AI works in
  * it, the notebook's overview when a person leaves sections, and stops, saying so, when they leave the
- * notebook, or when you go somewhere else yourself, such as to another tab. Whom you follow is kept
- * for this window, so it goes on after this page loads again (since 0.12.1).
+ * notebook. When you go somewhere else yourself, such as to another tab, it waits there until you go
+ * back to them (since 0.12.2; before, it stopped). Whom you follow is kept for this window, so it goes
+ * on after this page loads again (since 0.12.1).
  */
 export function FollowingHere({ notebook }: { notebook: string }) {
   const entries = useHere((state) => state.entries);
   const ais = useAis();
   const following = useHere((state) => state.following);
+  const paused = useHere((state) => state.paused);
   const route = useRoute();
   /** Where following them took you last, so that move isn't taken for one of your own. */
   const took = useRef<string>(undefined);
@@ -276,8 +307,8 @@ export function FollowingHere({ notebook }: { notebook: string }) {
     if (!whose) return;
     const last = { id: whose.id, name: whose.name, colour: whose.colour, ...(whose.ai ? { ai: true as const } : {}) };
     useHere.setState({ last });
-    keepFollowing(notebook, last);
-  }, [whose?.id, whose?.name, whose?.colour]);
+    keepFollowing(notebook, last, paused);
+  }, [whose?.id, whose?.name, whose?.colour, paused]);
 
   useEffect(() => {
     // As it stands now: what was just taken up isn't in this drawing of the page yet.
@@ -296,14 +327,21 @@ export function FollowingHere({ notebook }: { notebook: string }) {
   }, [following, whose === undefined]);
 
   useEffect(() => {
-    if (place === undefined || place === href(route)) return;
-    took.current = place;
-    navigate(place);
-  }, [following, place]);
+    if (paused || place === undefined || place === href(route)) return;
+    const go = () => {
+      took.current = place;
+      navigate(place);
+    };
+    // An AI's words still coming in here come in first; then your view goes along (since 0.12.2).
+    const wait = stillComingIn(following);
+    if (!wait) return go();
+    const timer = setTimeout(go, wait);
+    return () => clearTimeout(timer);
+  }, [following, place, paused]);
 
   useEffect(() => {
     const here = href(route);
-    if (whose && place !== here && took.current !== here) useHere.getState().follow(undefined, `You stopped following ${whose.name}.`);
+    if (following && place !== here && took.current !== here) useHere.getState().lookAround();
   }, [route]);
   return null;
 }

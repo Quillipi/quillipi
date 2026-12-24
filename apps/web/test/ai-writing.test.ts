@@ -36,7 +36,7 @@ describe('an AI’s new words', () => {
       ['bbbbbbbb', ['Zero ', 'first.']],
       ['cccccccc', ['Two ', 'last.']],
     ]);
-    expect(written.flatMap((block) => block.words.map((word) => word.at))).toEqual([0, 60, 120, 180]);
+    expect(written.flatMap((block) => block.words.map((word) => word.at))).toEqual([0, 80, 160, 240]);
   });
 
   it('join up where a sentence is written anew, though its spaces are the same', () => {
@@ -58,13 +58,17 @@ describe('an AI’s new words', () => {
     expect(text(edit([before], [table([['Plan', 'Price'], ['Free', '$0'], ['Solo', '$9'], ['Team', '$29']])]))).toEqual(['Free', '$0']);
   });
 
-  it('take 1.6 seconds at most, however long the edit is, several at a time', () => {
+  it('take 3 seconds at most: a sentence less, a long paragraph a word at a time, and any longer edit several at a time', () => {
+    const line = (count: number) => Array.from({ length: count }, (_, word) => `word${word}`).join(' ');
+    const takes = (count: number) => writesFor(edit([p('aaaaaaaa', 'One.')], [p('aaaaaaaa', 'One.'), p('bbbbbbbb', line(count))]));
+    expect(takes(15)).toBe(14 * 80);
+    expect(takes(60)).toBe(59 * 50);
     const long = Array.from({ length: 40 }, (_, n) => p(`para${String(n).padStart(4, '0')}`, Array.from({ length: 60 }, (_, word) => `word${word}`).join(' ')));
     const written = edit([p('aaaaaaaa', 'One.')], [p('aaaaaaaa', 'One.'), ...long]);
     expect(written).toHaveLength(40);
     expect(writesFor(written)).toBeLessThan(WRITES_MS);
     expect(writesFor(written)).toBeGreaterThan(WRITES_MS * 0.9);
-    expect(written.flatMap((block) => block.words).length).toBeLessThanOrEqual(120);
+    expect(written.flatMap((block) => block.words).length).toBeLessThanOrEqual(140);
     // Every word is in it still, once.
     expect(words(written[0]!).join('')).toBe(long[0]!.text);
   });
@@ -95,7 +99,7 @@ describe('a block that comes in whole', () => {
 describe('the AI’s cursor', () => {
   it('goes along with the words, and stays after the last', () => {
     const written = edit([p('aaaaaaaa', 'One.')], [p('aaaaaaaa', 'One.'), p('bbbbbbbb', 'Two words here.')]);
-    expect([0, 60, 119, 120, Infinity].map((elapsed) => cursorAt(written, elapsed)!.offset)).toEqual([5, 11, 11, 16, 16]);
+    expect([0, 80, 159, 160, Infinity].map((elapsed) => cursorAt(written, elapsed)!.offset)).toEqual([5, 11, 11, 16, 16]);
     expect(cursorAt([], 0)).toBeUndefined();
   });
 });
@@ -111,13 +115,13 @@ describe('on the page', () => {
       (plugin.props.decorations!.call(plugin, state) as DecorationSet | null)?.find().map((word) => [state.doc.textBetween(word.from, word.to), (word as unknown as { type: { attrs: { style: string } } }).type.attrs.style]);
     expect(shown()).toEqual([
       [' more', '--at: 0ms'],
-      [' more', '--at: 60ms'],
+      [' more', '--at: 80ms'],
     ]);
     // The text itself is all there from the start.
     expect(state.doc.textContent).toBe('One more.Two more.');
     // Typing in the first paragraph: its words show at once; the second's still come in, though it moved.
     state = state.apply(state.tr.insertText('!', 1));
-    expect(shown()).toEqual([[' more', '--at: 60ms']]);
+    expect(shown()).toEqual([[' more', '--at: 80ms']]);
     state = state.apply(state.tr.insertText('!', state.doc.content.size - 1));
     expect(togetherIn(state).writing).toEqual([]);
     expect(shown()).toBeUndefined();

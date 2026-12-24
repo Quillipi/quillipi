@@ -4,6 +4,23 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.12.2 (2026-12-24)
+
+**Following waits for you** (Teams, from the live check of step T5b): while you follow a person or an
+AI, moving in the page yourself no longer ends it. Nothing to set up, and storage stays as it was, so
+going back to 0.12.1 still works.
+
+- **Look around while you follow** (Karan's choice): a small scroll that keeps their cursor in sight
+  changes nothing. Scroll it out of sight, click or write in the page, or open another section, and
+  following waits: your view stays where you put it, and the bar says where they are, "Looking around ·
+  Claude is writing in Pricing", with **Back to Claude** and **Stop**. If they go to another section
+  meanwhile, you stay, and Back takes you there. Only Stop, or leaving the notebook, ends it. If your
+  page loads again while you look around, you still do. Before, any scroll, click or key ended it.
+- **An AI's words come in at a pace you can follow** (Karan's choice): a sentence in about a second,
+  and a whole edit in 3 seconds at most; before, in 1.6. Typing there still shows it all at once.
+- **Following an AI lets its words finish** coming in before your view goes along to the next section
+  it works in, and the view is never moved while you scroll.
+
 ## 0.12.1 (2026-12-24)
 
 **AIs live, and drawings** (Teams, step T5b): you see the AIs at work in a notebook as you see its

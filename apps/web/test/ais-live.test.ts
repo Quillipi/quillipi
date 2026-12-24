@@ -2,14 +2,15 @@
  * AIs live in the page and the app (T5b, 0.12.1): an AI's edit on Karan's page through the real engine,
  * its words coming in without ever being the person's or hiding what someone types; its cursor, which
  * stays where it wrote while it is at work there; following one, whose place is kept in sight, and
- * following anyone through a reload; and the faces and the words that say what an AI is doing.
+ * following anyone through a reload, or while you look around yourself (0.12.2); and the faces and the
+ * words that say what an AI is doing.
  */
 import { AI_HERE_MS, AI_QUIET_MS, type AgentActor, type AiNow, aiChatId, blockHash } from '@inklog/core';
 import { type Engine, runTool } from '@inklog/engine';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KARAN, PRIYA, here, nobodyHere, twoPages } from './two-pages';
 
-const { AI_COLOUR, aiFacesOf, aiWords, aisHere, followedNow, keepFollowing, takeUpFollowing, useHere } = await import('../src/here');
+const { AI_COLOUR, aiFacesOf, aiWords, aisHere, followedNow, keepFollowing, stillComingIn, takeUpFollowing, useHere } = await import('../src/here');
 const { togetherIn } = await import('../src/editor/presence');
 
 const CLAUDE: AgentActor = { kind: 'agent', agent: 'Claude via claude.ai', connection: 'c2bbbbbb', person: PRIYA };
@@ -36,7 +37,7 @@ describe('an AI’s edit on an open page', () => {
     expect(await ai.replace(['bbbbbbbb', 'Price is $29 a month.'])).toMatch(/^✓/);
     expect(karan.text('bbbbbbbb')).toBe('Price is $29 a month.');
     const { writing, carets } = togetherIn(karan.editor.state);
-    expect(writing).toMatchObject([{ id: ai.id, blocks: [{ block: 'bbbbbbbb', words: [{ at: 0 }, { at: 60 }] }] }]);
+    expect(writing).toMatchObject([{ id: ai.id, blocks: [{ block: 'bbbbbbbb', words: [{ at: 0 }, { at: 80 }] }] }]);
     // Its cursor is there at once, before the notebook's info says so, and named as Karan reads it.
     const end = { block: 'bbbbbbbb', offset: 1 + 'Price is $29 a month'.length };
     const cursor = { from: ai.id, name: 'Claude (Priya Shah)', colour: AI_COLOUR, active: true, caret: { anchor: end, head: end }, ai: true };
@@ -81,6 +82,15 @@ describe('an AI’s edit on an open page', () => {
     expect(cursors()).toEqual([['Claude (Priya Shah)', true]]);
     await vi.advanceTimersByTimeAsync(2000);
     await ai.read(['overview']);
+    hearInfo();
+    expect(cursors()).toEqual([]);
+    // Gone reading elsewhere while a long edit still comes in here, its cursor stays until the last word.
+    await ai.insert('cccccccc', [Array.from({ length: 60 }, (_, word) => `word${word}`).join(' ')]);
+    await vi.advanceTimersByTimeAsync(2000);
+    await ai.read(['overview']);
+    hearInfo();
+    expect(cursors()).toEqual([['Claude (Priya Shah)', true]]);
+    await vi.advanceTimersByTimeAsync(1000);
     hearInfo();
     expect(cursors()).toEqual([]);
     // Its own person reads it by its name alone.
@@ -147,13 +157,76 @@ describe('following', () => {
     expect(karan.sought.at(-1)).toBe('aaaaaaaa 1');
   });
 
+  it('waits while you look around yourself, and goes to where they are then once you go back', async () => {
+    const { karan } = await twoPages();
+    const move = (block: string) => karan.together.receive({ type: 'caret', from: 'ppriya', section: 'plan', caret: { anchor: { block, offset: 1 }, head: { block, offset: 1 } } });
+    move('cccccccc');
+    useHere.getState().follow('ppriya');
+    karan.together.refresh();
+    expect(karan.sought).toEqual(['cccccccc 1']);
+    useHere.getState().lookAround();
+    karan.together.refresh();
+    move('aaaaaaaa');
+    move('bbbbbbbb');
+    expect(karan.sought).toHaveLength(1);
+    expect(karan.together.place()).toEqual({ block: 'bbbbbbbb', offset: 1 });
+    useHere.getState().goBack();
+    karan.together.refresh();
+    expect(karan.sought).toEqual(['cccccccc 1', 'bbbbbbbb 1']);
+    // Back where you already were, nothing having moved, still brings them in sight.
+    useHere.getState().lookAround();
+    karan.together.refresh();
+    useHere.getState().goBack();
+    karan.together.refresh();
+    expect(karan.sought.at(-1)).toBe('bbbbbbbb 1');
+    expect(karan.sought).toHaveLength(3);
+  });
+
+  it('puts off what it can’t show while you scroll yourself, and looks for it again', async () => {
+    const { karan } = await twoPages();
+    let scrolling = true;
+    // The page says it can't go there now, as it does while you scroll.
+    const push = karan.sought.push.bind(karan.sought);
+    Object.defineProperty(karan.sought, 'push', { value: (place: string) => (scrolling ? false : push(place)), enumerable: false });
+    useHere.getState().follow('ppriya');
+    const spot = { block: 'cccccccc', offset: 4 };
+    karan.together.receive({ type: 'caret', from: 'ppriya', section: 'plan', caret: { anchor: spot, head: spot } });
+    expect(karan.sought).toEqual([]);
+    scrolling = false;
+    karan.together.refresh();
+    expect(karan.sought).toEqual(['cccccccc 4']);
+    // Found already: only a scroll of yours that stopped the view on its way asks for it again.
+    karan.together.refresh();
+    expect(karan.sought).toHaveLength(1);
+    karan.together.seekAgain();
+    expect(karan.sought).toHaveLength(2);
+  });
+
+  it('lets an AI’s words finish before going along', async () => {
+    const { engine } = await twoPages();
+    const ai = await claude(engine);
+    expect(stillComingIn(ai.id)).toBe(0);
+    await ai.insert('cccccccc', [Array.from({ length: 60 }, (_, word) => `word${word}`).join(' ')]);
+    expect(stillComingIn(ai.id)).toBe(59 * 50);
+    await vi.advanceTimersByTimeAsync(2900);
+    expect(stillComingIn(ai.id)).toBe(50);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(stillComingIn(ai.id)).toBe(0);
+    expect(stillComingIn(undefined)).toBe(0);
+  });
+
   it('goes on after this window loads again, in the notebook it was in only', () => {
     const priya = { id: '9001-w1a2b3c4', name: 'Priya Shah', colour: '#0369a1' };
     keepFollowing('acme/roadmap', priya);
     takeUpFollowing('inklog');
     expect(useHere.getState().following).toBeUndefined();
     takeUpFollowing('acme/roadmap');
-    expect(useHere.getState()).toMatchObject({ following: '9001-w1a2b3c4', last: priya });
+    expect(useHere.getState()).toMatchObject({ following: '9001-w1a2b3c4', paused: false, last: priya });
+    // Looking around when the page loaded again, you still are (0.12.2).
+    keepFollowing('acme/roadmap', priya, true);
+    useHere.getState().follow(undefined);
+    takeUpFollowing('acme/roadmap');
+    expect(useHere.getState()).toMatchObject({ following: '9001-w1a2b3c4', paused: true });
     // Whom you follow already stays; and nothing is taken up once you stopped.
     keepFollowing('acme/roadmap', undefined);
     useHere.getState().follow(undefined);

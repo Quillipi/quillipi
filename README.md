@@ -123,7 +123,8 @@ words as they type them, before their save. A paragraph someone is typing in wai
 says so if you try, until 3 seconds after they stop; if you were typing there too, your saves
 merge word by word. On a drawing you see each person's pointer, and while someone has it open its
 shapes move as they move them, and it waits for you too. **Follow** on a face takes your view where
-they go, until you scroll, click or type. Someone who may only view is shown, and holds nothing.
+they go. Scroll them out of sight, or click or write in the page, and it waits for you: a bar says
+where they are, and **Back** takes you there. Someone who may only view is shown, and holds nothing.
 
 **AIs live**: an AI at work in a notebook has a face too, in orange, in the tab bar and on the tree
 beside each section it is reading or writing in, in your own notebooks and on a laptop as well. In

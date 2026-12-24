@@ -87,6 +87,8 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
                     cursors, selections and waiting paragraphs, what the room says of them, and
                     the layer that draws them; and AIs, with their cursors (since 0.12.1)
   editor/ai-writing.ts  how an AI's edit comes in, word by word (since 0.12.1)
+  editor/following.ts  your own moves in the page while you follow someone, which make following wait
+                    (since 0.12.2)
   editor/Pointers.tsx, pointing.ts  others' pointers on a drawing, and its shapes gliding as they
                     move them (since 0.12.1)
   here.ts           who has the open notebook open, and where (since 0.12.0), the AIs at work in it,
@@ -1368,11 +1370,17 @@ Karan's page: Priya's words over his own (showLive), never in his saves or draft
   between two paragraphs, so it covers no words (since 0.12.1). Flags and tags are measured in their
   own font and kept inside the page.
 - **Following** (`components/People.tsx`): `FollowingHere` takes you where the followed page is,
-  and keeps its cursor in sight, or the drawing it points at (`TogetherInSection.seek`); scrolling, a
-  click, a key, Stop or going elsewhere yourself stops it, with a line that says so. If the page goes,
-  following waits 10 s (`FOLLOW_BACK_MS`) for it to come back, as it does when it loads again. Whom
-  you follow is kept in your window's session storage with the notebook (since 0.12.1), so it goes on
-  when your own page loads again too.
+  and keeps its cursor in sight, or the drawing it points at (`TogetherInSection.seek`), until Stop.
+  Your own moves make it wait rather than end (since 0.12.2, `paused` in `here.ts`): scrolling them out
+  of sight, a click or a tap in the page, writing there, a heading or a change you go to, or another
+  section. The bar then says where they are, and Back takes you there; your view doesn't go along
+  meanwhile. `editor/following.ts` tells your scrolling (the wheel, a finger and its glide, the
+  scrollbar, keys) from the page's own, and following leaves your view alone until a second after it,
+  so a small scroll that keeps them in sight changes nothing. With no cursor of theirs in the section,
+  up to half a screen counts as small. If the page goes, following waits 10 s (`FOLLOW_BACK_MS`) for it
+  to come back, as it does when it loads again. Whom you follow is kept in your window's session storage
+  with the notebook (since 0.12.1), and that you look around (since 0.12.2), so it goes on when your own
+  page loads again too.
 - **Home** (`library.here`): the room tells the library who is here when the people change, and
   before its word runs out (15 minutes, renewed when under 5 are left), and nobody when the last
   page goes; at most 20 people, kept on the card as `here`, without changing when it was last
@@ -1426,8 +1434,9 @@ Priya draws ─ live {the drawing as it looks, pointer} ─► Karan's page: sha
   the last one. `RepoInfo.agents` stays for apps from before 0.12.1.
 - **An edit comes in** (`editor/ai-writing.ts`, `TogetherInSection.aiWrote`): the page takes the AI's
   change as any other, and compares itself before and after: the new words of each changed block, in
-  page order (`wordTokens`, `hunks`; a table cell by cell), 60 ms each, or as many at a time as it
-  takes to be done in 1.6 s (`WRITES_MS`) in 80 steps at most. Each is an inline decoration with its
+  page order (`wordTokens`, `hunks`; a table cell by cell), 80 ms each, or as many at a time as it
+  takes to be done in 3 s (`WRITES_MS`) in 100 steps at most (since 0.12.2; 60 ms, 1.6 s and 80 steps
+  before). Each is an inline decoration with its
   time (`--at`), and the style sheet keeps it out of sight until then and fades its glow in 4 s. So
   the text is never held back from a save, a merge or undo; a block that anyone changes meanwhile
   loses its decorations and shows whole; and a block its person has unsaved words in, or that shows
@@ -1436,8 +1445,9 @@ Priya draws ─ live {the drawing as it looks, pointer} ─► Karan's page: sha
 - **The AI's cursor** goes along with the words, drawn each frame (`Carets.tsx`), and then stays where
   the edit ended, or at the end of the last block the AI changed for a page that opened later, while
   the AI's latest call was in this section.
-- **Following an AI** goes by its chat: to the section its latest call named, and along its words
-  every 400 ms while they come in. It stops once the AI has been quiet for 5 minutes.
+- **Following an AI** goes by its chat: to the section its latest call named, once its words here have
+  come in (`stillComingIn`, since 0.12.2), and along its words every 400 ms while they do. It stops
+  once the AI has been quiet for 5 minutes.
 - **Pointers** (`pointer`, or with the shapes in `live`): a place in the drawing's own units, sent
   only over a drawing, at most every 150 ms, while someone else has the section in front of them, and
   `null` when it leaves. The room passes them on, a viewer's too, and keeps none. A finger points only
@@ -2716,6 +2726,11 @@ are remembered per notebook in local storage.
   through `/mcp`, at 1440 and 390 pixels wide and with less motion, on the laptop program too,
   measured rows and requests against 0.12.0's, and ran one state with 0.12.1, then 0.12.0, then
   0.12.1.
+- Following that waits (0.12.2): `apps/web/test/following.test.ts` has what your hands do in the page,
+  told apart from the page's own scrolling by a stand-in for it, and the bar's words; `ais-live.test.ts`
+  a follower who looks around, goes back, scrolls as the cursor moves, and loads the page again, and an
+  AI's words that finish first. A rehearsal under `wrangler dev` checked each in Chrome with a mouse and,
+  at 390 pixels wide, a finger.
 - By hand for 0.3.0: the release built twice is the same file; a copy made from `deploy/`, with
   Wrangler from its own lockfile, builds from it and uploads exactly what a deploy from source
   does, and runs under `wrangler dev`; `deploy.mjs` and `publish.mjs` ran against stand-ins for

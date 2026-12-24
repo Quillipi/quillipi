@@ -7,6 +7,7 @@ import type { Editor } from '@tiptap/core';
 import { Carets } from '../editor/Carets';
 import { FROM_ELSEWHERE, blocksToDoc, docToBlocks, showBlocks, touchedBlocks } from '../editor/convert';
 import { type SectionDraft, drafts } from '../editor/drafts';
+import { type OwnMoves, watchMoves } from '../editor/following';
 import { Margin } from '../editor/Margin';
 import { posOf } from '../editor/presence';
 import { editorExtensions } from '../editor/schema';
@@ -88,6 +89,9 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
   const sync = useRef<SectionSync>(undefined);
   const together = useRef<TogetherInSection>(undefined);
   const scrollerRef = useRef<HTMLElement>(null);
+  /** While you follow someone: your own moves in the page, where following last put your view, and until when it is on its way there. */
+  const moves = useRef<OwnMoves>(undefined);
+  const put = useRef({ top: 0, until: 0 });
   // What you may do here (since 0.10.0): someone who can only view reads it, live, with nothing to edit.
   const writes = useCan('write');
   const denied = useApp((state) => state.saveState) === 'denied';
@@ -104,12 +108,16 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
         // AIs leave the blocks the person is typing in alone; and the blocks go first in live words (since 0.12.0).
         sync.current?.typing(touchedBlocks(transaction));
         sync.current?.edited();
+        if (current.isFocused) useHere.getState().lookAround();
       }
       if (transaction.docChanged) publishOutline(id, current);
     },
     // A cursor moved without the text changing goes out by itself; a change of text carries it (since 0.12.0).
-    onSelectionUpdate: ({ transaction }) => {
-      if (!transaction.docChanged && !transaction.getMeta(FROM_ELSEWHERE)) together.current?.caretMoved();
+    // Either is you at work in the page, so following someone waits (since 0.12.2).
+    onSelectionUpdate: ({ editor: current, transaction }) => {
+      if (transaction.docChanged || transaction.getMeta(FROM_ELSEWHERE)) return;
+      together.current?.caretMoved();
+      if (current.isFocused) useHere.getState().lookAround();
     },
     onFocus: () => together.current?.caretMoved(),
   });
@@ -149,12 +157,17 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
     const watchedNow = () => watched(useHere.getState().entries, id, me());
     const current = new SectionSync(id, editor, initial, live, useApp.getState().setSaveState, { draft: opened.draft, pins: opened.pins, writes: writesNow, watched: watchedNow, onLive: () => together.current?.refresh() });
     sync.current = current;
-    const people = new TogetherInSection(id, editor, current, live, me, (place) => keepInSight(editor, scrollerRef.current, place));
+    // Where whom you follow is comes in sight, but not while you scroll yourself: a moment after (since 0.12.2).
+    const people = new TogetherInSection(id, editor, current, live, me, (place) => {
+      if (moves.current?.lately()) return false;
+      keepInSight(editor, scrollerRef.current, place, (top) => (put.current = { top, until: Date.now() + ARRIVES_MS }));
+      return true;
+    });
     together.current = people;
     people.presence(useHere.getState().entries);
     const stopHere = useHere.subscribe((state, before) => {
       if (state.entries !== before.entries) people.presence(state.entries);
-      else if (state.ais !== before.ais || state.following !== before.following) people.refresh();
+      else if (state.ais !== before.ais || state.following !== before.following || state.paused !== before.paused) people.refresh();
     });
     // This window keeps the words taken back now, so the drafts they came from can go; then they are saved.
     void drafts.then((kept) => kept?.forget(opened.taken.filter((key) => key !== opened.draft?.key)));
@@ -191,30 +204,33 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
     };
   }, [editor]);
 
-  // Following someone (since 0.12.0) stops when you move yourself: scroll, click or type here.
-  const following = useHere((state) => state.following);
+  // Following someone (since 0.12.0) waits once you scroll them out of sight, or click or write here
+  // (since 0.12.2; before, any scroll, click or key ended it).
+  const following = useHere((state) => state.following !== undefined && !state.paused);
   useEffect(() => {
     const scroller = scrollerRef.current;
-    if (!following || !scroller) return;
-    const stop = () => {
-      const { following: now, last, follow } = useHere.getState();
-      if (now) follow(undefined, `You stopped following ${last?.id === now ? last.name : 'them'}.`);
-    };
-    const keys = (event: KeyboardEvent) => !['Shift', 'Control', 'Alt', 'Meta'].includes(event.key) && stop();
-    const events = ['wheel', 'touchmove', 'pointerdown'] as const;
-    for (const name of events) scroller.addEventListener(name, stop, { passive: true });
-    scroller.addEventListener('keydown', keys);
+    if (!following || !scroller || !editor) return;
+    put.current = { ...put.current, top: scroller.scrollTop };
+    const shows = () => showsNow(editor, scroller, together.current?.place(), put.current.top);
+    const watching = watchMoves(scroller, {
+      // On its way there, the view isn't there yet: that is no move of yours.
+      inSight: () => Date.now() < put.current.until || shows(),
+      pause: () => useHere.getState().lookAround(),
+      calm: () => (shows() ? together.current?.refresh() : together.current?.seekAgain()),
+    });
+    moves.current = watching;
     return () => {
-      for (const name of events) scroller.removeEventListener(name, stop);
-      scroller.removeEventListener('keydown', keys);
+      watching.stop();
+      moves.current = undefined;
     };
-  }, [following]);
+  }, [following, editor]);
 
   // A change pressed in the History panel: its block scrolls into view and flashes once.
   useEffect(() => {
     const show = (event: Event) => {
       const { section, id: block } = (event as CustomEvent<{ section: string; id: string }>).detail;
       if (section !== id) return;
+      useHere.getState().lookAround();
       useApp.getState().setView('doc');
       // After the page has drawn, in case the panel's press also opened this section.
       requestAnimationFrame(() => {
@@ -368,22 +384,46 @@ function pagesOf(actor: Actor): string[] {
     .map((entry) => entry.id);
 }
 
-/** Keeps the place whom you follow is at in sight, scrolling only when it has left the view. */
-function keepInSight(editor: Editor, scroller: HTMLElement | null, place: Spot): void {
-  if (!scroller || editor.isDestroyed) return;
+/** How long a smooth scroll to whom you follow may take, at most. */
+const ARRIVES_MS = 800;
+
+/** Where a place in the page is on the screen; none when it isn't in the page. */
+function boxOf(editor: Editor, place: Spot): { top: number; bottom: number } | undefined {
+  if (editor.isDestroyed) return undefined;
+  const pos = posOf(editor.state.doc, place);
+  if (pos === undefined) return undefined;
+  try {
+    return editor.view.coordsAtPos(pos);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Keeps the place whom you follow is at in sight, scrolling only when it has left the view; `going` hears where to. */
+function keepInSight(editor: Editor, scroller: HTMLElement | null, place: Spot, going: (top: number) => void): void {
+  if (!scroller) return;
   requestAnimationFrame(() => {
-    const pos = posOf(editor.state.doc, place);
-    if (pos === undefined || editor.isDestroyed) return;
-    let box: { top: number; bottom: number };
-    try {
-      box = editor.view.coordsAtPos(pos);
-    } catch {
-      return;
-    }
+    const box = boxOf(editor, place);
+    if (!box) return;
     const view = scroller.getBoundingClientRect();
     const margin = 96;
     if (box.top >= view.top + margin && box.bottom <= view.bottom - margin) return;
-    const top = scroller.scrollTop + box.top - view.top - view.height / 3;
+    const top = Math.max(0, Math.min(scroller.scrollTop + box.top - view.top - view.height / 3, scroller.scrollHeight - scroller.clientHeight));
+    going(top);
     scroller.scrollTo({ top, behavior: stillness() ? 'auto' : 'smooth' });
   });
+}
+
+/**
+ * Whether the place whom you follow is at shows on the screen, all of a drawing or any of it (since
+ * 0.12.2). With no place known, as for someone who hasn't clicked in the page, whether you are still
+ * within half a screen of where following put your view.
+ */
+function showsNow(editor: Editor, scroller: HTMLElement, place: Spot | undefined, from: number): boolean {
+  const view = scroller.getBoundingClientRect();
+  // At a drawing or an image they are at all of it, not at its first line.
+  const whole = place?.offset === 0 ? scroller.querySelector(`.document [data-block-id="${CSS.escape(place.block)}"]`)?.getBoundingClientRect() : undefined;
+  const box = whole ?? (place && boxOf(editor, place));
+  if (!box) return Math.abs(scroller.scrollTop - from) <= view.height / 2;
+  return box.bottom > view.top && box.top < view.bottom;
 }

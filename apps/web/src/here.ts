@@ -24,8 +24,10 @@ interface HereState {
   /** The AI chats at work here as the notebook's info last said, and when it came, by this device's clock (since 0.12.1). */
   ais: AiHere[];
   aisAt: number;
-  /** The page or the AI chat you follow: your view goes where it goes, until you move yourself. */
+  /** The page or the AI chat you follow: your view goes where it goes. */
   following?: string;
+  /** You look around yourself while you follow them (since 0.12.2): your view stays where you put it until Back. */
+  paused: boolean;
   /** Whom you follow, as last seen, for the bar while they are away, and for this window once it loads again (since 0.12.1). */
   last?: LastSeen;
   /** A line that says what just happened to following, such as "You stopped following Priya Shah." */
@@ -33,20 +35,43 @@ interface HereState {
   set(entries: HereEntry[]): void;
   setAis(ais: AiHere[], at: number): void;
   follow(id: string | undefined, note?: string): void;
+  /** You moved yourself: following waits (since 0.12.2; before, it ended). Nothing while you follow nobody. */
+  lookAround(): void;
+  /** Back to whom you follow, wherever they are now. */
+  goBack(): void;
 }
 
 export const useHere = create<HereState>()((set) => ({
   entries: [],
   ais: [],
   aisAt: 0,
+  paused: false,
   set: (entries) => set({ entries }),
   setAis: (ais, aisAt) => set({ ais, aisAt }),
-  follow: (following, note) => set({ following, note }),
+  follow: (following, note) => set({ following, note, paused: false }),
+  lookAround: () => set((state) => (state.following === undefined || state.paused ? state : { paused: true })),
+  goBack: () => set({ paused: false }),
 }));
+
+/**
+ * Until when an AI's latest edit is still coming in, word by word, in the section you have open, by its
+ * chat (since 0.12.2): following it lets those words finish before going along to its next section.
+ */
+const comingIn = new Map<string, number>();
+
+export function aiComesIn(id: string, until: number): void {
+  comingIn.set(id, until);
+}
+
+/** How much longer its words are coming in here, in milliseconds; 0 when they are all there. */
+export function stillComingIn(id: string | undefined): number {
+  return Math.max(0, (id === undefined ? 0 : (comingIn.get(id) ?? 0)) - Date.now());
+}
 
 /** Forgets everyone when another notebook opens, or this one closes. */
 export function resetHere(): void {
-  useHere.setState({ entries: [], ais: [], aisAt: 0, following: undefined, last: undefined, note: undefined });
+  comingIn.clear();
+  useHere.setState({ entries: [], ais: [], aisAt: 0, following: undefined, paused: false, last: undefined, note: undefined });
 }
 
 // ---------------------------------------------------------------------------
@@ -125,13 +150,14 @@ export type LastSeen = Pick<Followed, 'id' | 'name' | 'colour'> & { ai?: true };
  * Whom this window follows outlives a reload of its own page (Karan, from T5a's live check): it is
  * kept in the window's session storage with its notebook, as the window's ID is (editor/drafts.ts),
  * and taken up again when the notebook opens; if they aren't seen in FOLLOW_BACK_MS, following stops
- * as when they leave. It goes when you stop following or leave the notebook.
+ * as when they leave. It goes when you stop following or leave the notebook. Looking around yourself
+ * is kept with it (since 0.12.2), so a reload doesn't take you away from where you were.
  */
 const FOLLOWING_KEY = 'inklog:following';
 
-export function keepFollowing(notebook: string, last: LastSeen | undefined): void {
+export function keepFollowing(notebook: string, last: LastSeen | undefined, paused = false): void {
   try {
-    if (last) sessionStorage.setItem(FOLLOWING_KEY, JSON.stringify({ notebook, last }));
+    if (last) sessionStorage.setItem(FOLLOWING_KEY, JSON.stringify({ notebook, last, ...(paused ? { paused } : {}) }));
     else sessionStorage.removeItem(FOLLOWING_KEY);
   } catch {
     // a browser that keeps nothing: following ends with the page, as before 0.12.1
@@ -141,10 +167,10 @@ export function keepFollowing(notebook: string, last: LastSeen | undefined): voi
 export function takeUpFollowing(notebook: string): void {
   if (useHere.getState().following) return;
   try {
-    const kept = JSON.parse(sessionStorage.getItem(FOLLOWING_KEY) ?? 'null') as { notebook?: unknown; last?: Partial<LastSeen> } | null;
+    const kept = JSON.parse(sessionStorage.getItem(FOLLOWING_KEY) ?? 'null') as { notebook?: unknown; last?: Partial<LastSeen>; paused?: unknown } | null;
     const { id, name, colour, ai } = kept?.last ?? {};
     if (kept?.notebook !== notebook || typeof id !== 'string' || typeof name !== 'string' || typeof colour !== 'string') return;
-    useHere.setState({ following: id, last: { id, name, colour, ...(ai ? { ai } : {}) }, note: undefined });
+    useHere.setState({ following: id, paused: kept.paused === true, last: { id, name, colour, ...(ai ? { ai } : {}) }, note: undefined });
   } catch {
     // nothing kept that can be read
   }
@@ -209,6 +235,20 @@ export function facesOf(entries: readonly HereEntry[], me: Pick<Person, 'id' | '
 /** A page's colour, from the palette. */
 export function colourOf(entry: Pick<HereEntry, 'colour'>): string {
   return PEOPLE_COLOURS[entry.colour % PEOPLE_COLOURS.length] ?? PEOPLE_COLOURS[0];
+}
+
+/**
+ * The follow bar's words: "Following Claude · writing in Pricing", or while you look around yourself
+ * (since 0.12.2), "Claude is writing in Pricing", which the bar puts after "Looking around" where
+ * there is room. `where` is what whereWords or aiWords say of them, or nothing while they, or this
+ * page, reconnect.
+ */
+export function followWords(name: string, where: string | undefined, paused: boolean): string {
+  const lower = where && where.charAt(0).toLowerCase() + where.slice(1);
+  if (!paused) return `Following ${name} · ${lower ?? 'reconnecting'}`;
+  // "In Pricing" and "Writing in Pricing" are what they do now; "Wrote in Pricing" and "Read Pricing" what they did.
+  const is = !lower || /^(in|writing|reading) /.test(lower) ? 'is ' : '';
+  return `${name} ${is}${lower ?? 'reconnecting'}`;
 }
 
 /** Where a page is, in words: "In Pricing", or "In the notebook" on its overview or settings; "· away" when it is behind other windows. */

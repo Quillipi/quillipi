@@ -13,14 +13,14 @@ import type { Node as PMNode } from '@tiptap/pm/model';
 import { docToBlocks } from './convert';
 import { endOf } from './presence';
 
-/** A whole edit has come in after this long, at most. */
-export const WRITES_MS = 1600;
+/** A whole edit has come in after this long, at most: long enough to see where and what it writes, and never a wait to read it (Karan's choice, 2026-12-24; 1.6 s in 0.12.1). */
+export const WRITES_MS = 3000;
 /** How long each word glows, from when it comes in (editor.css). */
 export const GLOWS_MS = 4000;
 /** The pace of a short edit, for each word. */
-const WORD_MS = 60;
-/** A long edit comes in several words at a time, in this many steps at most: about one for each frame. */
-const MAX_STEPS = 80;
+const WORD_MS = 80;
+/** A long edit comes in several words at a time, in this many steps at most: about one for every other frame. */
+const MAX_STEPS = 100;
 
 /** Sent when an AI's edit has come in on the page that is open, for screen readers (People.tsx). */
 export const AI_WROTE_EVENT = 'inklog:ai-wrote';
