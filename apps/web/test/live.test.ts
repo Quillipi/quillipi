@@ -172,14 +172,40 @@ describe('the live connection', () => {
     vi.advanceTimersByTime(1000);
     socket(1).open();
     expect(heres(1)).toEqual([{ type: 'here', ...mine, section: 'pricing', active: true }]);
-    // A cursor and live words go only while connected.
+    // A cursor, live words and a pointer go only while connected.
     live.caret('pricing', { anchor: { block: 'b1', offset: 1 }, head: { block: 'b1', offset: 1 } });
     live.liveWords('pricing', 'run.1', { blocks: [] });
-    expect(socket(1).sent.map((message) => message.type)).toEqual(['here', 'caret', 'live']);
+    live.pointer('pricing', { block: 'b2', at: { x: 3, y: 4 } });
+    expect(socket(1).sent.map((message) => message.type)).toEqual(['here', 'caret', 'live', 'pointer']);
+    expect(socket(1).sent.at(-1)).toEqual({ type: 'pointer', section: 'pricing', block: 'b2', at: { x: 3, y: 4 } });
     FakeSocket.made[1]!.close();
     live.caret('pricing', null);
-    expect(socket(1).sent).toHaveLength(3);
+    expect(socket(1).sent).toHaveLength(4);
     live.close();
+  });
+
+  it('keeps what comes about a section while it opens, for the section to hear once it has (0.12.1)', () => {
+    const { live, socket } = connected();
+    const caret = { anchor: { block: 'b1', offset: 1 }, head: { block: 'b1', offset: 1 } };
+    const carets = { type: 'carets', section: 'pricing', carets: [{ from: 'priya', caret }] };
+    const change = { type: 'section', section: 'pricing', version: 'run.2', blocks: [], actor: { kind: 'person' } };
+    // The room answers at once with the cursors there, before the section's text has come.
+    live.here('pricing');
+    socket(0).answer(carets);
+    socket(0).answer({ type: 'caret', from: 'priya', section: 'plan', caret });
+    socket(0).answer({ type: 'presence', here: [] });
+    socket(0).answer(change);
+    expect(live.whileOpening('pricing')).toEqual([carets, change]);
+    // From then on the section hears its news itself.
+    socket(0).answer(carets);
+    expect(live.whileOpening('pricing')).toEqual([]);
+    // Another section starts afresh, and one the page has left since hears nothing.
+    live.here('plan');
+    socket(0).answer({ type: 'typing', from: 'priya', section: 'plan', blocks: ['b2'] });
+    expect(live.whileOpening('pricing')).toEqual([]);
+    live.here(undefined);
+    socket(0).answer(carets);
+    expect(live.whileOpening('pricing')).toEqual([]);
   });
 
   it('says where the page is without its window’s ID when that is slow to come (0.12.0)', () => {

@@ -142,6 +142,28 @@ describe('cursors, live words and typing', () => {
     expect(of(priya.got, 'typing')).toEqual([{ type: 'typing', from: 'p-karan', section: 'pricing', blocks: ['b1'] }]);
   });
 
+  it('passes a pointer on a drawing to the others in the section, a viewer’s too, and keeps it nowhere (0.12.1)', () => {
+    const { notebook, karan, karanPhone, priya, ravi } = three();
+    const { say, clear } = notebook;
+    const kept = priya.page();
+    const at = { x: 210, y: 131 };
+    say(priya, { type: 'pointer', section: 'pricing', block: 'c1', at });
+    say(priya, { type: 'pointer', section: 'plan', block: 'c1', at });
+    say(priya, { type: 'pointer', section: 'pricing', block: 'c1', at: null });
+    const passed = [
+      { type: 'pointer', from: 'p-priya', section: 'pricing', block: 'c1', at },
+      { type: 'pointer', from: 'p-priya', section: 'pricing', block: 'c1', at: null },
+    ];
+    expect(karan.got).toEqual(passed);
+    expect(karanPhone.got).toEqual(passed);
+    expect(priya.page()).toBe(kept);
+    expect(ravi.got).toEqual([]);
+    clear();
+    priya.keep({ ...priya.page()!, level: 'view' });
+    say(priya, { type: 'pointer', section: 'pricing', block: 'c1', at });
+    expect(karan.got).toHaveLength(1);
+  });
+
   it('passes on nothing typed by someone who may only view', () => {
     const { notebook, priya, karan } = three();
     priya.keep({ ...priya.page()!, level: 'view' });

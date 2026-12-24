@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Block } from '../src/blocks.js';
-import { type LiveWords, MAX_LIVE_BLOCKS, PEOPLE_COLOURS, personColour, personColours, liveWordsOf, ownOf, readLiveMessage, showLive } from '../src/live.js';
+import { type LiveWords, MAX_LIVE_BLOCKS, PEOPLE_COLOURS, hasNews, personColour, personColours, liveWordsOf, ownOf, readLiveMessage, showLive } from '../src/live.js';
 import { seeded } from './random.js';
 
 const p = (id: string, text = id): Block => ({ id, type: 'p', text });
@@ -112,6 +112,16 @@ describe('showLive and ownOf', () => {
     expect(ids(shown.blocks)).toEqual(['a']);
   });
 
+  it('shows nothing of words that a save brought in already, so nothing waits for them (0.12.1)', () => {
+    const synced = [p('a', 'Saved words.'), p('b')];
+    const late: LiveWords = { blocks: [p('a', 'Saved words.')] };
+    expect(hasNews(late, synced)).toBe(false);
+    expect(showLive(synced, synced, lives(['priya', late])).from.size).toBe(0);
+    expect(hasNews({ blocks: [p('a', 'Saved words.'), p('b', 'More.')] }, synced)).toBe(true);
+    expect(hasNews({ blocks: [], removed: ['gone'] }, synced)).toBe(false);
+    expect(hasNews({ blocks: [], removed: ['b'] }, synced)).toBe(true);
+  });
+
   it('keeps the first of two people typing in one block', () => {
     const synced = [p('a')];
     const shown = showLive(synced, synced, lives(['k1', { blocks: [p('a', 'first')] }], ['k2', { blocks: [p('a', 'second')] }]));
@@ -155,6 +165,14 @@ describe('readLiveMessage', () => {
     expect(readLiveMessage(live)).toEqual(live);
   });
 
+  it('reads where a pointer is on a drawing, or that it left, by itself or with the shapes it moves (0.12.1)', () => {
+    const pointer = { type: 'pointer', section: 'pricing', block: 'c1', at: { x: 210, y: 131.3 } };
+    expect(readLiveMessage({ ...pointer, extra: 1 })).toEqual(pointer);
+    expect(readLiveMessage({ ...pointer, at: null })).toEqual({ ...pointer, at: null });
+    const live = { type: 'live', section: 'pricing', base: 'run.3', blocks: [], pointer: { block: 'c1', at: { x: 0, y: 0 } } };
+    expect(readLiveMessage(live)).toEqual(live);
+  });
+
   it('passes on only a block’s own fields, and a drawing’s elements as a file’s are read', () => {
     const block = { id: 'c1', type: 'canvas', text: 'Map', attrs: { elements: [{ id: 'k1', kind: 'box', label: 'A', x: 0, y: 0, w: 10, h: 10 }, { id: 'bad', kind: 'nope' }] }, extra: 'x' };
     const read = readLiveMessage({ type: 'live', section: 's', base: 'v', blocks: [block], sneaky: true });
@@ -181,6 +199,12 @@ describe('readLiveMessage', () => {
       { type: 'live', section: 's', base: 'v', blocks: [], after: { 'not an id': null } },
       { type: 'live', section: 's', base: 'v', blocks: [], removed: 'b' },
       { type: 'live', section: 's', base: 'v', blocks: [], caret: { anchor: 1 } },
+      { type: 'live', section: 's', base: 'v', blocks: [], pointer: { block: 'c1' } },
+      { type: 'pointer', section: 's', block: 'c1' },
+      { type: 'pointer', section: 's', block: '<svg>', at: null },
+      { type: 'pointer', section: 's', block: 'c1', at: { x: -1, y: 0 } },
+      { type: 'pointer', section: 's', block: 'c1', at: { x: 1, y: Number.NaN } },
+      { type: 'pointer', section: 's', block: 'c1', at: { x: 1, y: 1e9 } },
     ]) {
       expect(readLiveMessage(bad)).toBeUndefined();
     }

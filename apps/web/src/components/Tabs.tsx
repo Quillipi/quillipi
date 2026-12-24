@@ -259,33 +259,14 @@ export function TabBar() {
 
 const BAR_BUTTON = 'grid size-8 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-black/[0.05] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-black/[0.05]';
 
-/** The app in a credited name, for the bar: "Claude via Claude Code" is Claude Code; "ChatGPT" stays ChatGPT. */
-function appOf(agent: string): string {
-  return agent.replace(/^.+? via /, '');
-}
-
-/** Who is working here, and whether the page is saved; View only, for someone who can only view the notebook. */
+/** Whether the page is saved; View only, for someone who can only view the notebook. */
 function Status() {
   const route = useRoute();
-  const agents = useApp((state) => state.info?.agents ?? []);
   const online = useApp((state) => state.online);
   const saveState = useApp((state) => state.saveState);
   const writes = useCan('write');
   return (
     <span className="flex items-center gap-2.5" role="status">
-      {agents.length > 0 && (
-        <Tooltip label={`${agents.join(', ')} ${agents.length === 1 ? 'is' : 'are'} working here`}>
-          <span className="flex items-center gap-1.5 rounded-full bg-agent-soft py-0.5 pr-2.5 pl-0.5 text-[12.5px] font-medium text-agent max-lg:pr-0.5" tabIndex={0}>
-            <span className="flex -space-x-1.5">
-              {agents.slice(0, 3).map((agent) => (
-                <Face key={agent} name={agent} agent size={22} className="ring-agent-soft" />
-              ))}
-            </span>
-            <span className="max-lg:hidden">{agents.length === 1 ? appOf(agents[0]!) : `${agents.length} AIs`} here</span>
-            <span className="sr-only">{agents.join(', ')} working here</span>
-          </span>
-        </Tooltip>
-      )}
       {!online ? (
         <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-removed">
           <CloudOff className="size-3.5" aria-hidden="true" />

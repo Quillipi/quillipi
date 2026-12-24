@@ -335,6 +335,7 @@
 }
 
 .canvas-preview {
+  position: relative;
   border: 1px solid var(--line);
   border-radius: 6px;
 }
@@ -374,6 +375,7 @@
   left: 0;
   z-index: 5;
   display: flex;
+  width: max-content;
   gap: 2px;
   padding: 3px;
   white-space: nowrap;
@@ -382,6 +384,12 @@
   background: var(--paper);
   box-shadow: var(--shadow);
   font: 13px var(--sans);
+}
+
+/* A small drawing on the right has them end where it does, or the last would be past the page. */
+.figure.wrap-right .figure-tools {
+  right: 0;
+  left: auto;
 }
 
 .figure-tools .grip {
@@ -863,13 +871,17 @@ del {
  * Other people in the page (since 0.12.0): each person's text cursor, a line in their colour with
  * their name flag above it, drawn over the page; their selection washed in their colour; and a
  * paragraph they are typing in outlined in it, with a tag at its top right, while it waits for you.
- * Their colours keep white text readable (core/live.ts, PEOPLE_COLOURS).
+ * Their colours keep white text readable (core/live.ts, PEOPLE_COLOURS). The layer measures its words
+ * in this font (Carets.tsx). It reaches a little past the text at both sides, and nothing in it can
+ * make the page scroll sideways.
  */
 .together-layer {
   position: absolute;
-  inset: 0;
+  inset: 0 -12px;
   z-index: 3;
+  overflow-x: clip;
   pointer-events: none;
+  font: 600 11.5px/18px var(--sans);
 }
 
 .their-caret {
@@ -891,13 +903,20 @@ del {
   position: absolute;
   bottom: 100%;
   left: -1px;
+  max-width: 260px;
   padding: 0 6px;
+  overflow: hidden;
   border-radius: 5px 5px 5px 0;
   background: var(--who);
   color: #fff;
-  font: 600 11.5px/18px var(--sans);
+  text-overflow: ellipsis;
   white-space: nowrap;
   transition: transform 0.11s ease-out;
+}
+
+/* Moved left to end inside the page, so its corner isn't at the cursor. */
+.their-flag.shifted {
+  border-radius: 5px;
 }
 
 .ProseMirror .their-selection {
@@ -917,21 +936,43 @@ del {
   background: color-mix(in srgb, var(--who) 5%, transparent);
 }
 
+/*
+ * A drawing or an image is marked on its own box: the editor's box around it has no height when it
+ * floats beside the text.
+ */
+.ProseMirror > :is(.node-canvas, .node-image):is(.their-figure, .their-paragraph) {
+  outline: none;
+  background: none;
+}
+
+.ProseMirror > .their-figure > .figure {
+  outline: 2px solid var(--who);
+  outline-offset: 3px;
+}
+
+.ProseMirror > .their-paragraph > .figure {
+  outline: 2px solid var(--who);
+  outline-offset: 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--who) 5%, transparent);
+}
+
 .waiting-tag {
   position: absolute;
   top: 0;
   left: 0;
-  max-width: 320px;
+  max-width: min(420px, 100%);
   padding: 1px 9px;
   border-radius: 999px;
   background: var(--who);
   color: #fff;
-  font: 600 11.5px/18px var(--sans);
   white-space: nowrap;
   box-shadow: 0 2px 8px -2px rgb(27 24 38 / 30%);
 }
 
 .waiting-tag.refused {
+  width: max-content;
+  border-radius: 12px;
   white-space: normal;
   animation: waiting-pulse 0.5s ease-out 2;
 }
@@ -942,9 +983,119 @@ del {
   }
 }
 
+/*
+ * Others on a drawing (since 0.12.1, Pointers.tsx): each one's arrow, its tip where their pointer is,
+ * with their name beside it.
+ */
+.their-pointers {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.their-pointer {
+  position: absolute;
+  transition: left 0.15s linear, top 0.15s linear, opacity 0.2s;
+}
+
+.their-pointer.away {
+  opacity: 0.5;
+}
+
+.their-pointers .their-pointer svg {
+  position: absolute;
+  top: -1px;
+  left: -1px;
+  width: 18px;
+  height: 18px;
+  fill: var(--who);
+  stroke: #fff;
+  stroke-width: 1.2;
+  overflow: visible;
+}
+
+.their-name {
+  position: absolute;
+  top: 15px;
+  left: 12px;
+  max-width: 160px;
+  padding: 0 6px;
+  overflow: hidden;
+  border-radius: 2px 6px 6px;
+  background: var(--who);
+  color: #fff;
+  font: 600 11.5px/18px var(--sans);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name-left .their-name {
+  right: 3px;
+  left: auto;
+  border-radius: 6px 2px 6px 6px;
+}
+
+.name-above .their-name {
+  top: auto;
+  bottom: 5px;
+}
+
+/*
+ * An AI's edit as it writes (since 0.12.1, ai-writing.ts): each new word is out of sight until its
+ * time, --at, then glows orange and fades in 4 seconds (GLOWS_MS). Its place in the page is there from
+ * the start, so nothing moves as the words come in.
+ */
+.ProseMirror .ai-word {
+  animation: ai-word 4s ease-in var(--at) both;
+}
+
+.ProseMirror > .ai-block:not(.node-canvas, .node-image),
+.ProseMirror > .ai-block > .figure {
+  animation: ai-block 4s ease-in var(--at) both;
+}
+
+@keyframes ai-word {
+  from {
+    opacity: 0;
+  }
+  3% {
+    background: rgb(240 102 26 / 36%);
+    opacity: 1;
+  }
+  to {
+    background: transparent;
+  }
+}
+
+@keyframes ai-block {
+  from {
+    box-shadow: 0 0 0 4px transparent;
+  }
+  3% {
+    box-shadow: 0 0 0 4px rgb(240 102 26 / 36%);
+    background: rgb(240 102 26 / 14%);
+  }
+  to {
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
+
+/* With less motion an AI's words are there at once, in a glow that stays still and then goes: the app's own rule (index.css) would end it at once. */
+@keyframes ai-still {
+  from,
+  99% {
+    background: rgb(240 102 26 / 24%);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .waiting-tag.refused {
     animation: none;
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--who) 30%, transparent);
+  }
+
+  .ProseMirror :is(.ai-word, .ai-block:not(.node-canvas, .node-image), .ai-block > .figure) {
+    animation: ai-still 4s step-end !important;
   }
 }

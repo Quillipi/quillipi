@@ -4,6 +4,68 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.12.1 (2026-12-24)
+
+**AIs live, and drawings** (Teams, step T5b): you see the AIs at work in a notebook as you see its
+people: their faces, where each one is reading or writing, and their words as they come in, behind
+a cursor with their name. On a drawing, everyone's pointers show, and its shapes move as someone
+moves them. AIs are seen this way in your own notebooks and on a laptop too. Saving costs far less
+of Cloudflare's free plan than before. Nothing to set up, and storage stays at version 6 for the
+library and 3 for each notebook, so going back to 0.12.0 still works; there, AIs are a pill in the
+bar again.
+
+- **AIs beside people** (Karan's choice): an AI at work here has an orange face in the tab bar,
+  after the people's, and a small one on the tree where it is. On the tree it shows on every section
+  the AI is reading, pulsing for half a minute, and then on the last one. Its face says what it is
+  doing, "Reading Pricing and Research · 20 s ago", with **Follow** and **Go to**. It fades when the
+  AI has made no call for a minute and goes after five. Someone else's AI has its person's name with
+  it, "Claude (Priya Shah)". The "Claude here" pill is gone.
+- **An AI's words come in as it writes** (Karan's choice: word by word): in the section you have
+  open, its new words come in one after another behind an orange cursor with its name, and each
+  glows orange and fades in 4 seconds. A whole edit takes 1.6 seconds at most, however long. In a
+  table only the words that changed do this; a drawing, an image, or a paragraph that only moved
+  glows as a whole. The text itself is on the page from the start, and only how it looks waits:
+  typing in a paragraph shows it whole at once, and one you have unsaved words in never does this.
+  The cursor then stays where the AI last wrote, for as long as it works in that
+  section. If your device asks for less motion, the words are there at once and only glow.
+- **Following an AI** works as following a person does: your view goes to the section it reads or
+  writes in, and along with its words. It stops when you move yourself, or once the AI has been
+  quiet for 5 minutes.
+- **Drawings live** (Karan's choice: pointers on drawings only): each person's pointer on a drawing
+  shows as an arrow in their colour with their name, in the page and in the drawing editor. While
+  someone has a drawing open, its shapes move on your page as they move them; nothing is saved
+  until they press **Done**, and **Cancel** puts it back as it was for everyone.
+- **A drawing someone has open waits for you**, as a paragraph does: "Priya is editing this drawing.
+  It’s yours 3 s after they stop." Before, you could open it too, and pressing Done while they still
+  had it open lost your changes without a word. If two people open one at the same moment, neither
+  is refused: the later Done stays in the page, and the other drawing is kept for its person.
+- **Saving costs far less.** Your words are saved a second after you stop typing, and every 5
+  seconds while you type on; before, at every pause of a quarter of a second. A room now writes only
+  what changed, over what was there, and tells Home at most twice a minute while all that changes is
+  when a section was last edited. A minute of ordinary typing with someone watching wrote 788 rows
+  to Cloudflare's storage and made 325 requests; now it is 50 rows and 183 requests. The free plan
+  allows 100,000 of each a day, so what ran out after about 2 hours of such typing a day now lasts
+  about 9 hours at worst. Twelve calls by an AI write 53 rows, not 131. Meanwhile your words are on
+  your device a quarter of a second after each pause, as before; "Saving…" shows until Quillipi has
+  them; and a commit saves what you typed in the last second first.
+- **Live words go every 300 ms**, not 150 (Karan's choice), which the others see a tenth of a second
+  later on average. A cursor that moves without typing still goes every 150 ms, and so does a pointer
+  over a drawing: about 400 messages a minute while it moves, or drags a shape, with someone else in
+  the section, and none otherwise.
+- **Fixed**:
+  - Following someone goes on when your own page loads again, and starting to follow takes you to
+    their cursor at once, not when it next moves.
+  - The cursors already in a section show when you open it. They could come before the page was
+    ready, and then show only once their people moved; a change saved in that same moment could be
+    missing from your page until the next one.
+  - A click or an arrow key in the very moment someone's words or cursor came in could be undone, with
+    your cursor back where it was. It now stays where you put it.
+  - A name flag near the right edge stays inside the page, which no longer scrolls sideways.
+  - The tag on a paragraph that waits for you sits between it and the one before, and covers no words.
+  - A small drawing beside the text that someone else has chosen or has open is outlined itself;
+    before, a line crossed the page above it. The tools of one on the right end inside the page.
+- **Going back to 0.12.0** keeps everything.
+
 ## 0.12.0 (2026-12-20)
 
 **People live together** (Teams, step T5a): in an organization's notebook, everyone sees who else

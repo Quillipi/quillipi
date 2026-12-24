@@ -78,6 +78,14 @@ export function aiCalled(name: string, of: AiPerson | null | undefined, me: stri
 }
 
 /**
+ * An AI's name in short, for its cursor's flag and its face (since 0.12.1): "Claude via claude.ai" is
+ * Claude, and "Claude via Claude Code (Priya Shah)" is "Claude Code (Priya Shah)"; "ChatGPT" stays ChatGPT.
+ */
+export function aiShort(name: string): string {
+  return name.replace(/^(.+?) via ([^(]+?)(?= \(|$)/, (_, maker: string, app: string) => (app.includes('.') ? maker : app));
+}
+
+/**
  * Someone else's AI's name in two parts, for a narrow place that says whose it is on a line of its
  * own: "Codex (Ravi Rao)" is "Codex", for Ravi Rao. The person looking's own AI, or one whose person
  * isn't known, is its name alone.

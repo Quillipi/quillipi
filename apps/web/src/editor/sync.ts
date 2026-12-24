@@ -1,17 +1,58 @@
-import { type Block, LIVE_EVERY_MS, LIVE_KEPT_MS, type LiveWords, type SectionData, type ShownLive, TYPING_SIGNAL_MS, WAIT_MS, afterSave, liveWordsOf, ownOf, rebase, sameBlocks, sameContent, showLive } from '@inklog/core';
+import {
+  type Block,
+  CARET_EVERY_MS,
+  type CanvasElement,
+  LIVE_EVERY_MS,
+  LIVE_KEPT_MS,
+  type LiveWords,
+  type Pointing,
+  type SectionData,
+  type ShownLive,
+  TYPING_SIGNAL_MS,
+  WAIT_MS,
+  afterSave,
+  hasNews,
+  liveWordsOf,
+  ownOf,
+  rebase,
+  sameBlocks,
+  sameContent,
+  showLive,
+} from '@inklog/core';
 import type { Editor } from '@tiptap/core';
 import { Denied, type Live, api, untilAnswered } from '../api';
 import { docToBlocks, showBlocks } from './convert';
 import type { SectionDraft } from './drafts';
 import { caretOf } from './presence';
 
-const SAVE_DELAY_MS = 250;
+/** How long after the last key the page's unsaved words are kept on this device (drafts.ts). */
+const KEEP_DELAY_MS = 250;
+/**
+ * A save goes out this long after the last key, and at least this often while the person types on
+ * without such a pause (since 0.12.1; before, 250 ms after the last key, which at an ordinary pace
+ * was one save for every two or three keys, each a request and several rows of Cloudflare's daily
+ * limits). Meanwhile the words are on the device, and on the page of anyone watching (core/live.ts).
+ */
+const SAVE_DELAY_MS = 1000;
+const SAVE_EVERY_MS = 5000;
 
 /** `denied`: Quillipi refused the words, since the person may only view the notebook now (0.10.0); they stay on the device. */
 export type SaveState = 'saved' | 'saving' | 'offline' | 'denied';
 
+/** How a drawing looks in the drawing editor. */
+export interface DrawingLook {
+  elements: CanvasElement[];
+  aspect: number;
+}
+
 /** Every section open in an editor now, so the app can save them all before it reloads. */
 const openSections = new Set<SectionSync>();
+/** The sync of the section an editor shows, for its drawings (FigureView). */
+const byEditor = new WeakMap<Editor, SectionSync>();
+
+export function syncOf(editor: Editor): SectionSync | undefined {
+  return byEditor.get(editor);
+}
 
 /** Saves every open section now. False if one couldn't be saved, such as while Quillipi can't be reached. */
 export async function saveOpenSections(): Promise<boolean> {
@@ -31,18 +72,23 @@ export interface SectionSyncOptions {
 }
 
 /**
- * Keeps one open section in step with Quillipi. Local edits are saved shortly after typing stops,
- * and while the person types, Quillipi is told which blocks, so AIs leave them alone. Changes from
- * elsewhere (AIs, other windows, other programs) are merged in, word by word where both changed a
- * block; where they can't be, the person's words stay and the block is pinned, so Quillipi keeps
- * the other change for them. core/after-save.ts holds the rules. Until Quillipi has the words,
- * they are also kept on this device (drafts.ts), so they outlive the page (since 0.7.2).
+ * Keeps one open section in step with Quillipi. Local edits are kept on this device at each pause and
+ * saved shortly after typing stops, and while the person types, Quillipi is told which blocks, so AIs
+ * leave them alone. Changes from elsewhere (AIs, other windows, other programs) are merged in, word by
+ * word where both changed a block; where they can't be, the person's words stay and the block is
+ * pinned, so Quillipi keeps the other change for them. core/after-save.ts holds the rules. Until
+ * Quillipi has the words, they are also kept on this device (drafts.ts), so they outlive the page
+ * (since 0.7.2).
  *
  * Since 0.12.0 (step T5a) the page also shows other people's words as they type them, over blocks
  * the person isn't changing (core/live.ts), and while someone else is in the section it sends the
  * person's own the same way, at most every LIVE_EVERY_MS. Others' live words are never the
  * person's: everything here that saves, keeps on the device or merges works on `own()`, the page
  * with them taken out again.
+ *
+ * A drawing changes in the drawing editor until Done puts it in the page. Meanwhile (since 0.12.1) the
+ * others see its shapes as they are there, as live words that no save has, with the person's pointer,
+ * at most every CARET_EVERY_MS so both glide.
  */
 export class SectionSync {
   /** The last version Quillipi confirmed, and its blocks. */
@@ -56,6 +102,9 @@ export class SectionSync {
   /** The blocks typed in since the last save, which go first in live words. */
   private touched = new Set<string>();
   private timer?: ReturnType<typeof setTimeout>;
+  private keepTimer?: ReturnType<typeof setTimeout>;
+  /** When the first edit that no save has taken yet was made. */
+  private unsavedSince?: number;
   /** The save on its way to Quillipi, if one is. */
   private saving?: Promise<void>;
   /** This window's copy of the page's unsaved words, on the device. */
@@ -68,8 +117,14 @@ export class SectionSync {
   /** Which blocks the page shows from others' live words, and which it hides for them, and the text that was worked out from. */
   private shown: Pick<ShownLive, 'from' | 'hidden'> = { from: new Map(), hidden: new Map() };
   private shownSynced: Block[];
+  /** Drawings the person has open in the drawing editor (one at a time), as they look there, with the block each started from. */
+  private readonly drawing = new Map<string, { look: DrawingLook; from?: Block }>();
   private lastLive = 0;
   private liveTimer?: ReturnType<typeof setTimeout>;
+  private liveDue = 0;
+  /** What the others here haven't had yet: words, and where the person's pointer went. */
+  private newWords = false;
+  private newPointer?: Pointing;
   /** Live words went out since the page last had nothing unsaved, so the others need telling when that is so again. */
   private liveSent = false;
   private expiry?: ReturnType<typeof setInterval>;
@@ -95,12 +150,14 @@ export class SectionSync {
     this.watched = watched;
     this.onLive = onLive;
     openSections.add(this);
+    byEditor.set(editor, this);
     this.keep();
   }
 
   /** The section closed: saves what is left, and it is no longer open. Words that can't be saved now stay on the device. */
   close(): void {
     openSections.delete(this);
+    byEditor.delete(this.editor);
     clearTimeout(this.liveTimer);
     clearInterval(this.expiry);
     void this.save();
@@ -108,12 +165,16 @@ export class SectionSync {
 
   /** Call after every local edit. */
   edited(): void {
+    const now = Date.now();
+    this.unsavedSince ??= now;
+    // Not saved until Quillipi has it, which is a second or more from now.
+    if (openSections.has(this) && this.writes()) this.onState('saving');
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      // On the device first: a save on its way may wait for a connection that stopped answering.
-      this.keep();
-      void this.save();
-    }, SAVE_DELAY_MS);
+    this.timer = setTimeout(() => void this.save(), Math.min(SAVE_DELAY_MS, Math.max(0, this.unsavedSince + SAVE_EVERY_MS - now)));
+    // On the device sooner, and whatever the save does: it may wait for a connection that stopped answering.
+    clearTimeout(this.keepTimer);
+    this.keepTimer = setTimeout(() => this.keep(), KEEP_DELAY_MS);
+    this.newWords = true;
     this.liveSoon();
   }
 
@@ -130,9 +191,55 @@ export class SectionSync {
     this.live.typing(this.section, due);
   }
 
-  /** Saves now; while a save is on its way, waits for that one, which saves again if needed. */
+  /**
+   * The person has a drawing open in the drawing editor, where it looks like this now (since 0.12.1).
+   * While it is open it is theirs: nobody else's shapes show in it, and it waits for no one.
+   */
+  draw(block: string, look: DrawingLook): void {
+    const open = this.drawing.get(block);
+    if (open) {
+      open.look = look;
+      this.newWords = true;
+      return this.liveSoon(CARET_EVERY_MS);
+    }
+    // Just opened, it looks as on the page, so there is nothing to tell yet.
+    const own = this.own();
+    this.drawing.set(block, { look, from: this.synced.blocks.find((candidate) => candidate.id === block) });
+    this.show(own);
+  }
+
+  /**
+   * They closed it, with what they drew on the page by now if they pressed Done, and that is saved at
+   * once. If someone else's version came in while they drew, their save names the drawing they started
+   * from, so Quillipi keeps the other version for that person instead of writing over it.
+   */
+  drawn(block: string): void {
+    const open = this.drawing.get(block);
+    if (!open) return;
+    this.drawing.delete(block);
+    const own = this.own();
+    if (!sameBlocks(own, this.synced.blocks)) {
+      const mine = own.find((candidate) => candidate.id === block);
+      const quillipi = this.synced.blocks.find((candidate) => candidate.id === block);
+      if (mine && quillipi && open.from && !sameContent(mine, quillipi) && !sameContent(open.from, quillipi)) this.pins.set(block, open.from);
+      return void this.save();
+    }
+    // Cancelled: it is as it was, for those who saw its shapes move too.
+    this.show(own);
+    this.newWords = this.liveSent;
+    this.liveSoon(CARET_EVERY_MS);
+  }
+
+  /** The person's pointer moved over a drawing here, or left it (since 0.12.1). It goes out with the shapes it moves, or by itself. */
+  point(pointing: Pointing): void {
+    this.newPointer = pointing;
+    this.liveSoon(CARET_EVERY_MS);
+  }
+
+  /** Saves now; while a save is on its way, waits for that one, which saves again if needed, with the words typed since on the device meanwhile. */
   save(): Promise<void> {
     clearTimeout(this.timer);
+    if (this.saving) this.keep();
     this.saving ??= this.send().finally(() => (this.saving = undefined));
     return this.saving;
   }
@@ -176,6 +283,10 @@ export class SectionSync {
 
   private async send(catchUp = false): Promise<void> {
     if (this.editor.isDestroyed) return;
+    this.unsavedSince = undefined;
+    // This save carries the words that waited to go out live: going after it, they would come as
+    // news of a paragraph already saved, which would then wait for the others for seconds more.
+    this.newWords = false;
     const blocks = this.own();
     const unsaved = !sameBlocks(blocks, this.synced.blocks);
     // Nothing differs from Quillipi's text, so no block's words need keeping, here or on the device.
@@ -213,6 +324,11 @@ export class SectionSync {
     this.keep();
     if (!sameBlocks(this.own(), this.synced.blocks)) this.edited();
     else this.liveSent = false;
+    // The save let the others' pages go back to Quillipi's text, which lacks an open drawing's shapes.
+    if (this.drawing.size) {
+      this.newWords = true;
+      this.liveSoon(CARET_EVERY_MS);
+    }
   }
 
   /**
@@ -230,10 +346,14 @@ export class SectionSync {
     if (!sameBlocks(next.blocks, blocks)) this.edited();
   }
 
-  /** Someone's words as they type them (since 0.12.0): shown over the blocks the person isn't changing; none at all takes theirs away. */
+  /**
+   * Someone's words as they type them (since 0.12.0): shown over the blocks the person isn't
+   * changing; none at all takes theirs away, and so does none that Quillipi's text lacks, which a
+   * save that got here first brought in already (since 0.12.1).
+   */
   receiveLive(from: string, words: LiveWords): void {
     const current = this.own();
-    if (!words.blocks.length && !words.removed?.length) this.lives.delete(from);
+    if (!hasNews(words, this.synced.blocks)) this.lives.delete(from);
     else this.lives.set(from, { words, at: Date.now() });
     this.show(current);
     this.expireLater();
@@ -247,9 +367,15 @@ export class SectionSync {
     this.show(current);
   }
 
+  /** A page is still at work on what it last sent, as one with a drawing open is, so that goes on showing (since 0.12.1). */
+  stillLive(from: string): void {
+    const live = this.lives.get(from);
+    if (live) live.at = Date.now();
+  }
+
   /** Someone came into the section: they get the person's unsaved words now, rather than at the next key. */
   liveNow(): void {
-    if (!sameBlocks(this.own(), this.synced.blocks)) this.sendLive();
+    if (!sameBlocks(this.unsaved(), this.synced.blocks)) this.sendLive();
   }
 
   /** The blocks that show someone's live words now, by whose page. */
@@ -262,7 +388,7 @@ export class SectionSync {
    * it in the last WAIT_MS. Then nobody else's typing makes it wait, since both are typing.
    */
   isTheirs(block: string): boolean {
-    if (Date.now() - (this.typedAt.get(block) ?? 0) < WAIT_MS) return true;
+    if (this.drawing.has(block) || Date.now() - (this.typedAt.get(block) ?? 0) < WAIT_MS) return true;
     const mine = this.own().find((candidate) => candidate.id === block);
     const was = this.synced.blocks.find((candidate) => candidate.id === block);
     return mine !== undefined && (was === undefined || !sameContent(mine, was));
@@ -273,6 +399,7 @@ export class SectionSync {
    * does. Called whenever the page or Quillipi's text changes; a draft that didn't change isn't written again.
    */
   private keep(blocks = this.own()): void {
+    clearTimeout(this.keepTimer);
     if (sameBlocks(blocks, this.synced.blocks)) this.draft?.drop();
     else this.draft?.keep({ base: this.synced.blocks, blocks, pins: [...this.pins.values()] });
   }
@@ -282,10 +409,20 @@ export class SectionSync {
     return ownOf(docToBlocks(this.editor.state.doc), this.shown, this.shownSynced);
   }
 
+  /** The person's own text as the others here see it: with a drawing as it looks in the drawing editor. */
+  private unsaved(): Block[] {
+    return this.own().map((block) => {
+      const open = this.drawing.get(block.id);
+      return open ? { ...block, attrs: { ...block.attrs, ...open.look } } : block;
+    });
+  }
+
   /** Shows the person's own text, with others' live words over the blocks they aren't changing. */
   private show(own: Block[]): void {
     if (this.editor.isDestroyed) return;
-    const shown = this.lives.size ? showLive(own, this.synced.blocks, new Map([...this.lives].map(([from, live]) => [from, live.words]))) : { blocks: own, from: new Map<string, string>(), hidden: new Map<string, string | null>() };
+    // A drawing the person has open is theirs, though nothing in the page says so until Done.
+    const theirs = ({ words }: { words: LiveWords }): LiveWords => (this.drawing.size ? { ...words, blocks: words.blocks.filter((block) => !this.drawing.has(block.id)) } : words);
+    const shown = this.lives.size ? showLive(own, this.synced.blocks, new Map([...this.lives].map(([from, live]) => [from, theirs(live)]))) : { blocks: own, from: new Map<string, string>(), hidden: new Map<string, string | null>() };
     const changed = shown.from.size !== this.shown.from.size || [...shown.from].some(([block, from]) => this.shown.from.get(block) !== from);
     this.shown = { from: shown.from, hidden: shown.hidden };
     this.shownSynced = this.synced.blocks;
@@ -293,23 +430,38 @@ export class SectionSync {
     if (changed) this.onLive?.(shown.from);
   }
 
-  /** Live words at most every LIVE_EVERY_MS while someone else is in the section; the save at a pause carries the last ones. */
-  private liveSoon(): void {
+  /** What is new goes out at most this often while someone else is in the section; the save at a pause carries the last words. */
+  private liveSoon(every = LIVE_EVERY_MS): void {
     if (!this.watched()) return;
-    const wait = this.lastLive + LIVE_EVERY_MS - Date.now();
-    if (wait <= 0) return this.sendLive();
-    this.liveTimer ??= setTimeout(() => {
+    const due = this.lastLive + every;
+    if (this.liveTimer !== undefined && due >= this.liveDue) return;
+    clearTimeout(this.liveTimer);
+    this.liveDue = due;
+    const go = () => {
       this.liveTimer = undefined;
-      this.sendLive();
-    }, wait);
+      if (this.newWords && this.writes()) this.sendLive();
+      else if (this.newPointer) this.sendPointer(this.newPointer);
+    };
+    if (due <= Date.now()) go();
+    else this.liveTimer = setTimeout(go, due - Date.now());
   }
 
+  /** The person's unsaved words, with where their cursor is, and their pointer when it moved too. */
   private sendLive(): void {
     if (this.editor.isDestroyed || !this.writes() || !this.watched()) return;
     this.lastLive = Date.now();
-    const words = liveWordsOf(this.own(), this.synced.blocks, this.touched);
+    const words = liveWordsOf(this.unsaved(), this.synced.blocks, this.touched);
     this.liveSent = words.blocks.length > 0 || (words.removed?.length ?? 0) > 0;
-    this.live.liveWords(this.section, this.synced.version, words, caretOf(this.editor.state));
+    this.live.liveWords(this.section, this.synced.version, words, caretOf(this.editor.state), this.newPointer);
+    this.newWords = false;
+    this.newPointer = undefined;
+  }
+
+  private sendPointer(pointing: Pointing): void {
+    this.newPointer = undefined;
+    if (!this.watched()) return;
+    this.lastLive = Date.now();
+    this.live.pointer(this.section, pointing);
   }
 
   /** Live words stop showing LIVE_KEPT_MS after the last from their page, if no save brought them first. */

@@ -1,7 +1,7 @@
-import { type Block, type ServerMessage, blockHash } from '@inklog/core';
-import { describe, expect, it } from 'vitest';
+import { type Block, type NotebookSummary, type ServerMessage, blockHash } from '@inklog/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DurableStore } from '../src/durable-store.js';
-import { NotebookHost } from '../src/notebook-host.js';
+import { NotebookHost, REPORT_GAP_MS, TIMES_GAP_MS } from '../src/notebook-host.js';
 import { nodeSql } from './node-sql.js';
 
 const OWNER = { name: 'The Octocat', email: 'karan@example.com' };
@@ -186,5 +186,112 @@ describe('a person and an AI in the room (M5)', () => {
     const heading = engine.section('overview')!.blocks[0]!;
     await notebook.runTool(claude, 'patch', { path: 'overview', visit: claude.visit, ops: [{ op: 'replace', id: heading.id, base: blockHash(heading), text: 'Gym plan' }] });
     expect((await notebook.summary()).holds).toEqual([{ section: 'overview', title: 'Gym plan', ais: ['ChatGPT', AGENT], until: expect.any(Number) }]);
+  });
+});
+
+describe('what a room tells the library while someone types (0.12.1)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A room on a clock of the test's, with its reports, the alarms it asked for, and how often it kept who edited what. */
+  async function typed() {
+    vi.useFakeTimers({ now: new Date('2026-12-24T10:00:00Z'), toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const store = new DurableStore(nodeSql(), OWNER);
+    const reports: { at: number; summary: NotebookSummary }[] = [];
+    const alarms: { asked: number; for: number }[] = [];
+    let kept = 0;
+    const setMeta = store.setMeta.bind(store);
+    store.setMeta = (key, value) => {
+      if (key === 'recent-edits') kept++;
+      setMeta(key, value);
+    };
+    let down = false;
+    const notebook = new NotebookHost(store, 'inklog-notebook-test', OWNER, undefined, {
+      report: async (summary) => {
+        if (down) throw new Error('The library is down.');
+        reports.push({ at: Date.now(), summary });
+      },
+      schedule: async (time) => void alarms.push({ asked: Date.now(), for: time }),
+    });
+    const engine = await notebook.open();
+    await notebook.reportSoon();
+    let request = 0;
+    const type = async (text: string, section = 'overview') => {
+      const { version, blocks } = engine.section(section)!;
+      const others = blocks.filter((block) => block.id !== 'k1k1k1k1');
+      await notebook.editorMessage(JSON.stringify({ type: 'save', request: ++request, section, base: version, blocks: [...others, { id: 'k1k1k1k1', type: 'p', text }] }), 'laptop', OWNER, 'edit');
+      await notebook.reportSoon();
+    };
+    /** Lets time pass, with the room's own timers and what they start. */
+    const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+    return { notebook, engine, reports, alarms, type, pass, kept: () => kept, fail: (value: boolean) => (down = value) };
+  }
+
+  it('says at once what is new, and then every half a minute that the same person goes on', async () => {
+    const { reports, alarms, type, pass, kept } = await typed();
+    reports.length = 0;
+    await pass(10_000);
+    const start = Date.now();
+    // Nearly a minute of typing, saved every second.
+    for (let second = 0; second < 55; second++) {
+      await type(`Typed for ${second} s.`);
+      await pass(1000);
+    }
+    // The change is new; then only its time moves on.
+    expect(reports.map((report) => report.at - start)).toEqual([0, TIMES_GAP_MS]);
+    expect(kept()).toBe(2);
+    // The last time reaches the library too, by the alarm if the room has slept meanwhile.
+    expect(alarms.at(-1)!.for).toBe(start + 2 * TIMES_GAP_MS);
+    // An alarm asked for in the past would come at once, and ask again, over and over.
+    expect(alarms.filter((alarm) => alarm.for <= alarm.asked)).toEqual([]);
+  });
+
+  it('says within two seconds that something else changed, such as a commit', async () => {
+    const { notebook, engine, reports, type, pass } = await typed();
+    await pass(10_000);
+    reports.length = 0;
+    await type('One.');
+    expect(reports).toHaveLength(1);
+    await pass(500);
+    await engine.commit('Say it');
+    await notebook.reportSoon();
+    expect(reports).toHaveLength(1);
+    await pass(REPORT_GAP_MS);
+    expect(reports).toHaveLength(2);
+    expect(reports[1]!.summary.uncommitted).toBe(0);
+  });
+
+  it('sends a report that failed with the next one', async () => {
+    const { reports, type, pass, fail } = await typed();
+    await pass(10_000);
+    reports.length = 0;
+    fail(true);
+    await type('One.');
+    expect(reports).toEqual([]);
+    fail(false);
+    await pass(3000);
+    await type('Two.');
+    expect(reports).toHaveLength(1);
+  });
+
+  it('remembers who edited what across a nap, with the time at most half a minute behind', async () => {
+    const sql = nodeSql();
+    let now = 1_800_000_000_000;
+    const open = () => new NotebookHost(new DurableStore(sql, OWNER), 'inklog-notebook-test', OWNER, undefined, { now: () => now });
+    const first = open();
+    const engine = await first.open();
+    const save = (text: string) => engine.save('overview', engine.section('overview')!.version, [engine.section('overview')!.blocks[0]!, { id: 'k1k1k1k1', type: 'p', text }]);
+    save('One.');
+    const start = now;
+    now += 20_000;
+    save('Two.');
+    expect((await first.summary()).recent[0]!.at).toBe(start + 20_000);
+    await engine.flush();
+    expect((await open().summary()).recent[0]!.at).toBe(start);
+    now += 10_000;
+    save('Three.');
+    await engine.flush();
+    expect((await open().summary()).recent[0]!.at).toBe(start + 30_000);
   });
 });

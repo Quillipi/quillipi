@@ -22,6 +22,25 @@ describe('the Durable Object store', () => {
     expect(await store.read('empty.md')).toBe('');
   });
 
+  it('writes a file over itself in place, one row for each piece, so it costs little of the day’s rows (0.12.1)', async () => {
+    const sql = nodeSql();
+    const store = new DurableStore(sql, KARAN);
+    const rows = async (write: () => Promise<void>) => {
+      const total = () => Number(sql.exec('SELECT total_changes() AS n').toArray()[0]!.n);
+      const before = total();
+      await write();
+      return total() - before;
+    };
+    const pieces = (n: number) => new Uint8Array(CHUNK_BYTES * (n - 1) + 1).fill(n);
+    expect(await rows(() => store.write('state.json', 'one'))).toBe(1);
+    expect(await rows(() => store.write('state.json', 'two'))).toBe(1);
+    expect(await rows(() => store.write('state.json', pieces(3)))).toBe(3);
+    // Shorter again: its one piece, and the two that are left over go.
+    expect(await rows(() => store.write('state.json', 'three'))).toBe(3);
+    expect(await store.read('state.json')).toBe('three');
+    expect(sql.exec('SELECT COUNT(*) AS n FROM files').toArray()[0]!.n).toBe(1);
+  });
+
   it('keeps everything when the object restarts', async () => {
     const sql = nodeSql();
     const before = new DurableStore(sql, KARAN);

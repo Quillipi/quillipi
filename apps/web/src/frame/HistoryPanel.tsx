@@ -37,6 +37,7 @@ import {
 import { ArrowLeftRight, ArrowUpDown, Check, ChevronRight, ChevronsRight, Copy, Ellipsis, Eye, FileText, ExternalLink, FolderTree, type LucideIcon, Minus, PenLine, Plus, Search, Settings2, Sparkles, Undo2, X } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { api, untilAnswered } from '../api';
+import { saveOpenSections } from '../editor/sync';
 import { cn } from '../lib/cn';
 import { aiParts, aisIn, creditOf, isYou, listed, madeBy, othersThan, ownerOf } from '../makers';
 import { plural } from '../news';
@@ -387,7 +388,12 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
     if (!included.length) return;
     // Exactly what is shown ticked goes in: a change an AI makes after you looked waits.
     const keys = included.map((change) => `${change.section} ${change.key}`);
-    if (await run(async () => setNote((await api.commit(message, keys)).note))) setMessage('');
+    const committed = await run(async () => {
+      // Words typed in the last second are saved first, so the commit has them.
+      await saveOpenSections();
+      setNote((await api.commit(message, keys)).note);
+    });
+    if (committed) setMessage('');
   };
   const include = (list: PendingChange[], value: boolean) =>
     void run(async () => {

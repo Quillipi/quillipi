@@ -3,7 +3,9 @@
  * in their colour, and the paragraphs they are typing in, outlined in theirs. Such a paragraph waits
  * for you, as Word holds a paragraph someone is editing: what you type there is refused, and its tag
  * says whose it is and when it is yours (Carets.tsx draws the tags, the cursors and their name flags
- * over the page, from this plugin's state, so nothing here moves the text).
+ * over the page, from this plugin's state, so nothing here moves the text). A drawing someone has open
+ * in the drawing editor waits the same way (since 0.12.1), and an AI's edit comes in word by word
+ * (ai-writing.ts), with its words' times as decorations here.
  *
  * Where someone is goes between pages as a Spot, a block by its ID and how far into it, since
  * everyone's page holds the same blocks while their positions in the whole page differ.
@@ -13,20 +15,22 @@ import { type Editor, Extension } from '@tiptap/core';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { type EditorState, Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
-import { FROM_ELSEWHERE, touchedBlocks } from './convert';
+import type { Writing } from './ai-writing';
+import { FROM_ELSEWHERE, heedCursor, touchedBlocks } from './convert';
 
-/** Another person's cursor in this section, as the page shows it. */
+/** Another person's cursor in this section, or an AI's (since 0.12.1), as the page shows it. */
 export interface TheirCaret {
-  /** Their page: the room's name for it. */
+  /** Their page: the room's name for it; or the AI's chat (core's aiChatId). */
   from: string;
   name: string;
   colour: string;
-  /** Their page is in front of them; one behind other windows shows at half strength. */
+  /** Their page is in front of them; one behind other windows shows at half strength, and so does an AI quiet for a minute. */
   active: boolean;
   caret: Caret;
+  ai?: true;
 }
 
-/** A paragraph someone else is typing in, which waits for you. */
+/** A paragraph someone else is typing in, or a drawing they have open, which waits for you. */
 export interface WaitingBlock {
   block: string;
   name: string;
@@ -36,23 +40,33 @@ export interface WaitingBlock {
 export interface Together {
   carets: TheirCaret[];
   waiting: WaitingBlock[];
+  /** AIs' edits that are coming in now, or still glow (since 0.12.1). */
+  writing: Writing[];
 }
 
-const NOBODY: Together = { carets: [], waiting: [] };
+const NOBODY: Together = { carets: [], waiting: [], writing: [] };
 
 export const togetherKey = new PluginKey<Together>('together');
 
 /** The event a refused keystroke sends, naming the paragraph, so its tag says why. */
 export const WAITING_EVENT = 'inklog:waiting';
 
+/** Whether a block waits for you now; asked for something you are about to do there, it says so by its tag. */
+export function refusedNow(state: EditorState, block: string): boolean {
+  const waits = togetherIn(state).waiting.some((entry) => entry.block === block);
+  if (waits && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(WAITING_EVENT, { detail: { block } }));
+  return waits;
+}
+
 /** What the page shows of other people now. */
 export function togetherIn(state: EditorState): Together {
   return togetherKey.getState(state) ?? NOBODY;
 }
 
-/** Shows other people as `together` says, changing nothing in the text or its undo history. */
-export function showTogether(editor: Editor, together: Together): void {
+/** Shows other people, or AIs' edits, as `together` says, changing nothing in the text or its undo history. */
+export function showTogether(editor: Editor, together: Partial<Together>): void {
   if (editor.isDestroyed) return;
+  heedCursor();
   editor.view.dispatch(editor.state.tr.setMeta(togetherKey, together).setMeta('addToHistory', false));
 }
 
@@ -67,27 +81,42 @@ export function togetherPlugin(): Plugin<Together> {
     key: togetherKey,
     state: {
       init: () => NOBODY,
-      apply: (transaction, value) => transaction.getMeta(togetherKey) ?? value,
+      apply: (transaction, value) => {
+        const news = transaction.getMeta(togetherKey) as Partial<Together> | undefined;
+        const next = news ? { ...value, ...news } : value;
+        if (!transaction.docChanged || !next.writing.length) return next;
+        // A block that anyone changed since the AI wrote in it shows whole, with nothing still to come in.
+        const index = blockIndex(transaction.doc);
+        const writing = next.writing.map((edit) => ({ ...edit, blocks: edit.blocks.filter(({ block, node }) => index.get(block)?.node.eq(node)) }));
+        return { ...next, writing: writing.filter((edit) => edit.blocks.length) };
+      },
     },
     props: {
       decorations: (state) => {
-        const { carets, waiting } = togetherIn(state);
-        if (!carets.length && !waiting.length) return null;
+        const { carets, waiting, writing } = togetherIn(state);
+        if (!carets.length && !waiting.length && !writing.length) return null;
         const decorations: Decoration[] = [];
         const index = blockIndex(state.doc);
+        for (const { block, node, words, whole } of writing.flatMap((edit) => edit.blocks)) {
+          const place = index.get(block);
+          if (!place) continue;
+          for (const { from, to, at } of words) {
+            const style = `--at: ${at}ms`;
+            if (whole) decorations.push(Decoration.node(place.pos, place.pos + node.nodeSize, { class: 'ai-block', style }));
+            else if (to > from) decorations.push(Decoration.inline(place.pos + from, place.pos + to, { class: 'ai-word', style }));
+          }
+        }
         for (const { block, colour } of waiting) {
           const place = index.get(block);
           if (place) decorations.push(Decoration.node(place.pos, place.pos + place.node.nodeSize, { class: 'their-paragraph', style: `--who: ${colour}` }));
         }
         for (const { caret, colour, active } of carets) {
-          const anchor = posOf(state.doc, caret.anchor, index);
-          const head = posOf(state.doc, caret.head, index);
-          if (anchor === undefined || head === undefined || anchor === head) continue;
-          const [from, to] = anchor < head ? [anchor, head] : [head, anchor];
+          const range = rangeOf(state.doc, caret, index);
+          if (!range || range.from === range.to) continue;
+          const { from, to, whole } = range;
           const style = `--who: ${colour}${active ? '' : '; opacity: 0.5'}`;
           // A drawing or an image chosen whole is framed; words are washed in their colour.
-          const node = state.doc.nodeAt(from);
-          if (node && !node.isText && !node.isTextblock && from + node.nodeSize === to) decorations.push(Decoration.node(from, to, { class: 'their-figure', style }));
+          if (whole) decorations.push(Decoration.node(from, to, { class: 'their-figure', style }));
           else decorations.push(Decoration.inline(from, to, { class: 'their-selection', style }));
         }
         return DecorationSet.create(state.doc, decorations);
@@ -95,14 +124,8 @@ export function togetherPlugin(): Plugin<Together> {
     },
     // What you type in a paragraph that waits for you is refused, and its tag says so.
     filterTransaction: (transaction, state) => {
-      if (!transaction.docChanged || transaction.getMeta(FROM_ELSEWHERE)) return true;
-      const { waiting } = togetherIn(state);
-      if (!waiting.length) return true;
-      const held = new Set(waiting.map((entry) => entry.block));
-      const blocked = touchedBlocks(transaction).find((block) => held.has(block));
-      if (!blocked) return true;
-      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(WAITING_EVENT, { detail: { block: blocked } }));
-      return false;
+      if (!transaction.docChanged || transaction.getMeta(FROM_ELSEWHERE) || !togetherIn(state).waiting.length) return true;
+      return !touchedBlocks(transaction).some((block) => refusedNow(state, block));
     },
   });
 }
@@ -152,6 +175,21 @@ export function posOf(doc: PMNode, spot: Spot, index = blockIndex(doc)): number 
   const size = place.node.nodeSize;
   const offset = place.node.isTextblock ? Math.max(1, Math.min(spot.offset, size - 1)) : Math.max(0, Math.min(spot.offset, size));
   return place.pos + offset;
+}
+
+/** What a Caret selects in this page, from the start; `whole` when that is a drawing, an image or a line by itself, not words. None when it isn't in this page. */
+export function rangeOf(doc: PMNode, caret: Caret, index = blockIndex(doc)): { from: number; to: number; whole: boolean } | undefined {
+  const anchor = posOf(doc, caret.anchor, index);
+  const head = posOf(doc, caret.head, index);
+  if (anchor === undefined || head === undefined) return undefined;
+  const [from, to] = anchor < head ? [anchor, head] : [head, anchor];
+  const node = from < to ? doc.nodeAt(from) : null;
+  return { from, to, whole: node !== null && !node.isText && !node.isTextblock && from + node.nodeSize === to };
+}
+
+/** Where an AI's cursor stands in a block it wrote in, as an offset into it: at the end of its words, or at the top of a drawing. */
+export function endOf(node: PMNode): number {
+  return node.isTextblock ? node.nodeSize - 1 : 0;
 }
 
 /** A name's first word, for a paragraph's tag, where the full name would crowd it: "Karan is typing". */

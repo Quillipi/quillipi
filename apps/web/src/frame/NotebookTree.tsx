@@ -19,6 +19,7 @@ import { useApp, useCan } from '../store';
 import { TreeBranch, TreeFolder, TreeItem, TreeSection, TreeView } from '../tree/AnimatedTree';
 import { type Drop, type Row, dropOp, findSections, folderOfSection, foldersTo, itemsOf, parentOf } from '../tree/model';
 import { cn } from '../lib/cn';
+import { stillness } from '../lib/motion';
 import { aiNames, aisIn } from '../makers';
 import { ChangeMarks } from '../ui/Marks';
 import { type MenuItem, MenuButton, openMenu } from '../ui/Menu';
@@ -334,7 +335,7 @@ export function goToHeading(id: string): void {
   const element = document.querySelector<HTMLElement>(`.document [data-block-id="${CSS.escape(id)}"]`);
   const scroller = element?.closest<HTMLElement>('.editor-main');
   if (!element || !scroller) return;
-  const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+  const behavior = stillness() ? 'auto' : 'smooth';
   // The page's own scroller only: scrollIntoView would also shift everything around it.
   scroller.scrollTo({ top: scroller.scrollTop + element.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 16, behavior });
   useApp.getState().setReading(id);

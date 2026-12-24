@@ -131,12 +131,17 @@ export class DurableStore implements NotebookStore {
     return rows.length ? join(rows.map((row) => row.data)) : undefined;
   }
 
+  /**
+   * Each piece goes over the one already there (since 0.12.1): Cloudflare's free plan allows 100,000
+   * rows written a day, and a row changed in place counts once, where deleting it and adding it
+   * again, as before, counted three times, since the table's index counts too.
+   */
   async write(rel: string, content: string | Uint8Array): Promise<void> {
     checkPath(rel);
-    const bytes = toBytes(content);
+    const pieces = chunks(toBytes(content));
     this.sql.transaction(() => {
-      this.sql.exec('DELETE FROM files WHERE path = ?', rel);
-      chunks(bytes).forEach((piece, n) => this.sql.exec('INSERT INTO files (path, n, data) VALUES (?, ?, ?)', rel, n, piece));
+      pieces.forEach((piece, n) => this.sql.exec('INSERT INTO files (path, n, data) VALUES (?, ?, ?) ON CONFLICT (path, n) DO UPDATE SET data = excluded.data', rel, n, piece));
+      this.sql.exec('DELETE FROM files WHERE path = ? AND n >= ?', rel, pieces.length);
     });
   }
 

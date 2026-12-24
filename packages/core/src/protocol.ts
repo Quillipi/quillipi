@@ -3,6 +3,7 @@
  * so a change here is checked in both places.
  */
 import type { Level, MembersGet } from './access.js';
+import type { AiHere } from './ai-here.js';
 import type { NotebookAiRule } from './ai-rules.js';
 import type { Block } from './blocks.js';
 import type { DeletedItem } from './deleting.js';
@@ -278,8 +279,10 @@ export interface RepoInfo {
   pending: PendingChange[];
   held: HeldChange[];
   activity: Activity[];
-  /** Agents that used the tools in the last 15 minutes. */
+  /** Agents that used the tools in the last 15 minutes. Read by apps from before 0.12.1, which show `ais`. */
   agents: string[];
+  /** The AI chats at work here now, and where, in the order they came (since 0.12.1, ai-here.ts). */
+  ais?: AiHere[];
   /** Versions kept for the person, newest last (since 0.7.1). */
   conflicts?: Conflict[];
   /** Blocks held for AIs after an edit war, until a time not yet past when the info was made (since 0.7.3). */

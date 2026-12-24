@@ -5,18 +5,27 @@
  * as before. Kept pure, so the room (apps/cloud/src/presence.ts) and the editor
  * (apps/web/src/editor/sync.ts) share one set of rules, tested without either.
  *
- * Live words are the gap between saves: a page saves 250 ms after typing stops, so without them
+ * Live words are the gap between saves: a page saves a second after typing stops, so without them
  * others see someone's words arrive in bursts at each pause. While someone else is in the section,
  * a typing page also sends its unsaved blocks, at most every LIVE_EVERY_MS. Other pages show them
  * over their own text, but only over blocks they aren't changing themselves, and never save them:
  * `showLive` puts them in, and `ownOf` takes them out again, so a page's saves and the words it
  * keeps on the device are only ever its own person's.
+ *
+ * On a drawing (since 0.12.1) each person's pointer shows, and while someone has it open in the
+ * drawing editor, its shapes as they are there, as live words that no save has until they press Done.
  */
 import { type Block, TEXT_TYPES, byId, sameContent } from './blocks.js';
 import { canvasElements } from './canvas.js';
 
-/** At most this often a typing page sends its words while someone else is in the section. */
-export const LIVE_EVERY_MS = 150;
+/**
+ * At most this often a typing page sends its words while someone else is in the section (Karan's
+ * choice since 0.12.1; before, every 150 ms). Shorter than the pause before a save, so the words are
+ * always there before the save that brings them.
+ */
+export const LIVE_EVERY_MS = 300;
+/** And this often its cursor moving without any typing, and its pointer over a drawing, so both glide. */
+export const CARET_EVERY_MS = 150;
 /** A paragraph someone types in waits for everyone else until this long after their last key (TD11). */
 export const WAIT_MS = 3000;
 /**
@@ -114,6 +123,26 @@ export interface CaretMessage {
   caret: Caret | null;
 }
 
+/** A place on a drawing, in the drawing's own board units (canvas.ts), so it is the same shape at every size the drawing shows at. */
+export interface BoardPoint {
+  x: number;
+  y: number;
+}
+
+/** Where a person's pointer is on a drawing (since 0.12.1). */
+export interface Pointing {
+  /** The drawing. */
+  block: string;
+  /** None once the pointer has left it. */
+  at: BoardPoint | null;
+}
+
+/** The person's pointer moved over a drawing in the section their page has open, or left it (since 0.12.1). */
+export interface PointerMessage extends Pointing {
+  type: 'pointer';
+  section: string;
+}
+
 /** What a page's own person is typing now and hasn't saved yet: the blocks that differ from Quillipi's text as the page last had it. */
 export interface LiveWords {
   /** Their changed and new blocks, in page order. */
@@ -124,15 +153,16 @@ export interface LiveWords {
   removed?: string[];
 }
 
-/** A page's live words, with the version of the section they started from and the person's cursor. */
+/** A page's live words, with the version of the section they started from and the person's cursor, or their pointer while they draw (since 0.12.1). */
 export interface LiveMessage extends LiveWords {
   type: 'live';
   section: string;
   base: string;
   caret?: Caret;
+  pointer?: Pointing;
 }
 
-export type LiveClientMessage = HereMessage | CaretMessage | LiveMessage;
+export type LiveClientMessage = HereMessage | CaretMessage | PointerMessage | LiveMessage;
 
 /** What the room passes on about who is where (since 0.12.0). `from` is the page it came from: a HereEntry's `id`. */
 export type LiveServerMessage =
@@ -141,7 +171,8 @@ export type LiveServerMessage =
   | { type: 'caret'; from: string; section: string; caret: Caret | null }
   /** The cursors already in a section, for a page that just opened it. */
   | { type: 'carets'; section: string; carets: { from: string; caret: Caret }[] }
-  | ({ type: 'live'; from: string; section: string; base: string; caret?: Caret } & LiveWords)
+  | ({ type: 'pointer'; from: string; section: string } & Pointing)
+  | ({ type: 'live'; from: string; section: string; base: string; caret?: Caret; pointer?: Pointing } & LiveWords)
   /** Someone is typing in these blocks (the typing signal, passed on): they wait for everyone else until WAIT_MS after. */
   | { type: 'typing'; from: string; section: string; blocks: string[] };
 
@@ -210,6 +241,22 @@ export function liveWordsOf(own: readonly Block[], synced: readonly Block[], tou
   return { blocks, ...(Object.keys(where).length ? { after: where } : {}), ...(removed.length ? { removed } : {}) };
 }
 
+/**
+ * Whether live words hold anything `synced`, Quillipi's text, lacks (since 0.12.1). Words that come
+ * after the save that brought them in hold nothing new, and shown all the same they would keep their
+ * paragraph waiting for a save that has already come.
+ */
+export function hasNews(words: LiveWords, synced: readonly Block[]): boolean {
+  const quillipi = byId(synced);
+  return words.blocks.some((block) => !isSettled(block, quillipi)) || (words.removed ?? []).some((id) => quillipi.has(id));
+}
+
+/** Quillipi's text already has this block just as it is here. */
+function isSettled(block: Block, quillipi: ReadonlyMap<string, Block>): boolean {
+  const was = quillipi.get(block.id);
+  return was !== undefined && sameContent(was, block);
+}
+
 /** What a page shows: its person's own blocks, with others' live words over those they aren't changing themselves. */
 export interface ShownLive {
   blocks: Block[];
@@ -248,7 +295,7 @@ export function showLive(own: readonly Block[], synced: readonly Block[], lives:
       gone.add(id);
     }
     for (const block of live.blocks) {
-      if (changing(block.id) || from.has(block.id) || gone.has(block.id)) continue;
+      if (changing(block.id) || from.has(block.id) || gone.has(block.id) || isSettled(block, quillipi)) continue;
       const at = blocks.findIndex((candidate) => candidate.id === block.id);
       if (at >= 0) {
         blocks[at] = block;
@@ -320,6 +367,8 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const WINDOW = /^[A-Za-z0-9_-]{4,40}$/;
 const MAX_SECTION = 200;
 const MAX_OFFSET = 10_000_000;
+/** Far taller than any drawing (a board is 420 wide, and 1,200 high at most). */
+const MAX_BOARD = 10_000;
 
 /**
  * A message about who is where, from a page, checked: its kind and every field, with what it may
@@ -343,6 +392,10 @@ export function readLiveMessage(value: unknown): LiveClientMessage | undefined {
       const caret = readCaret(message.caret);
       return caret ? { type: 'caret', section: message.section, caret } : undefined;
     }
+    case 'pointer': {
+      const pointing = isSection(message.section) ? readPointing(message) : undefined;
+      return pointing ? { type: 'pointer', section: message.section as string, ...pointing } : undefined;
+    }
     case 'live': {
       if (!isSection(message.section) || typeof message.base !== 'string' || message.base.length > MAX_SECTION) return undefined;
       const blocks = message.blocks;
@@ -364,6 +417,11 @@ export function readLiveMessage(value: unknown): LiveClientMessage | undefined {
         if (!caret) return undefined;
         words.caret = caret;
       }
+      if (message.pointer !== undefined) {
+        const pointer = readPointing(message.pointer);
+        if (!pointer) return undefined;
+        words.pointer = pointer;
+      }
       return words;
     }
     default:
@@ -381,6 +439,17 @@ function readCaret(value: unknown): Caret | undefined {
   const a = readSpot(anchor);
   const h = readSpot(head);
   return a && h ? { anchor: a, head: h } : undefined;
+}
+
+function readPointing(value: unknown): Pointing | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { block, at } = value as Record<string, unknown>;
+  if (typeof block !== 'string' || !ID.test(block)) return undefined;
+  if (at === null) return { block, at };
+  if (!at || typeof at !== 'object') return undefined;
+  const { x, y } = at as Record<string, unknown>;
+  const onBoard = (place: unknown): place is number => typeof place === 'number' && place >= 0 && place <= MAX_BOARD;
+  return onBoard(x) && onBoard(y) ? { block, at: { x, y } } : undefined;
 }
 
 function readSpot(value: unknown): Spot | undefined {

@@ -164,6 +164,8 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
         () => {},
       );
     };
+    // The AIs at work here come with the notebook's info, however it came (since 0.12.1).
+    const stopAis = useApp.subscribe((state, before) => state.info !== before.info && useHere.getState().setAis(state.info?.ais ?? [], state.infoAt));
     const stop = connection.subscribe((event) => {
       if (event.type === 'repo') {
         // News on the live connection is as fresh as an answer to a call that started before it.
@@ -184,6 +186,7 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
     });
     return () => {
       stop();
+      stopAis();
       catchingUp?.abort();
       connection.close();
       resetHere();

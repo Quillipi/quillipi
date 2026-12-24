@@ -1,5 +1,5 @@
 /** One open section: the live editor with its margin, or the File, AI or past-commit view of it. */
-import { type Actor, type Block, type Caret, type SectionData, can, removalKey, sameBlocks, stagedBlocks, takeBack } from '@inklog/core';
+import { type Actor, type Block, type SectionData, type Spot, can, removalKey, sameBlocks, stagedBlocks, takeBack } from '@inklog/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { type Live, api, snapshot, untilAnswered } from '../api';
@@ -14,6 +14,7 @@ import { SectionSync } from '../editor/sync';
 import { TogetherInSection } from '../editor/together';
 import { Notice, Unsaved } from '../App';
 import { isMine, useHere, watched } from '../here';
+import { stillness } from '../lib/motion';
 import { useApp, useCan } from '../store';
 import type { Heading } from '../tree/model';
 import { AgentView } from './AgentView';
@@ -146,32 +147,42 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
     const me = () => useApp.getState().info?.person;
     // Someone else has this section in front of them: words and the cursor go out as you type (since 0.12.0).
     const watchedNow = () => watched(useHere.getState().entries, id, me());
-    const current = new SectionSync(id, editor, initial, live, useApp.getState().setSaveState, { draft: opened.draft, pins: opened.pins, writes: writesNow, watched: watchedNow, onLive: () => together.current?.liveChanged() });
+    const current = new SectionSync(id, editor, initial, live, useApp.getState().setSaveState, { draft: opened.draft, pins: opened.pins, writes: writesNow, watched: watchedNow, onLive: () => together.current?.refresh() });
     sync.current = current;
-    const people = new TogetherInSection(id, editor, current, live, me, (caret) => keepInSight(editor, scrollerRef.current, caret));
+    const people = new TogetherInSection(id, editor, current, live, me, (place) => keepInSight(editor, scrollerRef.current, place));
     together.current = people;
     people.presence(useHere.getState().entries);
-    const stopHere = useHere.subscribe((state, before) => state.entries !== before.entries && people.presence(state.entries));
+    const stopHere = useHere.subscribe((state, before) => {
+      if (state.entries !== before.entries) people.presence(state.entries);
+      else if (state.ais !== before.ais || state.following !== before.following) people.refresh();
+    });
     // This window keeps the words taken back now, so the drafts they came from can go; then they are saved.
     void drafts.then((kept) => kept?.forget(opened.taken.filter((key) => key !== opened.draft?.key)));
     if (!sameBlocks(opened.shown, initial.blocks)) void current.save();
     const stop = live.subscribe((event) => {
-      // A person's save brings in the words their pages showed live, which go then.
-      if (event.type === 'section' && event.section === id) current.receive(event.version, event.blocks, pagesOf(event.actor));
+      if (event.type === 'section' && event.section === id) {
+        const before = editor.state.doc;
+        // A person's save brings in the words their pages showed live, which go then.
+        current.receive(event.version, event.blocks, pagesOf(event.actor));
+        // An AI's comes in word by word, behind its cursor (since 0.12.1).
+        if (event.actor.kind === 'agent') people.aiWrote(event.actor, before);
+      }
       // Back after the connection dropped, or after a while away: what changed meanwhile comes as a save's answer.
       else if (event.type === 'connected' || event.type === 'back') void current.catchUp();
       else people.receive(event);
     });
+    // What came about this section while it opened (since 0.12.1): the cursors already in it, words
+    // being typed, and a change its text may not have yet, which comes as a save's answer.
+    for (const news of live.whileOpening(id)) {
+      if (news.type === 'section') void current.catchUp();
+      else people.receive(news);
+    }
     const saveNow = () => void current.save();
-    // A drawing open in the drawing editor is being worked on too (FigureView).
-    const drawing = (event: Event) => current.typing([(event as CustomEvent<{ id: string }>).detail.id]);
     window.addEventListener('pagehide', saveNow);
-    window.addEventListener('inklog:typing', drawing);
     return () => {
       stop();
       stopHere();
       window.removeEventListener('pagehide', saveNow);
-      window.removeEventListener('inklog:typing', drawing);
       people.close();
       together.current = undefined;
       current.close();
@@ -186,9 +197,8 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
     const scroller = scrollerRef.current;
     if (!following || !scroller) return;
     const stop = () => {
-      const { entries, following: now } = useHere.getState();
-      const whose = entries.find((entry) => entry.id === now);
-      if (now) useHere.getState().follow(undefined, `You stopped following ${whose?.person.name ?? 'them'}.`);
+      const { following: now, last, follow } = useHere.getState();
+      if (now) follow(undefined, `You stopped following ${last?.id === now ? last.name : 'them'}.`);
     };
     const keys = (event: KeyboardEvent) => !['Shift', 'Control', 'Alt', 'Meta'].includes(event.key) && stop();
     const events = ['wheel', 'touchmove', 'pointerdown'] as const;
@@ -211,7 +221,7 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
         const element = scrollerRef.current?.querySelector<HTMLElement>(`.document [data-block-id="${CSS.escape(block)}"]`);
         if (!element) return;
         const scroller = scrollerRef.current!;
-        element.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+        element.scrollIntoView({ block: 'center', behavior: stillness() ? 'auto' : 'smooth' });
         // The flash lies over the block instead of changing it: the editor undoes changes made to its own text from outside.
         const [box, frame] = [element.getBoundingClientRect(), scroller.getBoundingClientRect()];
         const flash = document.createElement('div');
@@ -358,11 +368,11 @@ function pagesOf(actor: Actor): string[] {
     .map((entry) => entry.id);
 }
 
-/** Keeps the cursor of the person you follow in sight, scrolling only when it has left the view. */
-function keepInSight(editor: Editor, scroller: HTMLElement | null, caret: Caret): void {
+/** Keeps the place whom you follow is at in sight, scrolling only when it has left the view. */
+function keepInSight(editor: Editor, scroller: HTMLElement | null, place: Spot): void {
   if (!scroller || editor.isDestroyed) return;
   requestAnimationFrame(() => {
-    const pos = posOf(editor.state.doc, caret.head);
+    const pos = posOf(editor.state.doc, place);
     if (pos === undefined || editor.isDestroyed) return;
     let box: { top: number; bottom: number };
     try {
@@ -374,6 +384,6 @@ function keepInSight(editor: Editor, scroller: HTMLElement | null, caret: Caret)
     const margin = 96;
     if (box.top >= view.top + margin && box.bottom <= view.bottom - margin) return;
     const top = scroller.scrollTop + box.top - view.top - view.height / 3;
-    scroller.scrollTo({ top, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    scroller.scrollTo({ top, behavior: stillness() ? 'auto' : 'smooth' });
   });
 }

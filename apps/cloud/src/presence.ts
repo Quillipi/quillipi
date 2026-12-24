@@ -1,13 +1,16 @@
 /**
  * Who is where in a notebook's room (since 0.12.0, step T5a of Design: Teams, TD11): each open
  * page's place, and what the room passes on between pages: where everyone is, their text cursors,
- * their live words and their typing (core/live.ts). Each page's place is kept with its live
- * connection (the WebSocket's attachment, which a room's nap keeps), never in storage, and nothing
- * here opens the notebook's engine, so a message about who is where costs a room only a wake.
+ * their live words and their typing, and their pointers on drawings (since 0.12.1; core/live.ts).
+ * AIs have no page: the notebook's info says where they are (core/ai-here.ts). Each page's place is
+ * kept with its live connection (the WebSocket's attachment, which a room's nap keeps), never in
+ * storage, and nothing here opens the notebook's engine, so a message about who is where costs a
+ * room only a wake.
  *
- * Cursors, live words and typing go only to pages of other people in the same section: a person's
- * own windows already merge their saves, and nobody else there needs them. Live words and typing
- * come only from people who may write here, since only their words can be saved.
+ * Cursors, pointers, live words and typing go only to pages of other people in the same section: a
+ * person's own windows already merge their saves, and nobody else there needs them. Live words and
+ * typing come only from people who may write here, since only their words can be saved; anyone who
+ * sees a drawing may point at it.
  *
  * Home's tiles show who has the notebook open: the room tells the library when the people with it
  * open change, and again before the library's word runs out (HERE_KEPT_MS), so a room that stops
@@ -43,7 +46,7 @@ export interface PageSocket {
   send(text: string): void;
 }
 
-/** What the room passes on from one page in a second, at most: a typing page sends about seven. */
+/** What the room passes on from one page in a second, at most: a typing page sends about four, one that draws about eight. */
 const MAX_A_SECOND = 20;
 /** The most people the room tells the library are in a notebook; Home's tile shows three. */
 const MAX_PEOPLE = 20;
@@ -98,6 +101,8 @@ export class RoomPresence {
       this.relay(next, { type: 'caret', from: page.id, section: message.section, caret: message.caret });
       return;
     }
+    // A pointer isn't kept, unlike a cursor, which rests: it moves on in a moment, and writing it down with each move would cost.
+    if (message.type === 'pointer') return this.relay(page, { ...message, from: page.id });
     // Live words: only from someone who may write here.
     if (!can(page.level, 'write')) return;
     if (message.caret) socket.keep({ ...page, caret: message.caret });

@@ -4,7 +4,7 @@
  */
 import type { CommitSummary, Maker, PendingChange } from '@inklog/core';
 import { describe, expect, it } from 'vitest';
-import { aiNames, aisIn, creditOf, isYou, lastAi, listed, madeBy, makerWord, othersThan, ownerOf } from '../src/makers.js';
+import { aiNames, aiShort, aisIn, creditOf, isYou, lastAi, listed, madeBy, makerWord, othersThan, ownerOf } from '../src/makers.js';
 
 const chatgpt: Maker = { kind: 'agent', name: 'ChatGPT' };
 const codex: Maker = { kind: 'agent', name: 'Codex' };
@@ -26,6 +26,15 @@ describe('who made a change', () => {
     expect(aiNames([chatgpt, karan, chatgpt, codex])).toEqual(['ChatGPT', 'Codex']);
     const changes = [{ makers: [chatgpt] }, { makers: [karan, codex] }, { makers: [karan] }] as PendingChange[];
     expect(aisIn(changes)).toEqual(['ChatGPT', 'Codex']);
+  });
+
+  it('names an AI in short where there is little room, still with whose it is (0.12.1)', () => {
+    expect(aiShort('Claude via claude.ai')).toBe('Claude');
+    expect(aiShort('Claude via claude.ai (Priya Shah)')).toBe('Claude (Priya Shah)');
+    expect(aiShort('Claude via Claude Code (Priya Shah)')).toBe('Claude Code (Priya Shah)');
+    expect(aiShort('Claude via Claude Desktop')).toBe('Claude Desktop');
+    expect(aiShort('ChatGPT (Priya Shah)')).toBe('ChatGPT (Priya Shah)');
+    expect(aiShort('n8n (Acme)')).toBe('n8n (Acme)');
   });
 
   it('joins names for a sentence', () => {

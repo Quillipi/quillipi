@@ -46,7 +46,10 @@ packages/core     Pure TypeScript, no I/O.
                     level (aiAccess), and the sentences that say which rule and who changes it
   live.ts           people live together (since 0.12.0): who is here, cursors and live words as
                     messages, checked (readLiveMessage); people's colours; others' words shown
-                    over a page's own and taken out again (showLive, ownOf)
+                    over a page's own and taken out again (showLive, ownOf); pointers on drawings
+                    (since 0.12.1)
+  ai-here.ts        which AI chats are at work in a notebook, where, and for how long that holds
+                    (since 0.12.1)
 
 packages/engine   The engine, the agent tools and the stores. Runs anywhere JavaScript runs:
                   Node, a browser or a Cloudflare Worker, so the laptop and the cloud share it.
@@ -82,8 +85,12 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
   editor/blockIds.ts, convert.ts, sync.ts, Margin.tsx, FigureView.tsx, CanvasEditor.tsx
   editor/presence.ts, together.ts, Carets.tsx  other people in a section (since 0.12.0): their
                     cursors, selections and waiting paragraphs, what the room says of them, and
-                    the layer that draws them
-  here.ts           who has the open notebook open, and where (since 0.12.0)
+                    the layer that draws them; and AIs, with their cursors (since 0.12.1)
+  editor/ai-writing.ts  how an AI's edit comes in, word by word (since 0.12.1)
+  editor/Pointers.tsx, pointing.ts  others' pointers on a drawing, and its shapes gliding as they
+                    move them (since 0.12.1)
+  here.ts           who has the open notebook open, and where (since 0.12.0), the AIs at work in it,
+                    and whom you follow (since 0.12.1)
   kept.ts           the words on a version kept for the person, beside the margin's clip
   undo.ts           the words on the card that undoes one AI's changes (History's Now)
   rights.ts         what each AI may do, as the Agents page and the bell say it: modes, notebooks,
@@ -124,7 +131,8 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
   components/       the tabs, the toolbar, the line above a notebook you can only view (ViewOnly),
                     the breadcrumb and the views; an access key's row and dialogs (Keys, since
                     0.11.2), for your keys on Agents and an organization's in its Settings; the
-                    faces of who is here, following and the follow bar (People, since 0.12.0)
+                    faces of who is here, AIs too since 0.12.1, following and the follow bar
+                    (People, since 0.12.0)
 
 apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner's own account
   src/index.ts           the Worker: workers-oauth-provider in front, /status, and the /dev/
@@ -160,7 +168,7 @@ apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner'
   src/library-object.ts  the library's Durable Object, one in the cloud, with Home's live news
   src/notebook-object.ts the Durable Object that owns one notebook, one instance per notebook
   src/presence.ts        who is here in a notebook's room (since 0.12.0): its pages, their
-                         colours, cursors and live words passed on, and the word to Home
+                         colours, cursors, live words and pointers passed on, and the word to Home
   src/notebook-host.ts   the notebook's store, engine and mirror, opened on first use, and its
                          report to the library; since 0.10.3 whether its room may be erased, and
                          the mark an erased room keeps
@@ -329,8 +337,10 @@ agent   --MCP: patch(section, ops)------------------------------>  engine  --Web
 files   --watcher: an edit made by another program-------------->  engine
 ```
 
-- **Editor saves** go over the WebSocket shortly after typing stops and name the version they
-  were based on. The engine merges them with anything that changed since (`mergeEdits` in
+- **Editor saves** go over the WebSocket a second after typing stops, and every 5 seconds while it
+  goes on (since 0.12.1; before, after a quarter of a second's pause, which cost a request and
+  several stored rows for every two or three keys), and name the version they were based on. The
+  engine merges them with anything that changed since (`mergeEdits` in
   `core/merge.ts`): block by block, and word by word in a block both changed, so an agent's edit to
   other words is never lost. Where both changed the same words, the person's version stays and the
   other is kept for them (since 0.7.1, below). The editor merges changes from elsewhere the same
@@ -463,7 +473,7 @@ person's save ──► mergeEdits, against the version the person's words start
   blocks}` on its live connection (`SectionSync.typing`), at most every 2 seconds for each block
   (`TYPING_SIGNAL_MS`); `touchedBlocks` in `editor/convert.ts` reads which blocks a transaction
   changed, before and after it, so deleting across blocks names them all. The drawing editor says
-  the same of its drawing every second while it is open (`inklog:typing`, from FigureView). The
+  the same of its drawing every second while it is open (FigureView, by `syncOf`). The
   engine keeps the time per block (`Engine.typingIn`) and refuses an agent's op on such a block
   until 4 seconds after the last signal or save, in M4's reply form: `✗ ^p1: Karan is typing in it
   now, so nothing changed. Try again in a few seconds, or edit other blocks.`, or for one op of
@@ -535,8 +545,9 @@ line back ──► SectionSync.catchUp: a save at once over the live connection
 ```
 
 - **Kept on the device** (`apps/web/src/editor/drafts.ts`). `SectionSync` keeps a section's
-  unsaved state in local storage after each pause in typing (before the save, which may wait on a
-  dead connection), when a save goes out, and when it can't; it lets it go once the engine has
+  unsaved state in local storage after each pause of a quarter of a second in typing (before the
+  save, which comes later and may wait on a dead connection), when a save goes out, and when it
+  can't; it lets it go once the engine has
   everything the page shows. A draft holds the text the engine last confirmed (`order`, and in
   `base` only the blocks that differ from the page, since the rest are the page's), the page, the
   pins and when it was written, as `{format: 1, at, draft}` under
@@ -1322,37 +1333,46 @@ Karan's page: Priya's words over his own (showLive), never in his saves or draft
   `presence`: each page's name, which is its person's GitHub number and its window's ID, so a
   page that loads again or reconnects is the same page (`pageName`, and a window with an old
   connection not closed yet is one page); its person's name, login and number, never their email;
-  its colour, section, whether it is in front and whether it may only view. `here`, `caret` and
-  `live` are answered before the engine, so they never open a notebook, and `typing` still goes on
-  to the engine too, for the AI guard.
+  its colour, section, whether it is in front and whether it may only view. `here`, `caret`,
+  `pointer` and `live` are answered before the engine, so they never open a notebook, and `typing`
+  still goes on to the engine too, for the AI guard.
 - **Colours**: 8 (`PEOPLE_COLOURS`), each at least 4.99:1 against white, none the AIs' orange or
   the brand's violet. A person's colour goes by their GitHub number (FNV-1a), and when two people
   in a room would match, the one who came later gets the next free one (`personColours`).
 - **Cursors** (`caret`): Spots, a block's ID and an offset, for the selection's ends, sent only
-  from a focused editor, at most every 150 ms, and only while someone else has the section in
-  front of them (`watched`). The room passes them to other people's pages in the same section,
-  never to the person's own other windows, and gives a page that opens a section the cursors
-  already there (`carets`). A cursor and its name stay until its page moves, leaves or goes
-  (Karan's choice); a page behind other windows has its cursor at half strength.
+  from a focused editor, at most every 150 ms (`CARET_EVERY_MS`), and only while someone else has the
+  section in front of them (`watched`). The room passes them to other people's pages in the same
+  section, never to the person's own other windows, and gives a page that opens a section the cursors
+  already there (`carets`), which the page keeps until the section's text has come (since 0.12.1,
+  `Live.whileOpening`; a change saved in that moment is caught up with too). A cursor and its name
+  stay until its page moves, leaves or goes (Karan's choice); a page behind other windows has its
+  cursor at half strength. Your own cursor stays yours: a click moves it at once, but the browser
+  tells the editor a few milliseconds later, so before anything from elsewhere goes on the page the
+  editor hears where it is (`heedCursor`, since 0.12.1); a change in between used to put it back.
 - **Live words** (`live`): while someone else watches, a page sends its blocks that differ from the
-  version it last had from Quillipi (`liveWordsOf`: at most 20, those typed in first; where new
-  ones go; which are removed), with its cursor, at most every 150 ms (`LIVE_EVERY_MS`), and none
-  once its save has them. The room checks them (`readLiveMessage`: IDs, block types and fields,
-  at most 64 KB) and passes them on, never storing them. The page that gets them shows them over
-  the blocks its person isn't changing (`showLive`), takes them out again before every save and
-  draft (`ownOf`, with a block someone removed put back where it was), and lets them go when that
-  person's save comes (`receive`'s `by`), after 5 s with no word from them (`LIVE_KEPT_MS`) or when
-  their page leaves the section.
+  version it last had from Quillipi (`liveWordsOf`: at most 20, those typed in first; where new ones
+  go; which are removed), with its cursor, at most every 300 ms (`LIVE_EVERY_MS`, 150 ms before
+  0.12.1), and none once its save has them, which takes along the ones still waiting to go. Words
+  that say only what Quillipi's text has already show nothing (`hasNews`). The room checks them
+  (`readLiveMessage`: IDs, block types and fields, at most 64 KB) and passes them on, never storing
+  them. The page that gets them shows them over the blocks its person isn't changing (`showLive`),
+  takes them out again before every save and draft (`ownOf`, with a block someone removed put back
+  where it was), and lets them go when that person's save comes (`receive`'s `by`), after 5 s with
+  no word from them (`LIVE_KEPT_MS`) or when their page leaves the section.
 - **A paragraph waits** (`editor/together.ts`, `editor/presence.ts`): a block someone else typed
   in within the last 3 s (`WAIT_MS`), or that shows their live words, refuses the page's own
   changes (`filterTransaction`, which never touches changes from elsewhere), and its tag says so
   (`WAITING_EVENT`); unless its person typed there too in those 3 s or has it unsaved
-  (`isTheirs`), when both type and the saves merge word by word (M5). The tag sits at the
-  paragraph's top right, or its bottom right where a name flag would be under it.
+  (`isTheirs`), when both type and the saves merge word by word (M5). The tag sits on the outline at
+  the paragraph's top right, or its bottom right where a name flag would be under it, in the space
+  between two paragraphs, so it covers no words (since 0.12.1). Flags and tags are measured in their
+  own font and kept inside the page.
 - **Following** (`components/People.tsx`): `FollowingHere` takes you where the followed page is,
-  and keeps its cursor in sight; scrolling, a click, a key, Stop or going elsewhere yourself stops
-  it, with a line that says so. If the page goes, following waits 10 s (`FOLLOW_BACK_MS`) for it to
-  come back, as it does when it loads again.
+  and keeps its cursor in sight, or the drawing it points at (`TogetherInSection.seek`); scrolling, a
+  click, a key, Stop or going elsewhere yourself stops it, with a line that says so. If the page goes,
+  following waits 10 s (`FOLLOW_BACK_MS`) for it to come back, as it does when it loads again. Whom
+  you follow is kept in your window's session storage with the notebook (since 0.12.1), so it goes on
+  when your own page loads again too.
 - **Home** (`library.here`): the room tells the library who is here when the people change, and
   before its word runs out (15 minutes, renewed when under 5 are left), and nobody when the last
   page goes; at most 20 people, kept on the card as `here`, without changing when it was last
@@ -1362,17 +1382,82 @@ Karan's page: Priya's words over his own (showLive), never in his saves or draft
   yours with their name ("Your version, kept for you", "Ravi Rao’s edit replaced it").
 - **Limits**: the room passes on at most 20 messages a second from a page; more are dropped. A page
   that may only view sends no words, and the room passes on none from it.
-- **The cost**, measured in the rehearsal of 2026-12-19: 30 s of steady typing (144 keys) with
-  someone watching sent 144 `live`, 15 `typing` and 1 `save`, 160 messages, against 16 alone;
-  about 320 a minute. Cloudflare's free plan counts WebSocket messages toward 100,000 Durable
-  Object requests a day: about 5 hours of watched typing a day at one request each, about 100 at
-  the 20:1 its pricing uses for them. Messages out are free, and the room is awake while people
-  type, as it was for their saves.
+- **The cost**, measured under `wrangler dev` on 2026-12-24 over a minute at an ordinary pace (175
+  keys, with the stops between words and to think that Karan's own typing has) with someone
+  watching: 0.12.0 wrote 788 rows and made 325 requests; 0.12.1 writes 50 rows and makes 183 (140
+  `live`, 23 `typing`, 13 `save`, 5 alarms and 2 reports to the library). The free plan allows 100,000
+  of each a day, so the rows came first in 0.12.0, after about 2 hours; now the requests do, after
+  about 9 at worst. How the free plan's daily limit counts a WebSocket message isn't in Cloudflare's
+  docs: 20 messages are billed as one request on the paid plan, and the dashboard shows each one.
+  Messages out are free, and the room is awake while people type, as it was for their saves.
 - **The laptop** is for one person: its server ignores `here`, so its pages never see anyone and
-  send no cursors or live words.
+  send no cursors or live words. They see AIs, as below.
 - **Storage**: none raised. The card's `here`, which 0.11.2 passes on and Home ignores, and the
   room's last report to the library (`here-reported`, in its key-value storage), which 0.11.2 never
   reads.
+
+### AIs live, and drawings (since 0.12.1)
+
+Step T5b of Design: Teams. An AI has no page and no cursor; all Quillipi hears of it is its calls. So
+it is like a cook you hear but don't see: each time it calls out, you know where it stands and what
+it is doing, and what it puts on the plate is laid out in front of you piece by piece.
+
+```
+AI ─ read / patch ─► engine: the visit keeps which sections, read or written, and the last block
+                       │ info.ais (each chat, how long ago) ─► every page: faces, tree, following
+                       └ section {actor: the AI, blocks} ────► the page that has it open
+page: the text at once ─► writingOf(before, after): new words, each with its time ─► decorations + CSS
+      cursorAt(words, now) ─► the AI's cursor, every frame while they come in
+Priya draws ─ live {the drawing as it looks, pointer} ─► Karan's page: shapes glide, his turn waits
+      Done ─ save ─► the notebook        Cancel ─ live {nothing} ─► as it was
+```
+
+- **Which AIs are here** (`core/ai-here.ts`, `Engine.aisHere`): the engine keeps with each visit what
+  its last call that named sections did (`at`: which, whether it wrote, when) and the last block it
+  changed (`wrote`), said as the change goes out, since the call may go on with a commit. A notebook's
+  info, which every page gets after each call anyway, lists the chats that called in the last 5
+  minutes (`ais`), named for the person it is for, with how long ago instead of a time, so no two
+  clocks are compared. Each page works out from there by its own clock what still holds (`aisNow`):
+  busy for 30 s, faded after a minute, gone after 5. A visit that map handed out counts for its first
+  minute, and after that only once a call has passed it back. A chat's name between pages is a
+  fingerprint of its connection and visit (`aiChatId`).
+- **Faces**: two chats of one AI are one face, the one that called last (`aiFacesOf`), as two pages of
+  a person are. On the tree an AI shows on every section it is reading for 30 s, pulsing, and then on
+  the last one. `RepoInfo.agents` stays for apps from before 0.12.1.
+- **An edit comes in** (`editor/ai-writing.ts`, `TogetherInSection.aiWrote`): the page takes the AI's
+  change as any other, and compares itself before and after: the new words of each changed block, in
+  page order (`wordTokens`, `hunks`; a table cell by cell), 60 ms each, or as many at a time as it
+  takes to be done in 1.6 s (`WRITES_MS`) in 80 steps at most. Each is an inline decoration with its
+  time (`--at`), and the style sheet keeps it out of sight until then and fades its glow in 4 s. So
+  the text is never held back from a save, a merge or undo; a block that anyone changes meanwhile
+  loses its decorations and shows whole; and a block its person has unsaved words in, or that shows
+  someone's live words, never gets any. A drawing, an image, or a block that only moved or changed its
+  look glows as a whole.
+- **The AI's cursor** goes along with the words, drawn each frame (`Carets.tsx`), and then stays where
+  the edit ended, or at the end of the last block the AI changed for a page that opened later, while
+  the AI's latest call was in this section.
+- **Following an AI** goes by its chat: to the section its latest call named, and along its words
+  every 400 ms while they come in. It stops once the AI has been quiet for 5 minutes.
+- **Pointers** (`pointer`, or with the shapes in `live`): a place in the drawing's own units, sent
+  only over a drawing, at most every 150 ms, while someone else has the section in front of them, and
+  `null` when it leaves. The room passes them on, a viewer's too, and keeps none. A finger points only
+  in the drawing editor, since on the page it scrolls.
+- **Shapes as they move** (`SectionSync.draw`): the drawing editor keeps its changes to itself until
+  Done, as before. Meanwhile the section's sync sends the drawing as it looks there as live words,
+  which no save has; the others' pages show it over Quillipi's, and glide each shape to its new place
+  (`useGliding`). The typing signal, every 2 s while the editor is open, keeps those shapes showing
+  past the 5 s live words last, and makes the drawing wait for the others and for AIs. After a save of
+  the person's other words, which lets the others' pages go back to Quillipi's text, the shapes are
+  sent again.
+- **Whose turn it is**: a drawing that waits doesn't open (`refusedNow`), and its tools go. One that
+  is open is its person's, however late the signal comes, so Done is never refused. If someone else's
+  version came in meanwhile, as when two opened it in the same moment, Done's save names the version
+  its person started from (a pin, as in M5), so the engine keeps the other drawing for its person
+  instead of writing over it.
+- **The cost**, measured on 2026-12-24: dragging a shape or pointing with someone there sends about 7
+  messages a second (430 and 400 a minute), and writes nothing. Twelve AI calls (8 reads, 4 patches)
+  wrote 53 rows and made 6 requests besides their own, against 131 and 17 in 0.12.0.
+- **Storage**: none raised. A visit's `at` and `wrote` in `state.json`, which 0.12.0 never reads.
 
 ### The editor's addresses
 
@@ -1447,9 +1532,12 @@ the owner's instructions for every notebook, which the library keeps with their 
 versions, and, for `map`, the notebooks there are (`route(name, withDirectory)`). A card says
 whether an AI made it from a chat (`byAgent`, since 0.5.0). Each room reports how it stands after a change (`NotebookSummary` in core's
 `protocol.ts`: counts, the latest commit, the four sections edited most recently, agents'
-commits, the backup), at most every 2 seconds, from its alarm when it has to wait, so Home can
-draw every notebook from one request without waking them; open Homes get each changed card over
-a hibernating WebSocket at `/api/library/ws`.
+commits, the backup), at most every 2 seconds, and every half a minute while only times in it
+change, as when the same person goes on editing the same section (since 0.12.1). A report that has
+to wait goes when the room looks again, 2 seconds after it last did, or from its alarm half a minute
+after the last report, should the room have stopped meanwhile. So Home can draw every notebook from
+one request without waking them; open Homes get each changed card over a hibernating WebSocket at
+`/api/library/ws`.
 
 Each cloud notebook's history lives in a private GitHub repo named after its ID in the
 organization for notebooks (`GITHUB_OWNER`), kept by `mirror.ts` through the GitHub App, which is
@@ -2248,8 +2336,10 @@ more AIs, is where it is going. What is in place for that, and what comes next:
   and instructions in layers; and an organization's own keys (T4b).
 - **In place since 0.12.0**: people live together (T5a): who is here, cursors with names, words as
   they are typed, paragraphs that wait, following, and kept versions between people.
-- **Next**, in Design: Teams (the InkLog notebook): AIs live, with their cursors and a replay of
-  their words, and drawings live (T5b); review and the Inbox (T6); then ready for teams (T7).
+- **In place since 0.12.1**: AIs live, with their faces, cursors and words as they come in, and
+  drawings live (T5b).
+- **Next**, in Design: Teams (the InkLog notebook): review and the Inbox (T6); then ready for teams
+  (T7).
   Workers KV's free plan allows 1,000 writes a day, which a team's sign-ins would reach (Risks
   there).
 
@@ -2321,6 +2411,9 @@ are remembered per notebook in local storage.
 | An organization's key works for the organization, its commits authored by it (since 0.11.2) | A bot's key shouldn't stop when the person who made it leaves, nor carry their name; kept under the organization's space key, so an older release refuses it and the library's storage stays 6 |
 | Live words over the saves, not a CRDT (since 0.12.0) | Everyone sees each word as it is typed, while saves, word merges and kept versions stay as they were, so files, history and older releases don't change; a paragraph waits while someone else types in it, so two people rarely change the same words at once |
 | Who is here kept in the WebSocket attachments, not in storage (since 0.12.0) | It changes with every page that opens or moves; kept with the connections, that costs no writes, and it goes when they do. Only the room's word to Home is written, when the people change or the word runs low, and it is leased, so a room that stopped can't keep a face on a tile for long |
+| A save a second after typing stops, and every 5 s while it goes on (since 0.12.1) | Each save costs a request and several stored rows, and the free plan's 100,000 rows a day were gone after 2 hours of watched typing; the others see live words meanwhile, and the device keeps the person's own after a quarter of a second |
+| An AI's words come in by decorations over text that is there already (since 0.12.1) | Adding them bit by bit would put half an edit in reach of saves, merges, undo and other people; this way only the look waits, and dropping it at any moment is harmless |
+| Where AIs are goes in the notebook's info, not in messages of its own (since 0.12.1) | Every page gets the info after each AI call anyway, so it costs nothing more, and it works on the laptop, which has no room |
 | Settings kept in the library, a Worker variable winning when it holds a value | A fresh deploy works with no file to edit, the public repo holds nobody's values, and anyone can still keep a key as a Worker secret |
 | Renaming a notebook is a commit of its own | The title lives in `inklog.json` so it travels with the history; committing it at once, like renaming a repository, says when it was called what and leaves other work uncommitted |
 | Tailwind CSS and Radix for the app's screens | Contributors know them, the supplied tree component uses Tailwind's classes as they are, and Radix gives menus, dialogs and tooltips their keyboard and focus behaviour; hand-written CSS copies of both had drifted and gone wrong |
@@ -2607,6 +2700,22 @@ are remembered per notebook in local storage.
   `live.test.ts` where the page is said, with its window's ID. A rehearsal under `wrangler dev`
   with a stand-in GitHub and two people in Chrome checked each of these on the screens, at 1440
   and 390 pixels wide, measured the messages, and opened what 0.12.0 wrote with 0.11.2 and back.
+- AIs live, drawings, and what saves cost (0.12.1): `packages/core/test/ai-here.test.ts` has how
+  long an AI is busy, faded and here, and a chat's name; `live.test.ts` pointers checked, and words
+  that hold nothing new. `packages/engine/test/ais-here.test.ts` has the chats in a notebook's info:
+  named for each person, reading, writing with the last block changed, handed-out visits, what is
+  gone; and state written only when it changed. `apps/cloud/test/durable-store.test.ts` counts the
+  rows a file written over itself takes, `notebook-host.test.ts` the reports, alarms and stored
+  edits over nearly a minute of typing, and `presence.test.ts` pointers passed on and kept nowhere.
+  `apps/web/test` has an AI's edit cut into words with their times (`ai-writing.test.ts`); two pages
+  with an AI at work in them, its cursor, and following it, a person, and through a reload
+  (`ais-live.test.ts`); two pages with a drawing, its shapes and pointers, waiting, Cancel, Done and
+  two who opened it at once (`drawings-live.test.ts`); when words are saved, and a click just as
+  news comes in (`live-together.test.ts`); and what comes about a section while it opens
+  (`live.test.ts`). A rehearsal under `wrangler dev` checked each on the screens, with AIs calling
+  through `/mcp`, at 1440 and 390 pixels wide and with less motion, on the laptop program too,
+  measured rows and requests against 0.12.0's, and ran one state with 0.12.1, then 0.12.0, then
+  0.12.1.
 - By hand for 0.3.0: the release built twice is the same file; a copy made from `deploy/`, with
   Wrangler from its own lockfile, builds from it and uploads exactly what a deploy from source
   does, and runs under `wrangler dev`; `deploy.mjs` and `publish.mjs` ran against stand-ins for

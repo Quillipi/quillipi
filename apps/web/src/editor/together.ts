@@ -3,28 +3,43 @@
  * them, put where it belongs. Their cursors and the paragraphs they type in go to the page's plugin
  * (presence.ts) and its overlay (Carets.tsx); their live words to the section's sync, which shows
  * them; and this page's own cursor goes out as it moves, while someone else is there to see it.
+ * Since 0.12.1 (step T5b) their pointers show on its drawings (Pointers.tsx), and AIs are in it too:
+ * each one's edit comes in word by word behind its cursor (ai-writing.ts), which then stays where it
+ * last wrote while it is at work in this section (core/ai-here.ts).
  *
  * A paragraph waits for you while someone else types in it: until WAIT_MS after the last of their
  * typing or live words, and for as long as their live words show in it, unless you are typing in it
- * too, when neither waits and the saves merge.
+ * too, when neither waits and the saves merge. So does a drawing someone has open.
  */
-import { type Caret, type HereEntry, LIVE_EVERY_MS, type Person, WAIT_MS } from '@inklog/core';
+import { type AgentActor, CARET_EVERY_MS, type Caret, type HereEntry, type Person, type Pointing, type Spot, WAIT_MS, aiChatId, nextChange, orgWhose } from '@inklog/core';
 import type { Editor } from '@tiptap/core';
+import type { Node as PMNode } from '@tiptap/pm/model';
 import type { Live, LiveEvent } from '../api';
-import { colourOf, othersIn, useHere, watched } from '../here';
-import { type TheirCaret, type WaitingBlock, caretOf, posOf, showTogether, togetherIn } from './presence';
+import { AI_COLOUR, aisHere, colourOf, othersIn, useHere, watched } from '../here';
+import { aiCalled, aiShort } from '../makers';
+import { AI_WROTE_EVENT, type AiWrote, GLOWS_MS, WRITES_MS, cursorAt, writesFor, writingOf } from './ai-writing';
+import { type TheirPointer, usePointers } from './pointing';
+import { type TheirCaret, type WaitingBlock, blockIndex, caretOf, endOf, posOf, showTogether, togetherIn } from './presence';
 import type { SectionSync } from './sync';
 
+/** How often your view catches up with an AI you follow while its words come in. */
+const ALONG_MS = 400;
+
 export class TogetherInSection {
-  /** Other people's cursors here, by their page. */
+  /** Other people's cursors here, by their page, and their pointers on its drawings. */
   private carets = new Map<string, Caret>();
+  private pointers = new Map<string, Pointing>();
   /** Blocks others are typing in, with whose page and until when they wait. */
   private typing = new Map<string, { from: string; until: number }>();
+  /** Where each AI wrote last in an edit that came in here, by its chat, and when. */
+  private wrote = new Map<string, { name: string; at: number; spot: Spot }>();
   private timer?: ReturnType<typeof setTimeout>;
   private lastCaret = 0;
   private caretTimer?: ReturnType<typeof setTimeout>;
   /** Whether someone else had the section in front of them at the last word from the room. */
   private seen = false;
+  /** Where whom you follow was when they were last brought in sight: their cursor, and the drawing they point at. */
+  private sought: { caret?: string; drawing?: string } = {};
 
   constructor(
     private readonly section: string,
@@ -32,8 +47,8 @@ export class TogetherInSection {
     private readonly sync: SectionSync,
     private readonly live: Live,
     private readonly me: () => Pick<Person, 'id' | 'name'> | undefined,
-    /** Called when the page you follow moved its cursor here, to keep it in sight. */
-    private readonly following: (caret: Caret) => void = () => {},
+    /** Called when whom you follow is somewhere else here, to keep that place in sight. */
+    private readonly following: (place: Spot) => void = () => {},
   ) {}
 
   /** A message from the room; only those about this section matter here. */
@@ -43,25 +58,30 @@ export class TogetherInSection {
         if (event.section !== this.section) return;
         if (event.caret) this.carets.set(event.from, event.caret);
         else this.carets.delete(event.from);
-        this.followed(event.from, event.caret ?? undefined);
         break;
       case 'carets':
         if (event.section !== this.section) return;
         for (const { from, caret } of event.carets) this.carets.set(from, caret);
         break;
+      case 'pointer':
+        if (event.section !== this.section) return;
+        this.pointers.set(event.from, { block: event.block, at: event.at });
+        break;
       case 'live': {
         if (event.section !== this.section) return;
         if (event.caret) this.carets.set(event.from, event.caret);
+        if (event.pointer) this.pointers.set(event.from, event.pointer);
         const until = Date.now() + WAIT_MS;
         for (const block of event.blocks) this.typing.set(block.id, { from: event.from, until });
         this.sync.receiveLive(event.from, event);
-        this.followed(event.from, event.caret);
         break;
       }
       case 'typing': {
         if (event.section !== this.section) return;
         const until = Date.now() + WAIT_MS;
         for (const block of event.blocks) this.typing.set(block, { from: event.from, until });
+        // Someone with a drawing open says so every two seconds, whether or not a shape moves.
+        this.sync.stillLive(event.from);
         break;
       }
       default:
@@ -70,11 +90,34 @@ export class TogetherInSection {
     this.publish();
   }
 
+  /**
+   * An AI's change is on the page now (since 0.12.1), which was `before` until it came: its new words
+   * come in one after another, except in a paragraph you are at work in, or that shows someone's live
+   * words, where nothing may be out of sight even for a moment.
+   */
+  aiWrote(actor: AgentActor, before: PMNode): void {
+    if (this.editor.isDestroyed) return;
+    const { state } = this.editor;
+    const live = this.sync.liveShown();
+    const blocks = writingOf(before, state.doc, (block) => live.has(block) || this.sync.isTheirs(block));
+    const id = aiChatId(actor);
+    const at = Date.now();
+    const of = actor.org ? { id: orgWhose(actor.org.id), name: actor.org.name } : actor.person?.id ? { id: actor.person.id, name: actor.person.name } : undefined;
+    const name = aiShort(aiCalled(actor.agent, of, this.me()?.id));
+    const spot = cursorAt(blocks, Infinity);
+    if (spot) this.wrote.set(id, { name, at, spot });
+    // Its last edit's words that hadn't come in yet show at once.
+    showTogether(this.editor, { writing: [...togetherIn(state).writing.filter((edit) => edit.id !== id), ...(blocks.length ? [{ id, at, blocks }] : [])] });
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(AI_WROTE_EVENT, { detail: { name, blocks: Math.max(1, blocks.length) } satisfies AiWrote }));
+    this.publish();
+  }
+
   /** Who is where changed: those who left this section take their cursors and words with them; someone new gets your cursor and words. */
   presence(entries: readonly HereEntry[]): void {
     const here = othersIn(entries, this.section, this.me());
     const pages = new Set(here.map((entry) => entry.id));
     for (const from of this.carets.keys()) if (!pages.has(from)) this.carets.delete(from);
+    for (const from of this.pointers.keys()) if (!pages.has(from)) this.pointers.delete(from);
     for (const [block, typing] of this.typing) if (!pages.has(typing.from)) this.typing.delete(block);
     this.sync.keepOnly(pages);
     const now = watched(entries, this.section, this.me());
@@ -86,15 +129,15 @@ export class TogetherInSection {
     this.publish();
   }
 
-  /** The sync shows other blocks from live words now: they wait too. */
-  liveChanged(): void {
+  /** Something else that shows here changed: the blocks the sync shows from live words, the AIs at work here, or whom you follow. */
+  refresh(): void {
     this.publish();
   }
 
-  /** Your cursor moved without the text changing: it goes out at most every LIVE_EVERY_MS, while someone else is here. A change of text carries it in its live words. */
+  /** Your cursor moved without the text changing: it goes out at most every CARET_EVERY_MS, while someone else is here. A change of text carries it in its live words. */
   caretMoved(): void {
     if (!watched(useHere.getState().entries, this.section, this.me())) return;
-    const wait = this.lastCaret + LIVE_EVERY_MS - Date.now();
+    const wait = this.lastCaret + CARET_EVERY_MS - Date.now();
     if (wait <= 0) return this.sendCaret();
     this.caretTimer ??= setTimeout(() => {
       this.caretTimer = undefined;
@@ -105,6 +148,7 @@ export class TogetherInSection {
   close(): void {
     clearTimeout(this.timer);
     clearTimeout(this.caretTimer);
+    usePointers.setState({ pointers: [] });
   }
 
   private sendCaret(): void {
@@ -116,21 +160,18 @@ export class TogetherInSection {
     this.live.caret(this.section, caret);
   }
 
-  private followed(from: string, caret: Caret | undefined): void {
-    if (caret && useHere.getState().following === from) this.following(caret);
-  }
-
-  /** Shows who is here as things stand, and comes back when the next paragraph stops waiting. */
+  /** Shows who is here as things stand, and comes back when something of it runs out. */
   private publish(): void {
     if (this.editor.isDestroyed) return;
-    const entries = useHere.getState().entries;
-    const who = new Map(othersIn(entries, this.section, this.me()).map((entry) => [entry.id, entry]));
+    const { state } = this.editor;
+    const now = Date.now();
+    const who = new Map(othersIn(useHere.getState().entries, this.section, this.me()).map((entry) => [entry.id, entry]));
     const carets: TheirCaret[] = [];
     for (const [from, caret] of this.carets) {
       const entry = who.get(from);
-      if (entry && posOf(this.editor.state.doc, caret.head) !== undefined) carets.push({ from, name: entry.person.name, colour: colourOf(entry), active: entry.active, caret });
+      if (entry && posOf(state.doc, caret.head) !== undefined) carets.push({ from, name: entry.person.name, colour: colourOf(entry), active: entry.active, caret });
     }
-    const now = Date.now();
+    carets.push(...this.aiCarets(now));
     const waiting = new Map<string, WaitingBlock>();
     for (const [block, typing] of this.typing) {
       if (typing.until <= now) {
@@ -145,11 +186,74 @@ export class TogetherInSection {
       const entry = who.get(from);
       if (entry && !waiting.has(block)) waiting.set(block, { block, name: entry.person.name, colour: colourOf(entry) });
     }
-    // Only a real change is dispatched: a transaction while someone clicks could move their cursor back.
-    const next = { carets, waiting: [...waiting.values()] };
-    if (JSON.stringify(next) !== JSON.stringify(togetherIn(this.editor.state))) showTogether(this.editor, next);
+    // Only a real change is dispatched, since each has every cursor and tag measured again (Carets.tsx).
+    const shown = togetherIn(state);
+    const next = { carets, waiting: [...waiting.values()], writing: shown.writing.filter((edit) => now < edit.at + writesFor(edit.blocks) + GLOWS_MS) };
+    const changed = JSON.stringify([next.carets, next.waiting]) !== JSON.stringify([shown.carets, shown.waiting]) || next.writing.length !== shown.writing.length;
+    if (changed) showTogether(this.editor, next);
+    this.showPointers(who);
+    this.seek(carets, now);
+
+    const { ais, aisAt } = useHere.getState();
+    const change = nextChange(ais, now - aisAt);
+    const times = [
+      ...[...this.typing.values()].map((typing) => typing.until),
+      ...next.writing.map((edit) => edit.at + writesFor(edit.blocks) + GLOWS_MS),
+      ...(change === undefined ? [] : [now + change]),
+      ...(this.isWriting(useHere.getState().following, now) ? [now + ALONG_MS] : []),
+    ];
     clearTimeout(this.timer);
-    const soonest = Math.min(...[...this.typing.values()].map((typing) => typing.until));
-    if (Number.isFinite(soonest)) this.timer = setTimeout(() => this.publish(), Math.max(50, soonest - now + 20));
+    if (times.length) this.timer = setTimeout(() => this.publish(), Math.max(50, Math.min(...times) - now + 20));
+  }
+
+  /**
+   * The AIs' cursors here: each where it last wrote in this section, while its latest call was here too.
+   * One whose edit just came in has its cursor at once, before the notebook's info says it is here.
+   */
+  private aiCarets(now: number): TheirCaret[] {
+    const { doc } = this.editor.state;
+    const caret = (from: string, name: string, active: boolean, spot: Spot): TheirCaret[] =>
+      posOf(doc, spot) === undefined ? [] : [{ from, name, colour: AI_COLOUR, active, caret: { anchor: spot, head: spot }, ai: true }];
+    const all = aisHere(now).filter((ai) => ai.section === this.section && ai.wrote?.section === this.section);
+    // Of an AI's chats, one that has gone quiet has no cursor beside another that called since.
+    const here = all.filter((ai) => !ai.faded || !all.some((other) => other.name === ai.name && other.quiet < ai.quiet));
+    const coming = [...this.wrote].filter(([id, edit]) => now - edit.at < WRITES_MS && !here.some((ai) => ai.id === id));
+    return [
+      ...here.flatMap((ai) => {
+        const block = ai.wrote!.block;
+        const seen = this.wrote.get(ai.id)?.spot;
+        const node = blockIndex(doc).get(block)?.node;
+        return node ? caret(ai.id, ai.name, !ai.faded, seen?.block === block ? seen : { block, offset: endOf(node) }) : [];
+      }),
+      ...coming.flatMap(([id, { name, spot }]) => caret(id, name, true, spot)),
+    ];
+  }
+
+  /** An AI's edit is coming in now, so its cursor moves by itself (Carets.tsx). */
+  private isWriting(id: string | undefined, now: number): boolean {
+    return togetherIn(this.editor.state).writing.some((edit) => edit.id === id && now - edit.at < writesFor(edit.blocks));
+  }
+
+  private showPointers(who: ReadonlyMap<string, HereEntry>): void {
+    const pointers: TheirPointer[] = [];
+    for (const [from, { block, at }] of this.pointers) {
+      const entry = who.get(from);
+      if (entry && at) pointers.push({ from, name: entry.person.name, colour: colourOf(entry), active: entry.active, block, at });
+    }
+    if (JSON.stringify(pointers) !== JSON.stringify(usePointers.getState().pointers)) usePointers.setState({ pointers });
+  }
+
+  /** Brings whom you follow in sight when they are somewhere else than before: at a drawing they point at, or where their cursor is. */
+  private seek(carets: readonly TheirCaret[], now: number): void {
+    const { following } = useHere.getState();
+    const theirs = following === undefined ? undefined : carets.find((caret) => caret.from === following);
+    const edit = togetherIn(this.editor.state).writing.find((candidate) => candidate.id === following);
+    const spot = (theirs && edit && cursorAt(edit.blocks, now - edit.at)) ?? theirs?.caret.head;
+    const pointing = following === undefined ? undefined : this.pointers.get(following);
+    const drawing = pointing?.at ? `${following} ${pointing.block}` : undefined;
+    const caret = spot && `${following} ${spot.block} ${spot.offset}`;
+    if (drawing && drawing !== this.sought.drawing) this.following({ block: pointing!.block, offset: 0 });
+    else if (caret && caret !== this.sought.caret) this.following(spot);
+    this.sought = { caret, drawing };
   }
 }

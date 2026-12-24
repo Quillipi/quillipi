@@ -25,6 +25,7 @@ import {
   type InviteRole,
   type Level,
   type LibraryMessage,
+  type LiveClientMessage,
   type LiveMessage,
   type LiveWords,
   type Me,
@@ -38,6 +39,8 @@ import {
   type OrgRole,
   type OrgDeletePreview,
   type OrgRules,
+  type PointerMessage,
+  type Pointing,
   type RepoInfo,
   type Restored,
   type SectionData,
@@ -512,6 +515,13 @@ abstract class Socket<Message> {
   protected back(): void {}
 }
 
+/** What the live connection says about one section: a change to it, or what others are doing in it now. */
+export type SectionNews = Extract<ServerMessage, { type: 'section' | 'caret' | 'carets' | 'pointer' | 'live' | 'typing' }>;
+
+function isSectionNews(message: ServerMessage): message is SectionNews {
+  return ['section', 'caret', 'carets', 'pointer', 'live', 'typing'].includes(message.type);
+}
+
 /**
  * The live connection to the open notebook. Saves go out; changes made elsewhere (by agents, other
  * windows, other programs) come in. It reconnects by itself and announces each reconnection, so
@@ -523,6 +533,8 @@ export class Live extends Socket<ServerMessage> {
   private listeners = new Set<(event: LiveEvent) => void>();
   /** Where this page is in the notebook (since 0.12.0): said again each time the connection opens, and every few minutes. */
   private place?: string;
+  /** While the section there is still opening: what came about it, which nothing on the page hears yet (whileOpening). */
+  private early?: SectionNews[];
   private heartbeat?: ReturnType<typeof setInterval>;
   /**
    * This browser window's own ID (editor/drafts.ts), which it keeps when it reloads, so the others
@@ -568,7 +580,20 @@ export class Live extends Socket<ServerMessage> {
   here(section: string | undefined): void {
     if (this.place === section) return;
     this.place = section;
+    this.early = section === undefined ? undefined : [];
     this.sayHere();
+  }
+
+  /**
+   * The section has opened and hears its own news from now on; this is what came about it before (since
+   * 0.12.1). The room answers `here` with the cursors already in a section, often before its text has
+   * come, and anyone may type or save in that moment too.
+   */
+  whileOpening(section: string): SectionNews[] {
+    if (this.place !== section) return [];
+    const news = this.early ?? [];
+    this.early = undefined;
+    return news;
   }
 
   /** Your text cursor moved in the open section; null when it left the page. */
@@ -576,9 +601,14 @@ export class Live extends Socket<ServerMessage> {
     this.sendIfOpen({ type: 'caret', section, caret } satisfies CaretMessage);
   }
 
-  /** Your words as you type them, before they are saved, for the others in the section (core/live.ts). */
-  liveWords(section: string, base: string, words: LiveWords, caret?: Caret): void {
-    this.sendIfOpen({ type: 'live', section, base, ...words, ...(caret ? { caret } : {}) } satisfies LiveMessage);
+  /** Your words as you type them, before they are saved, for the others in the section (core/live.ts); with a drawing's shapes as you move them, and your pointer (since 0.12.1). */
+  liveWords(section: string, base: string, words: LiveWords, caret?: Caret, pointer?: Pointing): void {
+    this.sendIfOpen({ type: 'live', section, base, ...words, ...(caret ? { caret } : {}), ...(pointer ? { pointer } : {}) } satisfies LiveMessage);
+  }
+
+  /** Your pointer moved over a drawing in the open section, or left it (since 0.12.1). */
+  pointer(section: string, pointing: Pointing): void {
+    this.sendIfOpen({ type: 'pointer', section, ...pointing } satisfies PointerMessage);
   }
 
   private sayHere = (): void => {
@@ -587,7 +617,7 @@ export class Live extends Socket<ServerMessage> {
   };
 
   /** Sent now, or not at all: where you are is said again when the connection opens, and words are on their way in a save. */
-  private sendIfOpen(message: HereMessage | CaretMessage | LiveMessage): void {
+  private sendIfOpen(message: LiveClientMessage): void {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message));
   }
 
@@ -602,6 +632,7 @@ export class Live extends Socket<ServerMessage> {
       if (message.type === 'saved') waiter?.resolve(message);
       else waiter?.reject(message.denied ? new Denied(message.error) : new Error(message.error));
     } else {
+      if (this.early && isSectionNews(message) && message.section === this.place) this.early.push(message);
       this.emit(message);
     }
   }

@@ -1,9 +1,11 @@
 /**
  * Full-screen editor for a drawing. Changes stay local until Done, so a whole editing session
- * is one step in the document's undo history.
+ * is one step in the document's undo history. The others in the section see its shapes move as they
+ * do here meanwhile, and everyone's pointers on it (since 0.12.1).
  */
 import {
   BOARD_WIDTH,
+  type BoardPoint,
   type CanvasElement,
   type FramedElement,
   type Palette,
@@ -17,6 +19,8 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api, fileUrl } from '../api';
+import { Pointers, boardPoint } from './Pointers';
+import type { DrawingLook } from './sync';
 
 /** Drawings follow the page's light or dark theme on screen. */
 export const SCREEN_PALETTE: Palette = { ink: 'var(--ink)', muted: 'var(--muted)', line: 'var(--canvas-line)', fill: 'var(--paper)', accent: 'var(--accent)' };
@@ -40,14 +44,23 @@ interface Drag {
 }
 
 interface CanvasEditorProps {
+  /** The drawing's block. */
+  block: string;
   title: string;
   elements: CanvasElement[];
   aspect: number;
-  onSave(elements: CanvasElement[], aspect: number): void;
+  /** How the drawing looks here, as it opens and with each change (since 0.12.1). */
+  onChange(look: DrawingLook): void;
+  /** Where the person's pointer is on it, or none once it has left. */
+  onPoint(at: BoardPoint | null): void;
+  /** Done: what the drawing is now. */
+  onSave(look: DrawingLook): void;
   onClose(): void;
+  /** The editor has closed, however it did, and after what Done put on the page. */
+  onClosed(): void;
 }
 
-export function CanvasEditor({ title, elements: initial, aspect: initialAspect, onSave, onClose }: CanvasEditorProps) {
+export function CanvasEditor({ block, title, elements: initial, aspect: initialAspect, onChange, onPoint, onSave, onClose, onClosed }: CanvasEditorProps) {
   const [elements, setElements] = useState(initial);
   const [aspect, setAspect] = useState(initialAspect);
   const [tool, setTool] = useState<Tool>('select');
@@ -58,6 +71,18 @@ export function CanvasEditor({ title, elements: initial, aspect: initialAspect, 
   const drag = useRef<Drag | undefined>(undefined);
   const imagePicker = useRef<HTMLInputElement>(null);
   const height = boardHeight(aspect);
+  const look: DrawingLook = { elements, aspect: Math.round(aspect * 100) / 100 };
+
+  useEffect(() => {
+    onChange(look);
+  }, [elements, aspect]);
+  useEffect(
+    () => () => {
+      onPoint(null);
+      onClosed();
+    },
+    [],
+  );
 
   const toBoard = (event: { clientX: number; clientY: number }) => {
     const rect = board.current!.getBoundingClientRect();
@@ -115,6 +140,7 @@ export function CanvasEditor({ title, elements: initial, aspect: initialAspect, 
   };
 
   const pointerMove = (event: React.PointerEvent) => {
+    onPoint(boardPoint(event, board.current!.getBoundingClientRect(), aspect));
     const current = drag.current;
     if (!current) return;
     const point = toBoard(event);
@@ -123,6 +149,12 @@ export function CanvasEditor({ title, elements: initial, aspect: initialAspect, 
     const { x, y, w, h } = current.frame;
     if (current.resize) change(current.id, { w: clamp(w + dx, 24, BOARD_WIDTH - x), h: clamp(h + dy, 16, height - y) });
     else change(current.id, { x: clamp(x + dx, 0, BOARD_WIDTH - w), y: clamp(y + dy, 0, height - h) });
+  };
+
+  const pointerUp = (event: React.PointerEvent) => {
+    drag.current = undefined;
+    // A finger that has lifted points nowhere.
+    if (event.pointerType === 'touch') onPoint(null);
   };
 
   const doubleClick = (event: React.MouseEvent) => {
@@ -182,7 +214,7 @@ export function CanvasEditor({ title, elements: initial, aspect: initialAspect, 
           <button type="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="primary" onClick={() => onSave(elements, Math.round(aspect * 100) / 100)}>
+          <button type="button" className="primary" onClick={() => onSave(look)}>
             Done
           </button>
         </div>
@@ -192,10 +224,12 @@ export function CanvasEditor({ title, elements: initial, aspect: initialAspect, 
             className={`canvas-board tool-${tool}`}
             onPointerDown={pointerDown}
             onPointerMove={pointerMove}
-            onPointerUp={() => (drag.current = undefined)}
+            onPointerLeave={() => onPoint(null)}
+            onPointerUp={pointerUp}
             onDoubleClick={doubleClick}
             dangerouslySetInnerHTML={{ __html: svg }}
           />
+          <Pointers block={block} aspect={aspect} />
           {renamed && <LabelInput element={renamed} boardHeight={height} elements={elements} onDone={(label) => (change(renamed.id, { label }), setRenaming(undefined))} />}
         </div>
         <p className="muted canvas-hint">{hint}</p>

@@ -6,6 +6,7 @@ import { MemoryStore, initNotebook } from '@inklog/engine';
 import { describe, expect, it } from 'vitest';
 import { callTool } from '../src/door.js';
 import type { Env } from '../src/env.js';
+import { TIMES_GAP_MS } from '../src/notebook-host.js';
 import { FakeCloud, OWNER } from './fake-cloud.js';
 import { FakeGitHub } from './fake-github.js';
 
@@ -89,7 +90,7 @@ describe('a new notebook from a chat', () => {
     const room = cloud.room('patience');
     await room.host.alarm();
     expect(room.host.mirror!.backup()).toMatchObject({ state: 'making', text: 'octo-notebooks/patience: making the repo on GitHub.' });
-    expect(room.alarms.at(-1)).toBe(clock.now + 2000);
+    expect(room.alarms).toContain(clock.now + 2000);
     await cloud.runAlarms();
     expect(room.host.mirror!.backup().state).toBe('backed-up');
     expect(github.repos.get('patience')!.history()).toEqual((await room.host.store.log()).map((commit) => commit.oid));
@@ -217,15 +218,16 @@ it("gives every call the owner's instructions for every notebook, from the libra
   expect(map).toMatch(/^Instructions for rules\. Follow them in everything you do here\.\n\nFrom the person you work for, for every notebook:\nWrite completely and correctly\./);
 });
 
-it('reports to the library at most every two seconds, and sends what waited from the alarm', async () => {
+it('reports to the library at most every two seconds, and the alarm sends what waited if the room didn’t (0.12.1)', async () => {
   const { cloud, tool, clock } = setup();
   const made = await tool('create_notebook', { title: 'Busy' });
   const heading = firstBlock(made, 'about');
   const before = cloud.reports.length;
   for (const text of ['One', 'Two', 'Three']) await tool('patch', { notebook: 'busy', path: 'about', ops: [{ op: 'insert', after: heading, type: 'p', text }] });
   expect(cloud.reports.length).toBe(before); // all within two seconds of the last report
-  expect(cloud.room('busy').alarms).toContain(clock.now + 2000);
-  clock.now += 2000;
+  // An awake room looks again by itself (notebook-host.test.ts); one that stopped meanwhile has only its alarm.
+  expect(cloud.room('busy').alarms).toContain(clock.now + TIMES_GAP_MS);
+  clock.now += TIMES_GAP_MS;
   await cloud.runAlarms(clock.now);
   expect(cloud.reports.at(-1)!.summary).toMatchObject({ uncommitted: 3, agentUncommitted: 3 });
 });

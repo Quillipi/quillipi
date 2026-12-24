@@ -7,9 +7,12 @@
  * `sections/`; inklog.json adds their names and the order (core/layout.ts).
  */
 import {
+  AI_HERE_MS,
+  AI_QUIET_MS,
   type Activity,
   type Actor,
   type AgentActor,
+  type AiHere,
   type AiOrg,
   type AiPerson,
   type AgentRef,
@@ -50,6 +53,7 @@ import {
   MAX_INSTRUCTIONS,
   addFrontMatterId,
   agentActor,
+  aiChatId,
   applyPatch,
   blockHash,
   byId,
@@ -169,8 +173,8 @@ const MAX_COMMITS_KEPT = 20;
 /** Versions kept for the person: the most at once, the oldest going first, and how long each stays (since 0.7.1). */
 const MAX_CONFLICTS = 100;
 const CONFLICT_KEPT_MS = 30 * DAY_MS;
-/** An AI chat that called, or the person who typed, this recently is 'here now' (since 0.7.3). */
-const HERE_MS = 5 * 60_000;
+/** An AI chat that called, or the person who typed, this recently is 'here now' (since 0.7.3), as AIs are told and pages show. */
+const HERE_MS = AI_HERE_MS;
 /** The most people and chats one 'here now' line names, the latest first. */
 const MAX_HERE = 6;
 /**
@@ -413,6 +417,10 @@ interface VisitRecord {
   /** The section its last call named, and the name its app went by then, for 'here now' (since 0.7.3). */
   where?: string;
   name?: string;
+  /** What that call did: every section it named, whether it wrote in them, and when, for its face in the app (since 0.12.1). */
+  at?: { sections: string[]; writing: boolean; time: number };
+  /** The block it last wrote in, for its cursor in the page (since 0.12.1). */
+  wrote?: { section: string; block: string };
   /**
    * For an app's shared visit v0: its last call was a map that handed a new chat a visit. That call
    * was the new chat's, so v0 isn't at work here now for it (since 0.7.3).
@@ -572,6 +580,9 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
   private activity: Activity[] = [];
   /** Commits run one at a time. */
   private committing: Promise<unknown> = Promise.resolve();
+  /** So do saves of local state, so a flush waits for one under way; and the state as last written (since 0.12.1). */
+  private savingState: Promise<void> = Promise.resolve();
+  private savedState?: string;
   /**
    * Each block's changes since its last commit, oldest first, by `section blockId`, and the
    * arrangement's by LAYOUT_KEY: who made each and its number on the change count. Local state
@@ -850,10 +861,48 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
       activity: this.activity.slice(-50),
       // Each AI as this person reads it: their own alone, anyone else's with its person's name (since 0.11.0).
       agents: [...new Set([...this.agentsSeen].filter(([, { at }]) => at > cutoff).map(([app, { name }]) => (plain ? name : this.aiCalled(name, app, me))))],
+      ais: this.aisHere(plain ? undefined : me),
       conflicts: this.conflicts(viewer),
       ...(this.holdsNow().length ? { holds: this.holds(plain ? undefined : viewer) } : {}),
       ...(review ? {} : { yourAis: ais.filter((name) => this.aiIsTheirs(name, viewer)) }),
     };
+  }
+
+  /**
+   * The AI chats at work here now, and where, for their faces in the app (since 0.12.1), in the order
+   * they came, so a face keeps its place; each as the person looking reads it, or by its name alone.
+   */
+  private aisHere(me: string | undefined): AiHere[] {
+    const now = Date.now();
+    return Object.entries(this.state.visits ?? {})
+      .filter(([key, record]) => this.atWork(key, record, now))
+      .sort(([, a], [, b]) => a.first - b.first)
+      .map(([key, record]) => {
+        // An AI that only read here has no name kept with its changes, so its chat's own is used.
+        const name = record.name ?? this.nameOf(key);
+        const of = this.aiPerson(key);
+        const sections = record.at?.sections.filter((id) => this.sections.has(id)) ?? [];
+        const { wrote } = record;
+        return {
+          id: aiChatId({ connection: connectionKey(key).slice('ai:'.length), visit: visitOf(key) }),
+          name: me === undefined ? name : this.aiCalled(name, key, me),
+          ...(of ? { of } : {}),
+          quiet: Math.max(0, now - record.last),
+          ...(sections.length ? { at: { sections, writing: record.at!.writing, ago: Math.max(0, now - record.at!.time) } } : {}),
+          ...(wrote && this.sections.get(wrote.section)?.blocks.some((block) => block.id === wrote.block) ? { wrote } : {}),
+        };
+      });
+  }
+
+  /**
+   * Whether an AI chat is at work here: it called in the last 5 minutes. A visit map handed out counts
+   * for its first minute, as that map was its chat's own call, and then only once a call passed it
+   * back, since some apps never do; a shared visit whose last call was such a map doesn't.
+   */
+  private atWork(key: string, record: VisitRecord, now: number): boolean {
+    const quiet = now - record.last;
+    if (quiet >= HERE_MS) return false;
+    return visitOf(key) ? record.passed === true || quiet < AI_QUIET_MS : !record.handed;
   }
 
   /**
@@ -1915,12 +1964,26 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     return this.whoFor(key, aiKey(agentActor(agent)));
   }
 
-  /** Notes the section an AI chat's call named, the last of several, for 'here now'. */
-  noteWhere(agent: AgentRef, sections: readonly string[]): void {
+  /**
+   * An AI chat changed a section: it is writing there now, and its cursor is in the last block it
+   * changed (since 0.12.1). Said as its change goes out, since its call may go on for a while, as with
+   * a commit, before noteWhere hears of it.
+   */
+  private noteWriting(key: string, section: string, block: string | undefined, now: number): void {
+    const record = this.state.visits?.[key];
+    if (!record) return;
+    record.where = section;
+    record.at = { sections: [section], writing: true, time: now };
+    if (block !== undefined) record.wrote = { section, block };
+  }
+
+  /** Notes the sections an AI chat's call named: the last for 'here now', and all, with whether it wrote in them, for its face in the app (since 0.12.1). */
+  noteWhere(agent: AgentRef, sections: readonly string[], writing = false): void {
     const record = this.state.visits?.[aiKey(agentActor(agent))];
-    const where = sections.findLast((id) => this.sections.has(id));
-    if (!record || where === undefined || record.where === where) return;
-    record.where = where;
+    const named = [...new Set(sections)].filter((id) => this.sections.has(id));
+    if (!record || !named.length) return;
+    record.where = named.at(-1)!;
+    record.at = { sections: named, writing, time: Date.now() };
     this.repoChanged();
   }
 
@@ -2734,7 +2797,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     const record = this.state.visits?.[fromKey];
     const marks = record?.read ?? {};
     const copied = Object.fromEntries(read.flatMap((section) => (marks[section] === undefined ? [] : [[section, marks[section]!]])));
-    (this.state.visits ??= {})[key] = { first: now, last: now, ...(Object.keys(copied).length ? { read: copied } : {}) };
+    (this.state.visits ??= {})[key] = { first: now, last: now, name: shared.agent, ...(Object.keys(copied).length ? { read: copied } : {}) };
     // That call was the new chat's, not the shared visit's at work, for 'here now'.
     if (record) record.handed = true;
     const seen = this.state.seen[fromKey];
@@ -3570,6 +3633,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     if (actor.kind === 'agent') {
       this.useBlocks(connectionKey(key), changed.length, now);
       for (const blockId of changed) this.watchReverts(id, blockId, key, n, now);
+      this.noteWriting(key, id, blocks.findLast((block) => diff.changes.has(block.id))?.id, now);
     }
     // A person put blocks back as the last commit has them: the AIs whose changes those were are told who.
     for (const [blockId, makers] of earlier ?? []) {
@@ -3871,10 +3935,22 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: [] }> {
     }, 200);
   }
 
-  /** Local state, and the change log's sections that changed since it was last saved. */
-  private async saveState(): Promise<void> {
-    await this.repo.write(STATE_FILE, `${JSON.stringify(this.state, null, 2)}\n`);
-    await this.changeLog.save(this.repo);
+  /**
+   * Local state, and the change log's sections that changed since it was last saved. State that is as
+   * it was last written isn't written again (since 0.12.1), as after a call that only read.
+   */
+  private saveState(): Promise<void> {
+    const saved = this.savingState.then(async () => {
+      const state = `${JSON.stringify(this.state, null, 2)}\n`;
+      if (state !== this.savedState) {
+        this.savedState = undefined; // until it is written, in case it can't be
+        await this.repo.write(STATE_FILE, state);
+        this.savedState = state;
+      }
+      await this.changeLog.save(this.repo);
+    });
+    this.savingState = saved.catch(() => {});
+    return saved;
   }
 
   /** Writes everything still waiting. Call before the process exits. */

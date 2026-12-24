@@ -1,6 +1,7 @@
 export * from './access.js';
 export * from './after-save.js';
 export * from './ai.js';
+export * from './ai-here.js';
 export * from './ai-rules.js';
 export * from './blocks.js';
 export * from './canvas.js';

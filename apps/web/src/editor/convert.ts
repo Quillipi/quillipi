@@ -121,11 +121,22 @@ function inlineMarkdown(node: PMNode): string {
 }
 
 /**
+ * Lets the editor hear where the person's cursor is before anything from elsewhere goes on the page
+ * (since 0.12.1). A click or an arrow key moves the cursor at once, but the browser tells the editor
+ * a few milliseconds later, and a change that came in between put it back where it was, as if nobody
+ * had clicked.
+ */
+export function heedCursor(): void {
+  if (typeof document !== 'undefined') document.dispatchEvent(new Event('selectionchange'));
+}
+
+/**
  * Makes the editor show `target`, replacing only the part that differs, down to the words inside a
  * block (since 0.7.1), so the cursor stays put even when another's words merge into the paragraph
  * the person is typing in. `fromElsewhere` changes stay out of the person's undo history.
  */
 export function showBlocks(editor: Editor, target: readonly Block[], { fromElsewhere }: { fromElsewhere: boolean }): void {
+  if (fromElsewhere) heedCursor();
   const doc = editor.state.doc;
   if (sameBlocks(docToBlocks(doc), target)) return;
   const next = editor.schema.nodeFromJSON(blocksToDoc(target));

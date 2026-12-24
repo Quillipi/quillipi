@@ -1,15 +1,25 @@
-/** Images and drawings in the page. They float left or right so text wraps around them. */
-import { DEFAULT_ASPECT, renderCanvasSvg } from '@inklog/core';
-import { NodeViewWrapper, type NodeViewProps } from '@tiptap/react';
+/**
+ * Images and drawings in the page. They float left or right so text wraps around them. On a drawing
+ * (since 0.12.1) others' pointers show, and yours goes to them; and while someone else has it open its
+ * shapes move as they do there, and it waits for you.
+ */
+import { type CanvasElement, DEFAULT_ASPECT, renderCanvasSvg } from '@inklog/core';
+import { NodeViewWrapper, type NodeViewProps, useEditorState } from '@tiptap/react';
 import { useEffect, useRef, useState } from 'react';
 import { fileUrl } from '../api';
 import { CanvasEditor, SCREEN_PALETTE } from './CanvasEditor';
+import { Pointers, boardPoint, useGliding } from './Pointers';
+import { refusedNow, togetherIn } from './presence';
+import { type DrawingLook, syncOf } from './sync';
 
 const PLACEMENTS = [
   { wrap: 'left', label: 'Left' },
   { wrap: 'inline', label: 'Full line' },
   { wrap: 'right', label: 'Right' },
 ] as const;
+
+/** An image has no shapes; one array for all, so a drawing with none looks the same each time it is drawn. */
+const NOTHING: CanvasElement[] = [];
 
 export function FigureView({ node, editor, selected, updateAttributes, deleteNode }: NodeViewProps) {
   const isCanvas = node.type.name === 'canvas';
@@ -20,16 +30,25 @@ export function FigureView({ node, editor, selected, updateAttributes, deleteNod
   const figure = useRef<HTMLElement>(null);
   const editable = editor.isEditable;
   const id: string = node.attrs.id;
+  const aspect: number = node.attrs.aspect ?? DEFAULT_ASPECT;
+  // Someone else has it open: the page outlines it in their colour (presence.ts), and it isn't yours to change now.
+  const waits = useEditorState({ editor, selector: ({ editor: now }) => togetherIn(now.state).waiting.some((entry) => entry.block === id) });
+  const elements = useGliding((node.attrs.elements ?? NOTHING) as CanvasElement[], waits);
+  const edit = () => !refusedNow(editor.state, id) && setEditing(true);
 
-  // While the drawing editor is open, the drawing is being worked on, so AIs leave it alone. Said
-  // every second; the section's sync passes it on to Quillipi every two (SectionView).
+  // While the drawing editor is open, the drawing is being worked on, so AIs leave it alone and it
+  // waits for the others. Said every second; the section's sync passes it on to Quillipi every two.
   useEffect(() => {
     if (!editing) return;
-    const busy = () => window.dispatchEvent(new CustomEvent('inklog:typing', { detail: { id } }));
+    const busy = () => syncOf(editor)?.typing([id]);
     busy();
     const timer = setInterval(busy, 1000);
     return () => clearInterval(timer);
-  }, [editing, id]);
+  }, [editing, editor, id]);
+
+  // Your pointer over the drawing in the page, for the others here. A finger only scrolls past it.
+  const point = (event: React.PointerEvent) => event.pointerType !== 'touch' && syncOf(editor)?.point({ block: id, at: boardPoint(event, event.currentTarget.getBoundingClientRect(), aspect) });
+  const pointAway = () => syncOf(editor)?.point({ block: id, at: null });
 
   const startResize = (event: React.PointerEvent) => {
     event.preventDefault();
@@ -57,13 +76,10 @@ export function FigureView({ node, editor, selected, updateAttributes, deleteNod
   return (
     <NodeViewWrapper as="figure" ref={figure} className={`figure wrap-${wrap}${selected ? ' is-selected' : ''}`} style={{ width: `${resizingTo ?? width}%` }} data-block-id={node.attrs.id}>
       {isCanvas ? (
-        <div
-          className="canvas-preview"
-          onDoubleClick={() => editable && setEditing(true)}
-          dangerouslySetInnerHTML={{
-            __html: renderCanvasSvg(node.attrs.elements, { aspect: node.attrs.aspect ?? DEFAULT_ASPECT, palette: SCREEN_PALETTE, imageUrl: fileUrl }),
-          }}
-        />
+        <div className="canvas-preview">
+          <div onDoubleClick={() => editable && edit()} onPointerMove={point} onPointerLeave={pointAway} dangerouslySetInnerHTML={{ __html: renderCanvasSvg(elements, { aspect, palette: SCREEN_PALETTE, imageUrl: fileUrl }) }} />
+          <Pointers block={id} aspect={aspect} />
+        </div>
       ) : (
         <img src={fileUrl(node.attrs.src)} alt={caption} draggable={false} />
       )}
@@ -79,7 +95,7 @@ export function FigureView({ node, editor, selected, updateAttributes, deleteNod
           caption
         )}
       </figcaption>
-      {editable && selected && (
+      {editable && selected && !waits && (
         <div className="figure-tools" contentEditable={false}>
           <button type="button" className="grip" data-drag-handle="" aria-label="Drag to move" title="Drag to move">
             ⠿
@@ -90,7 +106,7 @@ export function FigureView({ node, editor, selected, updateAttributes, deleteNod
             </button>
           ))}
           {isCanvas && (
-            <button type="button" onClick={() => setEditing(true)}>
+            <button type="button" onClick={edit}>
               Edit drawing
             </button>
           )}
@@ -99,17 +115,21 @@ export function FigureView({ node, editor, selected, updateAttributes, deleteNod
           </button>
         </div>
       )}
-      {editable && <span className={`resize-handle${wrap === 'right' ? ' on-left' : ''}`} onPointerDown={startResize} aria-hidden="true" />}
+      {editable && !waits && <span className={`resize-handle${wrap === 'right' ? ' on-left' : ''}`} onPointerDown={startResize} aria-hidden="true" />}
       {editing && (
         <CanvasEditor
+          block={id}
           title={caption}
           elements={node.attrs.elements}
-          aspect={node.attrs.aspect ?? DEFAULT_ASPECT}
-          onSave={(elements, aspect) => {
-            updateAttributes({ elements, aspect });
+          aspect={aspect}
+          onChange={(look) => syncOf(editor)?.draw(id, look)}
+          onPoint={(at) => syncOf(editor)?.point({ block: id, at })}
+          onSave={(look: DrawingLook) => {
+            updateAttributes({ ...look });
             setEditing(false);
           }}
           onClose={() => setEditing(false)}
+          onClosed={() => syncOf(editor)?.drawn(id)}
         />
       )}
     </NodeViewWrapper>

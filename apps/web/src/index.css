@@ -138,6 +138,7 @@
   --animate-fade: fade 0.16s ease-out;
   --animate-sheet: sheet 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
   --animate-spin-slow: spin 1.4s linear infinite;
+  --animate-reading: reading 1.4s ease-in-out infinite;
 
   @keyframes pop {
     from {
@@ -153,6 +154,13 @@
   @keyframes sheet {
     from {
       transform: translateY(100%);
+    }
+  }
+  /* An AI's small face on a section in the tree while it reads there. */
+  @keyframes reading {
+    50% {
+      opacity: 0.35;
+      transform: scale(0.86);
     }
   }
 }

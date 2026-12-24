@@ -4,7 +4,9 @@
  * in Node.
  *
  * After every change the room tells the library (library.ts) how it stands: a short summary for
- * the notebook's card on Home, sent at most every few seconds.
+ * the notebook's card on Home, sent at most every few seconds, and at most every half a minute while
+ * all it would say is that the same person is still editing the same section (since 0.12.1): every
+ * report costs a request on each side and several rows of the free plan's daily limits.
  *
  * Since 0.10.3 (step T3c) a deleted notebook's room is erased after its 30 days in Recently deleted
  * (notebook-object.ts, erase): once GitHub has every commit on its way there, or when it never will.
@@ -75,6 +77,11 @@ export interface NotebookHostOptions {
 
 /** Reports to the library are at least this far apart, so a burst of edits sends one. */
 export const REPORT_GAP_MS = 2000;
+/**
+ * And this far apart when nothing but times would change on the card, such as when a section was
+ * last edited (since 0.12.1); the same goes for keeping those times in the room's storage.
+ */
+export const TIMES_GAP_MS = 30_000;
 /** Sections remembered as edited lately; the card shows the newest four that still exist. */
 const RECENT_KEPT = 12;
 const RECENT_SHOWN = 4;
@@ -82,7 +89,6 @@ const AGENT_COMMITS_SHOWN = 10;
 /** Sections listed with uncommitted or held changes on the card, at most. */
 const MARKED_SHOWN = 20;
 const RECENT_KEY = 'recent-edits';
-const REPORT_DUE_KEY = 'report-due';
 /**
  * The mark an erased room keeps (since 0.10.3): when it was erased and whether GitHub had all of its
  * notebook, as JSON. Its storage held nothing else after that.
@@ -97,7 +103,14 @@ export class NotebookHost {
   private editorApi?: EditorApi;
   /** The instructions for every notebook, as the library gave them for the editor's current call: each person's own and, since 0.11.0, the organization's. */
   private shared?: string | HostInstructions;
-  private lastReport?: { at: number; text: string };
+  /** The last report to the library: when, and what it said, whole and without its times. */
+  private lastReport?: { at: number; text: string; news: string };
+  /** When the room last looked whether there was something to report, and the timer for looking again. */
+  private lookedAt?: number;
+  private look?: ReturnType<typeof setTimeout>;
+  /** Who edited which section lately, and when storage last heard the first one's time. */
+  private recent?: Omit<RecentEdit, 'title' | 'folder'>[];
+  private recentKept = 0;
 
   constructor(
     readonly store: DurableStore,
@@ -134,9 +147,10 @@ export class NotebookHost {
     return { erase: true, onGitHub: github === 'yes' };
   }
 
-  /** Waits for the engine to finish writing, before the room's storage goes. */
+  /** Waits for the engine to finish writing, before the room's storage goes; nothing is reported after. */
   async settleBeforeErase(): Promise<void> {
     if (this.engine) await (await this.engine).flush();
+    if (this.look !== undefined) clearTimeout(this.look);
   }
 
   /** An erased room serves nothing: it says what happened rather than start an empty notebook or import it again from GitHub. */
@@ -320,28 +334,45 @@ export class NotebookHost {
   }
 
   /**
-   * Sends the summary to the library if it changed, at most every REPORT_GAP_MS; a report that has
-   * to wait asks the alarm for it. A report that fails stays due, and never fails the caller.
+   * Sends the summary to the library if it changed, at most every REPORT_GAP_MS, and every
+   * TIMES_GAP_MS while only times in it did. When it has to wait, the room looks again after
+   * REPORT_GAP_MS, if it is still awake, and the alarm asks for it TIMES_GAP_MS after the last
+   * report whatever happens to the room meanwhile: a room that slept or stopped has no last report,
+   * so it sends one. A report that fails goes with the next, and never fails the caller.
    */
   async reportSoon(): Promise<void> {
     const { report, schedule } = this.options;
     if (!report) return;
-    const now = (this.options.now ?? Date.now)();
-    if (this.lastReport && now - this.lastReport.at < REPORT_GAP_MS) {
-      this.store.setMeta(REPORT_DUE_KEY, '1');
-      await schedule?.(this.lastReport.at + REPORT_GAP_MS);
+    const now = this.now();
+    // Never before the room looks again: an alarm asked for in the past would come at once, and ask again.
+    const askLater = () => schedule?.(Math.max((this.lastReport?.at ?? now) + TIMES_GAP_MS, (this.lookedAt ?? now) + REPORT_GAP_MS));
+    if (this.lookedAt !== undefined && now - this.lookedAt < REPORT_GAP_MS) {
+      this.look ??= setTimeout(() => void this.reportSoon(), this.lookedAt + REPORT_GAP_MS - now);
+      await askLater();
       return;
     }
+    if (this.look !== undefined) clearTimeout(this.look);
+    this.look = undefined;
+    this.lookedAt = now;
     try {
       const summary = await this.summary();
       const text = JSON.stringify(summary);
-      if (text !== this.lastReport?.text || this.store.getMeta(REPORT_DUE_KEY)) await report(summary);
-      this.lastReport = { at: now, text };
-      this.store.setMeta(REPORT_DUE_KEY, undefined);
+      const last = this.lastReport;
+      if (text === last?.text) return;
+      const news = JSON.stringify(summary, (key, value: unknown) => (key === 'at' ? undefined : value));
+      if (news === last?.news && now - last.at < TIMES_GAP_MS) {
+        await askLater();
+        return;
+      }
+      await report(summary);
+      this.lastReport = { at: now, text, news };
     } catch (error) {
-      this.store.setMeta(REPORT_DUE_KEY, '1');
       console.error('Could not report to the library:', error);
     }
+  }
+
+  private now(): number {
+    return (this.options.now ?? Date.now)();
   }
 
   private async load(): Promise<Engine> {
@@ -364,18 +395,27 @@ export class NotebookHost {
   /**
    * Remembers who edited a section and when, in the room's own storage, so a nap doesn't forget it;
    * for an AI, whom it works for (since 0.11.0): its person, or its organization for an organization key (since 0.11.2).
+   * While the same one goes on in the same section only the time changes, which storage hears every
+   * TIMES_GAP_MS (since 0.12.1).
    */
   private noteEdit(id: string, actor: Actor): void {
     const by = actor.kind === 'agent' ? actor.agent : (actor.person ?? this.person).name;
     const whose = actor.kind !== 'agent' ? undefined : actor.org ? { id: orgWhose(actor.org.id), name: actor.org.name } : actor.person?.id ? { id: actor.person.id, name: actor.person.name } : undefined;
-    const edit = { id, by, agent: actor.kind === 'agent', at: (this.options.now ?? Date.now)(), ...(whose ? { of: whose } : {}) };
-    const kept = [edit, ...this.recentEdits().filter((earlier) => earlier.id !== id)].slice(0, RECENT_KEPT);
-    this.store.setMeta(RECENT_KEY, JSON.stringify(kept));
+    const edit = { id, by, agent: actor.kind === 'agent', at: this.now(), ...(whose ? { of: whose } : {}) };
+    const [latest] = this.recentEdits();
+    const goesOn = latest !== undefined && JSON.stringify({ ...latest, at: 0 }) === JSON.stringify({ ...edit, at: 0 });
+    this.recent = [edit, ...this.recentEdits().filter((earlier) => earlier.id !== id)].slice(0, RECENT_KEPT);
+    if (goesOn && edit.at - this.recentKept < TIMES_GAP_MS) return;
+    this.store.setMeta(RECENT_KEY, JSON.stringify(this.recent));
+    this.recentKept = edit.at;
   }
 
   private recentEdits(): Omit<RecentEdit, 'title' | 'folder'>[] {
-    const saved = this.store.getMeta(RECENT_KEY);
-    return saved ? (JSON.parse(saved) as Omit<RecentEdit, 'title' | 'folder'>[]) : [];
+    if (!this.recent) {
+      const saved = this.store.getMeta(RECENT_KEY);
+      this.recent = saved ? (JSON.parse(saved) as Omit<RecentEdit, 'title' | 'folder'>[]) : [];
+    }
+    return this.recent;
   }
 }
 

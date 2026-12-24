@@ -9,13 +9,20 @@ import { useState } from 'react';
 import { cn } from '../lib/cn';
 import { listed } from '../makers';
 
-/** ✦: an AI did this. Drawn, not typed, so it looks the same in every font. */
+/** ✦ itself, drawn, not typed, so it looks the same in every font. */
+export function Spark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" className={className} fill="currentColor" aria-hidden="true">
+      <path d="M8 0c.5 4.4 3.6 7.5 8 8-4.4.5-7.5 3.6-8 8-.5-4.4-3.6-7.5-8-8 4.4-.5 7.5-3.6 8-8z" />
+    </svg>
+  );
+}
+
+/** ✦: an AI did this. */
 export function AgentMark({ className, label = 'An AI changed it' }: { className?: string; label?: string }) {
   return (
     <span className={cn('inline-flex shrink-0 text-agent-mark dark:text-[#ff9f5a]', className)} title={label}>
-      <svg viewBox="0 0 16 16" className="size-[0.9em]" fill="currentColor" aria-hidden="true">
-        <path d="M8 0c.5 4.4 3.6 7.5 8 8-4.4.5-7.5 3.6-8 8-.5-4.4-3.6-7.5-8-8 4.4-.5 7.5-3.6 8-8z" />
-      </svg>
+      <Spark className="size-[0.9em]" />
       <span className="sr-only">{label}</span>
     </span>
   );
@@ -95,9 +102,7 @@ export function Face({ name, agent = false, login, size = 26, ring, className }:
   if (agent) {
     return (
       <span className={cn('grid shrink-0 place-items-center rounded-full bg-linear-to-br from-[#ffb072] to-[#f0661a] text-white ring-2 ring-background', className)} style={style} title={name} aria-hidden="true">
-        <svg viewBox="0 0 16 16" className="size-[52%]" fill="currentColor">
-          <path d="M8 0c.5 4.4 3.6 7.5 8 8-4.4.5-7.5 3.6-8 8-.5-4.4-3.6-7.5-8-8 4.4-.5 7.5-3.6 8-8z" />
-        </svg>
+        <Spark className="size-[52%]" />
       </span>
     );
   }

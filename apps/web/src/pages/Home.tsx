@@ -41,6 +41,7 @@ import { api } from '../api';
 import { follow } from '../frame/Rail';
 import { Band, TopBar } from '../frame/TopBar';
 import { cn } from '../lib/cn';
+import { stillness } from '../lib/motion';
 import { aiCalled, commitAi, listed } from '../makers';
 import { type NotebookOrder, backups, getStarted, madeByAgent, plural, sortNotebooks } from '../news';
 import { useHere, SpaceChip } from '../frame/SpaceSwitcher';
@@ -754,7 +755,7 @@ function Sections({ cards }: { cards: NotebookCard[] }) {
     const chosen = (event: Event) => {
       const detail = (event as CustomEvent<string>).detail;
       setTab(TABS.some((option) => option.tab === detail) ? (detail as Tab) : 'recent');
-      requestAnimationFrame(() => document.getElementById('sections')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }));
+      requestAnimationFrame(() => document.getElementById('sections')?.scrollIntoView({ behavior: stillness() ? 'auto' : 'smooth' }));
     };
     window.addEventListener('inklog:home-tab', chosen);
     if (location.hash) document.getElementById('sections')?.scrollIntoView();

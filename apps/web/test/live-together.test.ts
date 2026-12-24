@@ -2,131 +2,21 @@
  * Live together (0.12.0), run in Node with the editor's own document and the real engine behind
  * stand-in live connections, for two people in one section: words shown as they are typed and never
  * saved by anyone else, new and removed paragraphs, both typing in one paragraph, words that stop
- * coming, what goes out and when; a paragraph that waits, with typing in it refused; cursors as
- * Spots; and a kept version's card when another person's save met your words.
+ * coming, what goes out and when, and when it is saved (0.12.1); a paragraph that waits, with typing
+ * in it refused; cursors as Spots; a click made just as news comes in (0.12.1); and a kept version's
+ * card when another person's save met your words.
  */
-import { type Block, type Conflict, type HereEntry, LIVE_EVERY_MS, LIVE_KEPT_MS, type LiveWords, type Person, type SectionData, type ServerMessage } from '@inklog/core';
-import { EditorApi, Engine, MemoryStore, initNotebook } from '@inklog/engine';
-import { getSchema } from '@tiptap/core';
-import { Node } from '@tiptap/pm/model';
-import { EditorState, TextSelection, type Transaction } from '@tiptap/pm/state';
+import { type Conflict, LIVE_EVERY_MS, LIVE_KEPT_MS } from '@inklog/core';
+import { TextSelection } from '@tiptap/pm/state';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { KARAN, PRIYA, at, here, nobodyHere, p, schema, twoPages } from './two-pages';
 
-vi.stubGlobal('location', new URL('http://127.0.0.1/n/test'));
-const { blocksToDoc, docToBlocks, touchedBlocks } = await import('../src/editor/convert');
-const { editorExtensions } = await import('../src/editor/schema');
-const { SectionSync } = await import('../src/editor/sync');
-const { TogetherInSection } = await import('../src/editor/together');
-const { blockIndex, caretOf, posOf, spotOf, togetherIn, togetherPlugin } = await import('../src/editor/presence');
-const { useHere, watched } = await import('../src/here');
+const { docToBlocks } = await import('../src/editor/convert');
+const { blockIndex, caretOf, posOf, spotOf, togetherIn } = await import('../src/editor/presence');
+const { useHere } = await import('../src/here');
 const { clipLabel, keptWords } = await import('../src/kept');
 
-const schema = getSchema(editorExtensions());
-const KARAN: Person = { id: '583231', login: 'Ki-karan', name: 'Karan Bhutak', email: '583231+Ki-karan@users.noreply.github.com' };
-const PRIYA: Person = { id: '9001', login: 'priya', name: 'Priya Shah', email: '9001+priya@users.noreply.github.com' };
-const p = (id: string, text: string): Block => ({ id, type: 'p', text });
-
-afterEach(() => {
-  vi.useRealTimers();
-  useHere.setState({ entries: [], following: undefined, note: undefined });
-});
-
-/** A stand-in for TipTap's editor: its document, with the together plugin, and transactions, without a page. */
-function standIn(blocks: readonly Block[]) {
-  const editor = {
-    isDestroyed: false,
-    isFocused: true,
-    schema,
-    state: EditorState.create({ schema, doc: Node.fromJSON(schema, blocksToDoc(blocks)), plugins: [togetherPlugin()] }),
-    view: { dispatch: (transaction: Transaction) => (editor.state = editor.state.apply(transaction)) },
-  };
-  return editor;
-}
-
-function at(doc: Node, word: string): number {
-  let found = -1;
-  doc.descendants((node, pos) => {
-    if (found < 0 && node.isText && node.text!.includes(word)) found = pos + node.text!.indexOf(word);
-  });
-  return found;
-}
-
-const here = (id: string, person: Person, section = 'plan', active = true): HereEntry => ({ id, person: { id: person.id, name: person.name, login: person.login }, colour: person === KARAN ? 0 : 1, section, active });
-
-/**
- * The engine, and Karan's and Priya's pages of one section, each with its sync behind a stand-in
- * connection: saves and typing go to the engine as that page's person, live words to the other page
- * as the room would pass them, and the engine's news to the other page with whose it was.
- */
-async function twoPages() {
-  vi.useFakeTimers({ now: new Date('2026-12-19T10:00:00Z'), toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
-  const store = new MemoryStore(KARAN);
-  await initNotebook(store, { name: 'plan', person: KARAN });
-  const engine = await Engine.fromStore(store, 'plan', { owner: KARAN });
-  await engine.createSection('Plan');
-  const heading = engine.section('plan')!.blocks[0]!;
-  engine.save('plan', engine.section('plan')!.version, [heading, p('aaaaaaaa', 'Launch for solo founders.'), p('bbbbbbbb', 'Price is $29.'), p('cccccccc', 'Then teams.')], [], KARAN);
-  await engine.flush();
-  const api = new EditorApi<object>(engine);
-  useHere.setState({ entries: [here('pkaran', KARAN), here('ppriya', PRIYA)] });
-
-  const page = (person: Person, id: string) => {
-    const sent: { section: string; base: string; words: LiveWords }[] = [];
-    const kept: Block[][] = [];
-    const data = engine.section('plan')! as SectionData;
-    const editor = standIn(data.blocks);
-    const live = {
-      offline: false,
-      save(section: string, base: string, blocks: Block[], from: Block[] = []) {
-        if (live.offline) return Promise.reject(new Error('The connection to Quillipi was lost.'));
-        return Promise.resolve(api.receive(JSON.stringify({ type: 'save', request: 1, section, base, blocks, ...(from.length ? { from } : {}) }), live, person) as Extract<ServerMessage, { type: 'saved' }>);
-      },
-      typing(section: string, blocks: string[]) {
-        api.receive(JSON.stringify({ type: 'typing', section, blocks }), live, person);
-      },
-      liveWords(section: string, base: string, words: LiveWords) {
-        sent.push({ section, base, words });
-      },
-      caret() {},
-    };
-    const draft = { key: id, keep: (value: { blocks: Block[] }) => kept.push(value.blocks), drop: () => {} };
-    const me = () => person;
-    const sync: InstanceType<typeof SectionSync> = new SectionSync('plan', editor as never, data, live as never, () => {}, {
-      draft: draft as never,
-      watched: () => watched(useHere.getState().entries, 'plan', person),
-      onLive: () => together.liveChanged(),
-    });
-    const together = new TogetherInSection('plan', editor as never, sync, live as never, me);
-    const type = (from: string, to: string) => {
-      const start = at(editor.state.doc, from);
-      const transaction = editor.state.tr.insertText(to, start, start + from.length);
-      const before = editor.state;
-      editor.view.dispatch(transaction);
-      if (editor.state === before) return false;
-      sync.typing(touchedBlocks(transaction));
-      sync.edited();
-      return true;
-    };
-    return { id, person, editor, sync, together, sent, kept, type, live, text: (block: string) => docToBlocks(editor.state.doc).find((candidate) => candidate.id === block)?.text };
-  };
-  const karan = page(KARAN, 'pkaran');
-  const priya = page(PRIYA, 'ppriya');
-  /** Passes Karan's newest live words to Priya's page, as the room would. */
-  const relay = (from: typeof karan, to: typeof priya) => {
-    const last = from.sent.at(-1);
-    if (last) to.together.receive({ type: 'live', from: from.id, section: 'plan', base: last.base, ...last.words });
-  };
-  api.listen((update, except) => {
-    const message = update(KARAN);
-    if (message.type !== 'section') return;
-    for (const page of [karan, priya]) {
-      if (page.live === except) continue;
-      const by = message.actor.kind === 'person' && message.actor.person ? [message.actor.person.id === KARAN.id ? 'pkaran' : 'ppriya'] : [];
-      page.sync.receive(message.version, message.blocks, by);
-    }
-  });
-  return { engine, karan, priya, relay };
-}
+afterEach(nobodyHere);
 
 describe('words as they are typed', () => {
   it('shows Karan’s words on Priya’s page before his save, never saves them as hers, and lets them go when his save comes', async () => {
@@ -207,6 +97,57 @@ describe('words as they are typed', () => {
   });
 });
 
+describe('when words are saved (0.12.1)', () => {
+  it('is a second after the last key, and every five seconds while the person types on; they are on the device sooner', async () => {
+    const { karan } = await twoPages();
+    const start = Date.now();
+    karan.type('Then', 'And');
+    expect(karan.states).toEqual(['saving']);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(karan.kept.at(-1)!.at(-1)!.text).toBe('And teams.');
+    expect(karan.saves).toEqual([]);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(karan.saves.map((save) => save.at - start)).toEqual([1000]);
+    expect(karan.states.at(-1)).toBe('saved');
+    // On and on, never a second without a key: the words don't wait for a pause that never comes.
+    const again = Date.now();
+    for (let n = 0; n < 24; n++) {
+      karan.type(n ? 'teams' : 'And teams', n % 2 ? 'And teams' : 'Now teams');
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(karan.saves.slice(1).map((save) => save.at - again)).toEqual([5000, 10_000, 12_500]);
+  });
+
+  it('carries the words that waited to go out live, which don’t follow it as news', async () => {
+    const { karan, priya, passOn } = await twoPages();
+    karan.type('Then', 'And');
+    karan.type('And', 'And then');
+    passOn(karan, priya);
+    expect(priya.text('cccccccc')).toBe('And teams.');
+    await karan.sync.save();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(passOn(karan, priya)).toEqual([]);
+    // Live words that say what the save said already make nothing wait for them either.
+    priya.together.receive({ type: 'live', from: 'pkaran', section: 'plan', base: 'run.1', blocks: [p('cccccccc', 'And then teams.')] });
+    expect(priya.sync.liveShown().size).toBe(0);
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(togetherIn(priya.editor.state).waiting).toEqual([]);
+    expect(priya.text('cccccccc')).toBe('And then teams.');
+  });
+
+  it('says so until Quillipi has them, and stays quiet for someone who may only view', async () => {
+    const { karan } = await twoPages();
+    karan.live.offline = true;
+    karan.type('Then', 'And');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(karan.states).toEqual(['saving', 'saving', 'offline']);
+    karan.live.offline = false;
+    await karan.sync.catchUp();
+    expect(karan.states.at(-1)).toBe('saved');
+  });
+});
+
 describe('a paragraph that waits', () => {
   it('waits for Priya while Karan types in it, refuses what she types there, and lets go 3 s after', async () => {
     const { karan, priya, relay } = await twoPages();
@@ -251,6 +192,44 @@ describe('cursors', () => {
     useHere.setState({ entries: [here('pkaran', KARAN, 'other'), here('ppriya', PRIYA)] });
     priya.together.presence(useHere.getState().entries);
     expect(togetherIn(priya.editor.state).carets).toEqual([]);
+  });
+});
+
+describe('a click just as news comes in (0.12.1)', () => {
+  it('stays where it was made, whether their words come or only their cursor moves', async () => {
+    const { karan, priya, relay } = await twoPages();
+    const { editor, together } = karan;
+    // As in a browser: a click moves the page's own cursor at once, and the editor hears of it later,
+    // by an event; and with each change the editor puts the page's cursor where it thinks it is.
+    let cursor = 1;
+    const apply = editor.view.dispatch;
+    editor.view.dispatch = (transaction) => {
+      const state = apply(transaction);
+      cursor = state.selection.head;
+      return state;
+    };
+    const browser = new EventTarget();
+    browser.addEventListener('selectionchange', () => {
+      if (cursor !== editor.state.selection.head) editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, cursor)));
+    });
+    vi.stubGlobal('document', browser);
+    try {
+      const click = (word: string) => (cursor = at(editor.state.doc, word));
+      const before = () => editor.state.doc.textBetween(editor.state.selection.head, editor.state.doc.content.size, ' ');
+
+      priya.type('$29', '$29 a month');
+      click('teams');
+      relay(priya, karan);
+      expect(karan.text('bbbbbbbb')).toBe('Price is $29 a month.');
+      expect(before()).toBe('teams.');
+
+      click('solo');
+      together.receive({ type: 'caret', from: 'ppriya', section: 'plan', caret: { anchor: { block: 'cccccccc', offset: 1 }, head: { block: 'cccccccc', offset: 5 } } });
+      expect(togetherIn(editor.state).carets).toHaveLength(1);
+      expect(before()).toMatch(/^solo founders/);
+    } finally {
+      vi.stubGlobal('document', undefined);
+    }
   });
 });
 

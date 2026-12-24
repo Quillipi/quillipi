@@ -121,11 +121,19 @@ in the tab bar and beside their sections on the tree, and Home's tiles show them
 section you are in, you see each person's cursor with their name, what they select, and their
 words as they type them, before their save. A paragraph someone is typing in waits for you, and
 says so if you try, until 3 seconds after they stop; if you were typing there too, your saves
-merge word by word. **Follow** on a face takes your view where they go, until you scroll, click
-or type. Someone who may only view is shown, and holds nothing. While someone watches you type,
-each key sends one message, at most about 7 a second, which Cloudflare's free plan counts toward
-its 100,000 requests a day (about 5 hours of watched typing a day at worst); nothing goes while
-you are alone, and none of it is stored.
+merge word by word. On a drawing you see each person's pointer, and while someone has it open its
+shapes move as they move them, and it waits for you too. **Follow** on a face takes your view where
+they go, until you scroll, click or type. Someone who may only view is shown, and holds nothing.
+
+**AIs live**: an AI at work in a notebook has a face too, in orange, in the tab bar and on the tree
+beside each section it is reading or writing in, in your own notebooks and on a laptop as well. In
+the section you have open, its words come in one after another behind its cursor, and glow for a few
+seconds; the text itself is there from the start. **Follow** takes your view along with it.
+
+What this costs on Cloudflare's free plan, which allows 100,000 requests and 100,000 rows written to
+its storage a day: a minute of ordinary typing with someone watching is about 180 requests and 50
+rows, so about 9 hours of it a day at worst. Alone, only your saves go. A pointer over a drawing
+sends about 400 messages a minute while it moves with someone there. None of what is live is stored.
 
 **Deleting**: a notebook's Settings, its overview's ··· and its card's ··· on Home have
 **Delete…**, for people with Full access; an organization's Settings has **Delete this

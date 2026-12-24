@@ -484,7 +484,7 @@ export async function runTool(engine: Engine, agent: AgentRef, name: string, arg
     const instructions = engine.instructionsFor(actor, context.sharedInstructions, name === 'map');
     if (offer) engine.startVisit(actor, offer, mapReads(engine, own));
     // Where this chat works, for others' 'here now'.
-    if (applied) engine.noteWhere(offer ? { ...actor, visit: offer } : actor, sectionsNamed(engine, own));
+    if (applied) engine.noteWhere(offer ? { ...actor, visit: offer } : actor, sectionsNamed(engine, own), !definition.readOnly);
     const notice = name === 'map' ? context.notice : undefined;
     // Labels go on lines of their own, after the reply, so no AI copies them into a block. What the
     // person did to this chat's work comes first, and 'since you read' doesn't name those blocks again.
