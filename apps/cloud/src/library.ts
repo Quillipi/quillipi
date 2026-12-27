@@ -64,6 +64,10 @@
  *   notebooks (core's review.ts), on its card, which the people with Full access to it choose and
  *   every call to its room carries; and in the organization's audit log each change of that rule, and
  *   each waiting commit a person approved or sent back.
+ * - And, since 0.13.1 (step T6b), everyone's letters for their Inbox (inbox.ts): what a person or an
+ *   AI did that concerns them, such as answering their commit, changing what they may do, or joining
+ *   the organization they run. Written here, where each of these happens, to those it concerns and
+ *   never to whoever did it, and read here too, so none names anything its reader can't see now.
  * - And, since 0.10.3 (step T3c), deleting: a notebook, by anyone with Full access to it, or an
  *   organization, by its Owners, with its name typed. It leaves the live tables whole, to wait 30
  *   days in Recently deleted (trash.ts), and everyone who could see it loses it at once; the people
@@ -72,6 +76,18 @@
  *   never given to another notebook.
  */
 import {
+  ABOUT_LOSS,
+  FOR_RUNNERS,
+  INBOX_MORE,
+  INBOX_NEWEST,
+  type InboxNow,
+  type InboxTab,
+  type Letter,
+  type LetterText,
+  type LetterWho,
+  type OrgRole,
+  aRole,
+  levelLetter,
   type AiAccess,
   type AiLimit,
   type HostInstructions,
@@ -116,7 +132,6 @@ import {
   type Org,
   type OrgPerson,
   type OrgRules,
-  type PeopleNews,
   type SharedNotebook,
   type Space,
   type AccessInvite,
@@ -157,8 +172,9 @@ import {
 import { UserError } from '@inklog/engine';
 import { type SqlDatabase, addColumns, claimStorage } from './durable-store.js';
 import type { AppVisibility } from './github.js';
+import { type KeptLetter, Letters } from './inbox.js';
 import type { NewNotebookDetails } from './notebook-host.js';
-import { type GuestNotebook, type InviteRecord, type Invitee, type NewOrg, type OrgChange, type OrgRecord, Orgs, type SlugCheck, aRole } from './orgs.js';
+import { type GuestNotebook, type InviteRecord, type Invitee, type NewEntry, type NewOrg, type OrgChange, type OrgRecord, Orgs, type SlugCheck, isRole } from './orgs.js';
 import { SECRETS, SETTINGS, type SettingName, type SettingView, type Settings, isSetting, newSecret, own } from './settings.js';
 import type { SetupRecord } from './setup.js';
 import { type Admission, SignInLimits } from './sign-in-limits.js';
@@ -194,6 +210,8 @@ export const SETUPS_KEPT = 20;
 const AI_CONNECTED_KEY = 'claude';
 /** The key in the settings table that keeps the name of the AI that connected first (0.6.4), for Get started. */
 const FIRST_AI_KEY = 'first_ai';
+/** Since when this Quillipi keeps letters for the Inbox (since 0.13.1), in milliseconds since 1970. */
+const LETTERS_KEY = 'letters';
 /** The key in the settings table that keeps what GitHub last said of the GitHub App's visibility (0.9.2). */
 const APP_VISIBILITY_KEY = 'github_app_visibility';
 /**
@@ -401,7 +419,10 @@ export type LibraryChange =
   /** What these people may restore from Recently deleted changed: each hears all of theirs again (since 0.10.3). */
   | { type: 'trash'; people: string[] }
   /** A deleted organization came back: its people hear their organizations and cards again (since 0.10.3). */
-  | { type: 'org-restored'; id: string; members: string[] };
+  | { type: 'org-restored'; id: string; members: string[] }
+  /** These people's letters changed, written or read, and these have another invite waiting, or one fewer (since 0.13.1). */
+  | { type: 'inbox'; people: string[] }
+  | { type: 'invites'; people: string[] };
 
 /**
  * What the door needs: the notebooks, each by its room (`id`) and the address AIs use (`name`,
@@ -562,11 +583,22 @@ export interface Opened {
 
 /** A commit that waited for review and a person's answer (since 0.13.0), as its room tells the library: who asked by name, and the number it went in as or the note it was sent back with. */
 export interface ReviewAnswer {
+  /** The name of the commit's page. */
+  id: string;
   how: 'approved' | 'sent-back';
   message: string;
   by: string;
+  /** Who asked, or whose AI (`agent`) did, by GitHub number; missing for an organization's own key (since 0.13.1). */
+  asker?: string;
+  agent?: string;
   number?: number;
   note?: string;
+}
+
+/** Words of a person's that are kept for them, as their room tells the library (since 0.13.1): whose save replaced them, by GitHub number, and where. */
+export interface KeptWords {
+  by: string;
+  section: NonNullable<LetterText['section']>;
 }
 
 export interface LibraryOptions {
@@ -584,6 +616,8 @@ export class Library {
   readonly orgs: Orgs;
   /** Recently deleted, and the rooms never to be used again (since 0.10.3). */
   readonly trash: Trash;
+  /** Everyone's letters, for the Inbox (since 0.13.1). */
+  private readonly letters: Letters;
   /** The Worker's own settings, as keepSettings got them, which win over those kept here (settings.ts). */
   private worker: Settings = {};
 
@@ -643,8 +677,10 @@ export class Library {
     // Since 0.11.2: who made an organization's own key, by GitHub number; its `person` is the organization, `org:<id>`.
     addColumns(sql, 'connections', { by: 'TEXT' });
     this.signIns = new SignInLimits(sql, this.now);
-    this.orgs = new Orgs(sql, this.now);
+    this.orgs = new Orgs(sql, this.now, (org, entry) => this.lettersAbout(org, entry));
     this.trash = new Trash(sql);
+    this.letters = new Letters(sql, this.now);
+    this.startLetters();
   }
 
   // Reading ---------------------------------------------------------------------
@@ -730,6 +766,7 @@ export class Library {
     const may = access && this.aiIn(person, card, access);
     if (may && 'out' in may) throw new UserError(outText(may.out, { org: org?.name ?? 'This organization', app: access!.app }));
     const mode = access && (may?.mode ?? 'read');
+    if (org && access) this.aiCameIn(org, person, access, mode!);
     return {
       id: card.id,
       name: address,
@@ -1050,7 +1087,7 @@ export class Library {
     const next: NotebookCard = { ...card, members };
     this.save(next);
     this.orgs.log(org.id, this.auditWho(person), { what: 'notebook access', name: card.title, was, now: members });
-    await this.accessChanged(next, before, `${this.person(person)?.name ?? 'Someone'} changed who can see ${card.title}, so you can’t open it any more.`);
+    await this.accessChanged(next, before, `${this.person(person)?.name ?? 'Someone'} changed who can see ${card.title}, so you can’t open it any more.`, person);
     return this.present(next, this.levelOf(person, next)!);
   }
 
@@ -1086,7 +1123,7 @@ export class Library {
       const who = this.auditWho(person);
       if (level) this.orgs.log(org.id, who, { what: 'notebook shared', name: card.title, about, now: level, ...(was ? { was } : {}) });
       else this.orgs.log(org.id, who, { what: 'notebook unshared', name: card.title, about, was: was! });
-      await this.accessChanged(card, before, `${this.person(person)?.name ?? 'Someone'} changed who can see ${card.title}, so you can’t open it any more.`);
+      await this.accessChanged(card, before, `${this.person(person)?.name ?? 'Someone'} changed who can see ${card.title}, so you can’t open it any more.`, person);
       // A Guest whose last notebook this was is no longer in the organization (since 0.10.2).
       if (!level && role === 'guest') await this.dropIdleGuests(org.id, this.auditWho(person));
     }
@@ -1202,18 +1239,30 @@ export class Library {
 
   /**
    * A room's word that a person approved a commit that waited for review, or sent it back (since
-   * 0.13.0): an organization's audit log keeps it, since one sent back leaves nothing in History.
+   * 0.13.0): an organization's audit log keeps it, since one sent back leaves nothing in History; and
+   * whoever asked, or whose AI did, has a letter (since 0.13.1).
    */
   reviewed(room: string, person: string, answer: ReviewAnswer): void {
     const card = this.card(room);
     const org = card && this.orgOf(card);
     if (!card || !org) return;
-    const { how, message, by, number, note } = answer;
-    this.orgs.log(org.id, this.auditWho(person), {
-      what: how === 'approved' ? 'commit approved' : 'commit sent back',
-      name: card.title,
-      commit: { message: firstLine(message), by, ...(number ? { number } : {}), ...(note ? { note: firstLine(note, MAX_LOGGED_NOTE) } : {}) },
-    });
+    const { id, how, by, asker, agent, number, note } = answer;
+    const what = how === 'approved' ? 'commit approved' : 'commit sent back';
+    const message = firstLine(answer.message);
+    const outcome = { ...(number ? { number } : {}), ...(note ? { note: firstLine(note, MAX_LOGGED_NOTE) } : {}) };
+    this.orgs.log(org.id, this.auditWho(person), { what, name: card.title, commit: { message, by, ...outcome } });
+    if (asker !== undefined) this.tell([asker], { what, ...this.letterAbout(card), commit: { id, message, ...(agent === undefined ? {} : { agent }), ...outcome } }, person);
+  }
+
+  /**
+   * A room's word that a person's words are kept for them, since `by` saved over them (since 0.13.1).
+   * Two people at work in one paragraph may meet again and again: a letter not read yet gives way to
+   * the next (Letters.write).
+   */
+  wordsKept(room: string, person: string, { by, section }: KeptWords): void {
+    const card = this.card(room);
+    if (!card) return;
+    this.tell([person], { what: 'words kept', ...this.letterAbout(card), section }, by);
   }
 
   /**
@@ -1337,14 +1386,16 @@ export class Library {
   /**
    * After a change to who may do what in a notebook, from `before`: Home's connections hear of its card,
    * and those who can't see it any more that it went; and each person whose level changed hears it in
-   * the notebook's room at once, where their pages turn read-only, gain editing, or close with `reason`.
+   * the notebook's room at once, where their pages turn read-only, gain editing, or close with `reason`,
+   * and has a letter that says who did it (since 0.13.1); `movedFrom` is the space it left, if it moved.
    */
-  private async accessChanged(card: NotebookCard, before: ReadonlyMap<string, Level>, reason: string): Promise<void> {
+  private async accessChanged(card: NotebookCard, before: ReadonlyMap<string, Level>, reason: string, by: string, movedFrom?: Space): Promise<void> {
     const after = this.levelsIn(card);
     const changes: LevelChange[] = [];
     for (const person of new Set([...before.keys(), ...after.keys()])) {
       if (before.get(person) !== after.get(person)) changes.push({ room: card.id, person, level: after.get(person) });
     }
+    this.levelLetters(card, before, changes, by, movedFrom);
     const lost = changes.filter((change) => change.level === undefined).map((change) => change.person);
     this.options.onChange?.({ type: 'card', card, ...(lost.length ? { lost } : {}) });
     await this.tellRooms(changes, reason);
@@ -2109,22 +2160,6 @@ export class Library {
     await this.afterLeaving(id, person, 'left', `You left ${org.name}.`);
   }
 
-  /** People who joined or left the organizations the person manages since `since`, newest first, for the bell; not their own. */
-  peopleNews(person: string, since: number | undefined): PeopleNews[] {
-    if (since === undefined) return [];
-    return this.orgs
-      .of(person)
-      .filter((org) => org.role === 'owner' || org.role === 'admin')
-      .flatMap((org) =>
-        this.orgs
-          .comings(org.id, since)
-          .filter((entry) => !(entry.who.kind === 'person' && entry.who.id === person))
-          .map((entry) => ({ id: entry.id, at: entry.at, org: org.name, what: entry.what === 'left' ? ('left' as const) : ('joined' as const), name: entry.who.kind === 'quillipi' ? 'Quillipi' : entry.who.name })),
-      )
-      .sort((a, b) => b.at - a.at || b.id - a.id)
-      .slice(0, 20);
-  }
-
   private async afterLeaving(id: string, person: string, how: 'left' | 'removed', reason: string, lastReason?: string): Promise<void> {
     // Their own levels in its notebooks go with them (since 0.10.0), so being invited again starts afresh.
     for (const card of this.cardsIn({ kind: 'org', id })) {
@@ -2261,7 +2296,7 @@ export class Library {
       if (from.kind === 'org') this.orgs.log(from.id, who, { what: 'notebook moved out', name: card.title, now: this.spaceName(to) });
       if (to.kind === 'org') this.orgs.log(to.id, who, { what: 'notebook moved in', name: card.title, was: this.spaceName(from) });
     });
-    await this.accessChanged(next, before, `${card.title} moved to ${this.spaceName(to)}, so you can’t open it any more.`);
+    await this.accessChanged(next, before, `${card.title} moved to ${this.spaceName(to)}, so you can’t open it any more.`, person, from);
     if (from.kind === 'org') await this.dropIdleGuests(from.id, this.auditWho(person));
     return this.present(next, this.levelOf(person, next)!);
   }
@@ -2295,6 +2330,7 @@ export class Library {
       this.sql.exec('DELETE FROM cards WHERE id = ?', card.id);
       this.sql.exec('DELETE FROM grants WHERE room = ?', card.id);
       if (space.kind === 'org') this.orgs.log(space.id, this.auditWho(person), { what: 'notebook deleted', name: card.title });
+      this.tell(before.keys(), { what: 'notebook deleted', ...this.letterAbout(card), until: entry.until }, person);
     });
     this.options.onChange?.({ type: 'removed', id: card.id, lost: [...before.keys()] });
     this.options.onChange?.({ type: 'trash', people: this.restorers(entry) });
@@ -2469,6 +2505,7 @@ export class Library {
       this.sql.exec('DELETE FROM old_names WHERE space = ? AND name = ?', spaceKey(space), name);
       this.trash.take(entry.id);
       if (space.kind === 'org') this.orgs.log(space.id, this.auditWho(person), { what: 'notebook restored', name: card.title, ...(name !== was ? { now: name } : {}) });
+      this.tell(this.levelsIn(back).keys(), { what: 'notebook restored', ...this.letterAbout(back) }, person);
     });
     this.options.onChange?.({ type: 'card', card: back });
     return { card: this.present(back, this.levelOf(person, back)!), ...(name !== was ? { renamed: this.addressOf(back) } : {}) };
@@ -2523,6 +2560,7 @@ export class Library {
         this.orgs.forget(entry.id.slice('org:'.length));
         // Its own keys stopped when it was deleted, and go with it now (since 0.11.2).
         this.sql.exec('DELETE FROM connections WHERE person = ?', entry.id);
+        this.letters.forgetOrg(entry.id.slice('org:'.length));
       }
       if (org) this.orgs.log(org, { kind: 'quillipi' }, { what: 'notebook erased', name: entry.notebook!.card.title, now: github[entry.id] ? 'backed up' : 'not backed up' });
     });
@@ -2730,6 +2768,10 @@ export class Library {
         return undefined;
       case 'trash':
         return change.people.includes(person) ? { type: 'deleted', items: this.deletedFor(person) } : undefined;
+      case 'inbox':
+        return change.people.includes(person) ? { type: 'inbox', inbox: this.inbox(person) } : undefined;
+      case 'invites':
+        return change.people.includes(person) ? this.invitesNews(person) : undefined;
     }
   }
 
@@ -3041,17 +3083,6 @@ export class Library {
   rights(limit = 20, person?: string): RightsChange[] {
     const rows = person === undefined ? this.sql.exec('SELECT id, entry FROM rights ORDER BY id DESC LIMIT ?', limit) : this.sql.exec('SELECT id, entry FROM rights WHERE person = ? ORDER BY id DESC LIMIT ?', person, limit);
     return rows.toArray().map((row) => ({ ...(JSON.parse(String(row.entry)) as Omit<RightsChange, 'id'>), id: Number(row.id) }));
-  }
-
-  /** The changes that ring the bell, an AI connected or a key made, after `since`, newest first, for Home; with `person`, only their AIs'. */
-  rightsSince(since: number | undefined, person?: string): RightsChange[] {
-    if (since === undefined) return [];
-    const rows = person === undefined ? this.sql.exec('SELECT id, entry FROM rights WHERE at > ? ORDER BY id DESC', since) : this.sql.exec('SELECT id, entry FROM rights WHERE at > ? AND person = ? ORDER BY id DESC', since, person);
-    return rows
-      .toArray()
-      .map((row) => ({ ...(JSON.parse(String(row.entry)) as Omit<RightsChange, 'id'>), id: Number(row.id) }))
-      .filter((change) => change.what === 'connected' || change.what === 'key made')
-      .slice(0, 20);
   }
 
   // Workers KV's daily operations (since 0.7.4) ---------------------------------------------------
@@ -3386,6 +3417,8 @@ export class Library {
     const at = this.now();
     this.sql.exec('INSERT INTO rights (at, entry, person) VALUES (?, ?, ?)', at, JSON.stringify({ at, ...entry }), person);
     this.sql.exec('DELETE FROM rights WHERE id NOT IN (SELECT id FROM rights ORDER BY id DESC LIMIT ?)', MAX_RIGHTS_KEPT);
+    // Whoever did it with their sign-in, they hear of it (since 0.13.1; before, from the bell on their next visit).
+    if (entry.what === 'connected' || entry.what === 'key made') this.tell([person], { what: entry.what === 'connected' ? 'ai connected' : 'key made', by: { kind: 'ai', name: entry.ai }, ...(entry.mode ? { mode: entry.mode } : {}) });
   }
 
   /** The notebooks the person chose, as IDs of notebooks here they can see, each once, in the library's order; at least one. */
@@ -3450,6 +3483,178 @@ export class Library {
 
   private connectionsOf(person: string): Connection[] {
     return this.sql.exec('SELECT * FROM connections WHERE person = ? ORDER BY made', person).toArray().map(connectionOf);
+  }
+
+  // The Inbox (since 0.13.1, inbox.ts and core's inbox.ts) ----------------------------------------
+
+  /** A person's Inbox as every page of theirs has it: the newest letters, and how many of all they may read are new. */
+  inbox(person: string): InboxNow {
+    let unread = 0;
+    for (const letter of this.letters.of(person, { unread: true })) if (this.asRead(person, letter)) unread += 1;
+    return { ...this.lettersOf(person, {}, INBOX_NEWEST), unread };
+  }
+
+  /** A person's letters, newest first, for the Inbox's page: those before letter `before`, in one tab or all. */
+  lettersOf(person: string, which: { before?: number; tab?: InboxTab } = {}, most = INBOX_MORE): { letters: Letter[]; older?: true } {
+    const letters: Letter[] = [];
+    for (const kept of this.letters.of(person, which)) {
+      const letter = this.asRead(person, kept);
+      if (!letter) continue;
+      if (letters.length === most) return { letters, older: true };
+      letters.push(letter);
+    }
+    return { letters };
+  }
+
+  /** What a person's pages hear of the invites that wait for them. */
+  invitesNews(person: string): LibraryMessage {
+    return { type: 'invites', ...(this.orgs.waitingFor(person).length ? {} : { none: true as const }) };
+  }
+
+  /** A person read one of their letters, or with none named marks them all read; their pages hear how it stands now, the one that asked too. */
+  readLetters(person: string, id?: number): void {
+    this.letters.read(person, id);
+    this.hear('inbox', [person]);
+  }
+
+  /**
+   * A letter as its reader may read it now, or undefined: one about an organization they are out of, or
+   * a notebook they can't open, stays unseen while that is so, unless it tells them of that very loss.
+   */
+  private asRead(person: string, { org, notebook, ...letter }: KeptLetter): Letter | undefined {
+    const loss = ABOUT_LOSS.has(letter.what);
+    const role = org && this.orgs.role(person, org.id);
+    if (org && !loss && !(FOR_RUNNERS.has(letter.what) ? runs(role) : role)) return undefined;
+    const card = notebook && this.card(notebook.id);
+    const opens = card !== undefined && this.canSee(person, card);
+    if (notebook && !loss && !opens) return undefined;
+    const now = role ? this.orgs.record(org!.id) : undefined;
+    const waits = letter.until === undefined ? undefined : this.trash.get(notebook?.id ?? `org:${org!.id}`);
+    return {
+      ...letter,
+      ...(org ? { org: now ? { id: now.id, name: now.name, slug: now.slug, colour: now.colour } : org } : {}),
+      ...(notebook ? { notebook: opens ? { id: card.id, title: card.title, address: this.addressOf(card), ...(card.colour ? { colour: card.colour } : {}) } : notebook } : {}),
+      ...(waits && this.mayRestore(person, waits) ? { restore: true as const } : {}),
+    };
+  }
+
+  /**
+   * Writes a letter to these people, each once, but never to `by`, whose doing it tells of. Their own
+   * pages read their Inbox again too, since what they did may change what they may read of it, as after
+   * deleting a notebook that some of their letters are about.
+   */
+  private tell(people: Iterable<string>, letter: LetterText, by?: string): void {
+    const readers = [...new Set(people)].filter((person) => person !== by);
+    this.letters.write(readers, { ...letter, ...(by === undefined ? {} : { by: this.letterWho(by) }) });
+    this.hear('inbox', by === undefined ? readers : [...readers, by]);
+  }
+
+  /** Whose pages are to hear of their letters or invites, once the change under way is done and its transaction written. */
+  private readonly toHear = { inbox: new Set<string>(), invites: new Set<string>() };
+
+  private hear(type: 'inbox' | 'invites', people: Iterable<string>): void {
+    const waiting = this.toHear[type];
+    if (!waiting.size) {
+      queueMicrotask(() => {
+        const hearing = [...waiting];
+        waiting.clear();
+        this.options.onChange?.({ type, people: hearing });
+      });
+    }
+    for (const person of people) waiting.add(person);
+  }
+
+  private letterWho(person: string): LetterWho {
+    return { kind: 'person', id: person, name: this.person(person)?.name ?? 'Someone' };
+  }
+
+  /** A notebook, and the organization it is in, as a letter names them. */
+  private letterAbout(card: NotebookCard): Pick<LetterText, 'org' | 'notebook'> {
+    const org = this.orgOf(card);
+    return { notebook: { id: card.id, title: card.title }, ...(org ? { org: { id: org.id, name: org.name } } : {}) };
+  }
+
+  /**
+   * The letters an entry of an organization's audit log makes, as it is written: to its Owners and
+   * Admins, who came and went; to someone, their new role, or that they were removed; to everyone in
+   * it, that it was deleted or came back. And whose invites it changes.
+   */
+  private lettersAbout(id: string, { who, what, name, about, was, now }: NewEntry): void {
+    const by = who.kind === 'person' ? who.id : undefined;
+    const org = { id, name: this.orgs.record(id)?.name ?? name ?? '' };
+    const roles = isRole(now) ? { role: { now, ...(isRole(was) ? { was } : {}) } } : undefined;
+    const members = () => this.orgs.memberRecords(id);
+    const runners = () => members().flatMap(({ person, role }) => (runs(role) ? [person] : []));
+    const everyone = () => members().map(({ person }) => person);
+    switch (what) {
+      case 'joined':
+        this.tell(runners(), { what: 'person joined', org, ...roles }, by);
+        break;
+      case 'left':
+        this.tell(runners(), { what: 'person left', org }, by);
+        break;
+      case 'invite declined':
+        this.tell(runners(), { what: 'invite declined', org }, by);
+        break;
+      case 'removed':
+        if (!about) break;
+        this.tell([about.id], { what: 'you were removed', org }, by);
+        this.tell(runners(), { what: 'person removed', org, about: { kind: 'person', id: about.id, name: about.name } }, by);
+        break;
+      case 'role changed':
+        if (about && roles) this.tell([about.id], { what: 'role changed', org, ...roles }, by);
+        break;
+      case 'org deleted':
+        this.tell(everyone(), { what: 'org deleted', org, until: this.now() + DELETED_MS }, by);
+        break;
+      case 'org restored':
+        this.tell(everyone(), { what: 'org restored', org }, by);
+        break;
+      case 'org key made':
+        this.tell(runners(), { what: 'org key made', org, about: { kind: 'ai', name: name ?? '' }, ...(isAiMode(now) ? { mode: now } : {}) }, by);
+        break;
+      default:
+    }
+    const invited = what === 'joined' || what === 'invite declined' ? by : INVITE_ENTRIES.has(what) ? about?.id : undefined;
+    if (invited !== undefined) this.hear('invites', [invited]);
+  }
+
+  /**
+   * To each person whose level in a notebook changed: it was shared with them, or what they may do
+   * there changed, or it is out of their reach. Of one that moved, only those who lost it have a letter:
+   * to the others it is a new notebook in their organization.
+   */
+  private levelLetters(card: NotebookCard, before: ReadonlyMap<string, Level>, changes: readonly LevelChange[], by: string, movedFrom?: Space): void {
+    const left = movedFrom?.kind === 'org' ? this.orgs.record(movedFrom.id) : undefined;
+    const about = { ...this.letterAbout(card), ...(left ? { org: { id: left.id, name: left.name } } : {}) };
+    for (const { person, level: now } of changes) {
+      const was = before.get(person);
+      if (!movedFrom) this.tell([person], { ...levelLetter(now, was), ...about }, by);
+      else if (!now) this.tell([person], { what: 'notebook moved out', ...about }, by);
+    }
+  }
+
+  /** An AI is let in to an organization's notebook: the first time, its Owners and Admins hear of it, but its own person. */
+  private aiCameIn(org: OrgRecord, person: string, { actor, org: ownKey }: Access, mode: AiMode): void {
+    const known = `${org.id} ${actor.connection}`;
+    // Asked of the database once for each AI and organization while the library stays awake, since every call comes by here.
+    if (ownKey !== undefined || this.knownAis.has(known)) return;
+    this.knownAis.add(known);
+    if (!this.letters.cameIn(org.id, actor.connection)) return;
+    const runners = this.orgs.memberRecords(org.id).flatMap((member) => (runs(member.role) && member.person !== person ? [member.person] : []));
+    const { name } = this.letterWho(person);
+    this.tell(runners, { what: 'org ai', org: { id: org.id, name: org.name }, by: { kind: 'ai', name: actor.agent, id: person, of: name }, mode });
+  }
+
+  private readonly knownAis = new Set<string>();
+
+  /** The first time this Quillipi keeps letters, the AIs at work in its organizations already are no news. */
+  private startLetters(): void {
+    if (this.sql.exec('SELECT value FROM settings WHERE key = ?', LETTERS_KEY).toArray().length) return;
+    this.sql.transaction(() => {
+      this.sql.exec('INSERT OR IGNORE INTO org_ais (org, connection) SELECT members.org, connections.id FROM connections JOIN members ON members.person = connections.person WHERE connections.used IS NOT NULL');
+      this.sql.exec('INSERT INTO settings (key, value) VALUES (?, ?)', LETTERS_KEY, String(this.now()));
+    });
   }
 
   // Visits ----------------------------------------------------------------------------------
@@ -3579,6 +3784,14 @@ export function isPersonName(name: string, people: readonly (string | undefined)
   const wanted = name.trim().toLowerCase();
   return people.some((person) => person !== undefined && person.trim() !== '' && person.trim().toLowerCase() === wanted);
 }
+
+/** Whether someone with this role runs an organization: its Owners and Admins. */
+function runs(role: OrgRole | undefined): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
+/** The entries of an organization's audit log that are about someone's invite to it. */
+const INVITE_ENTRIES: ReadonlySet<AuditEntry['what']> = new Set(['person invited', 'guest invited', 'invite cancelled', 'notebook unshared']);
 
 /** A person on a card's who-is-here: their GitHub number and username where known, and their name, kept short; never more (since 0.12.0). */
 function herePerson(person: NotebookHere['people'][number]): NotebookHere['people'][number] {

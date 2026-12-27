@@ -11,6 +11,7 @@ import { type ReactNode, useMemo } from 'react';
 import { cn } from '../lib/cn';
 import { type ChangeLook, type Piece, changeLook, linksIn, pieces } from '../review';
 import { href, navigate } from '../router';
+import { openAtBlock } from '../show-block';
 import { BlockView, Blocks, Row, Words } from './BlockView';
 
 const KINDS: Record<ReviewChange['kind'], { label: string; icon: LucideIcon; colour: string; strip: string }> = {
@@ -26,10 +27,10 @@ export function SectionChanges({ section, folder, notebook }: { section: ReviewS
   const open = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    navigate({ page: 'section', id: notebook, section: section.id });
-    // Its first change that is still in the text, as the History panel shows one.
+    // At its first change that is still in the text, as the History panel shows one.
     const first = section.changes.find((change) => change.after);
-    if (first) window.dispatchEvent(new CustomEvent('inklog:show-block', { detail: { section: section.id, id: first.id } }));
+    if (first) openAtBlock(notebook, section.id, first.id);
+    else navigate({ page: 'section', id: notebook, section: section.id });
   };
   return (
     <section aria-label={section.title} className="border-t border-border px-5 py-5 first:border-t-0 max-md:px-4">

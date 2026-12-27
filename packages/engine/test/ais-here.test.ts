@@ -69,14 +69,37 @@ describe('the AIs at work in a notebook (0.12.1)', () => {
     });
     const at = { sections: ['pricing'], writing: true, ago: 0 };
     // The last in page order, not the last op's.
-    expect(seen).toEqual([expect.objectContaining({ at, wrote: { section: 'pricing', block: 'pric0002' } })]);
-    expect(ais(engine)).toEqual([expect.objectContaining({ at, wrote: { section: 'pricing', block: 'pric0002' } })]);
+    const wrote = { section: 'pricing', block: 'pric0002', at: 'The second'.length };
+    expect(seen).toEqual([expect.objectContaining({ at, wrote })]);
+    expect(ais(engine)).toEqual([expect.objectContaining({ at, wrote })]);
     // Reading elsewhere after moves it there; its cursor's block is still named.
     await runTool(engine, CLAUDE, 'read', { path: ['plan'], visit });
-    expect(ais(engine)).toEqual([expect.objectContaining({ at: { sections: ['plan'], writing: false, ago: 0 }, wrote: { section: 'pricing', block: 'pric0002' } })]);
+    expect(ais(engine)).toEqual([expect.objectContaining({ at: { sections: ['plan'], writing: false, ago: 0 }, wrote })]);
     // A call that names no section leaves it where it was.
     await runTool(engine, CLAUDE, 'search', { query: 'line', visit });
     expect(ais(engine)[0]!.at!.sections).toEqual(['plan']);
+  });
+
+  it('keeps a chat’s cursor where it stopped while someone else writes in its paragraph (0.13.1)', async () => {
+    const { engine } = await planned();
+    const visit = await chat(engine, CLAUDE, ['plan']);
+    const first = line(engine, 'plan0001', 'plan');
+    await runTool(engine, CLAUDE, 'patch', { path: 'plan', visit, ops: [{ op: 'replace', id: first.id, base: blockHash(first), text: 'First line, by Claude.' }] });
+    const save = (text: string, by: Person) => {
+      const { version, blocks } = engine.section('plan')!;
+      engine.save('plan', version, blocks.map((block) => (block.id === first.id ? { ...block, text } : block)), [], by);
+    };
+    const place = () => ais(engine)[0]!.wrote!.at;
+    expect(place()).toBe('First line, by Claude'.length);
+    save('First line, by Claude. And more, by Priya.', PRIYA);
+    expect(place()).toBe('First line, by Claude'.length);
+    save('The first line, by Claude. And more, by Priya.', PRIYA);
+    expect(place()).toBe('The first line, by Claude'.length);
+    // Its own next words there are where it stops now.
+    const now = line(engine, 'plan0001', 'plan');
+    vi.advanceTimersByTime(60_000);
+    await runTool(engine, CLAUDE, 'patch', { path: 'plan', visit, ops: [{ op: 'replace', id: now.id, base: blockHash(now), text: `${now.text} Done.` }] });
+    expect(place()).toBe(`${now.text} Done.`.length);
   });
 
   it('counts a chat once, from its first map, and a map nobody passed back for a minute', async () => {

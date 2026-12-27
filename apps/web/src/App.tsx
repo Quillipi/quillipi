@@ -18,13 +18,14 @@ import { LiveContext } from './live-context';
 import { Agents } from './pages/Agents';
 import { Deleted as RecentlyDeleted } from './pages/Deleted';
 import { Home } from './pages/Home';
+import { Inbox } from './pages/Inbox';
 import { NotebookSettings } from './pages/NotebookSettings';
 import { OrgSettings } from './pages/OrgSettings';
 import { Overview } from './pages/Overview';
 import { Review } from './pages/Review';
 import { SectionPage } from './pages/SectionPage';
 import { href, inNotebook, navigate, notebookOf, orgOf, parseRoute, useRoute } from './router';
-import { rememberSpace } from './spaces';
+import { rememberSpace, spansSpaces } from './spaces';
 import { rememberNotebook, useApp, useShelf } from './store';
 import { Button } from './ui/Button';
 import { Ago } from './ui/Marks';
@@ -57,6 +58,12 @@ export function App() {
         else if (message.type === 'org-removed') shelf.removeOrg(message.id);
         // What you may restore from Recently deleted, all of it, after any change there (since 0.10.3).
         else if (message.type === 'deleted') shelf.setDeleted(message.items);
+        // Your Inbox (since 0.13.1): when the connection opens and after any change to your letters or invites.
+        else if (message.type === 'inbox') shelf.setInbox(message.inbox);
+        else if (message.type === 'invites') {
+          if (message.none) shelf.setInvites([]);
+          else api.invites().then(({ invites }) => shelf.setInvites(invites), () => {});
+        }
         // Quillipi closed it on purpose (since 0.9.1): you signed out everywhere, or may not come in any more.
       }, shelf.setClosed);
     }, setError);
@@ -84,7 +91,7 @@ function Page() {
   const slug = orgOf(route);
   // The space you are in is remembered for pages that span every space, such as Agents.
   useEffect(() => {
-    if (route.page !== 'agents' && route.page !== 'unknown') rememberSpace(slug);
+    if (!spansSpaces(route) && route.page !== 'unknown') rememberSpace(slug);
   }, [route.page, slug]);
   // Home's Undo line, after deleting something, lasts until you leave that Home (since 0.10.3).
   useEffect(() => {
@@ -95,6 +102,7 @@ function Page() {
   if (route.page === 'settings' && host === 'cloud') return <OrgSettings slug={route.org} />;
   if (route.page === 'deleted' && host === 'cloud') return <RecentlyDeleted key={route.org ?? ''} />;
   if (route.page === 'agents' && host === 'cloud') return <Agents />;
+  if (route.page === 'inbox' && host === 'cloud') return <Inbox />;
   if (!id) return <NotFound />;
   return (
     <OpenNotebook id={id}>
@@ -407,6 +415,29 @@ function DeletedHere({ error, full }: { error: Deleted; full: boolean }) {
       </p>
       <p className="flex flex-wrap justify-center gap-x-4 gap-y-1">
         {restore && <a href={there}>Go to Recently deleted</a>}
+        <HomeLink />
+      </p>
+    </Notice>
+  );
+}
+
+/**
+ * An organization's address, when it is none of yours: for someone who was in it, what became of it
+ * (since 0.13.1): deleted, who by, and until when it can come back, or that they left or were
+ * removed. To anyone else nothing is here, whether or not there is such an organization.
+ */
+export function NoOrgHere({ slug }: { slug: string }) {
+  const [why, setWhy] = useState<Error>();
+  useEffect(() => {
+    api.whyNoOrg(slug).catch(setWhy);
+  }, [slug]);
+  if (!why) return <Notice>Opening…</Notice>;
+  const nothing = why instanceof AnswerError && !(why instanceof Deleted) && !(why instanceof NoAccess);
+  if (!nothing) return <Problem error={why} />;
+  return (
+    <Notice title="Nothing is here">
+      <p>This organization isn’t one of yours, or its address changed.</p>
+      <p>
         <HomeLink />
       </p>
     </Notice>

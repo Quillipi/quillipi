@@ -91,11 +91,11 @@ describe('someone else’s AI, named with its person', () => {
         holds: [{ section: 'plan', title: 'Plan', ais: ['Claude via claude.ai', 'ChatGPT'], until: NOW + HOUR, of: [RAVI, PRIYA] }],
       },
     );
-    const { items } = homeNews([roadmap], NOW - 3 * HOUR, NOW, () => '13:30', [], [], PRIYA);
-    expect(items.find((item) => item.key === 'commits')?.text).toBe('Claude via claude.ai (Ravi Rao), Claude via claude.ai committed 2 times in 1 notebook, last 1h ago');
+    const items = homeNews([roadmap], NOW - 3 * HOUR, NOW, () => '13:30', PRIYA);
+    expect(items.find((item) => item.key === 'commits')?.text).toBe('Claude via claude.ai (Ravi Rao), Claude via claude.ai committed 2 times in Roadmap, last 1h ago');
     expect(items.find((item) => item.key.startsWith('hold:'))?.text).toContain('Claude via claude.ai (Ravi Rao) and ChatGPT');
     // Without a person signed in, as on a laptop, the names are as before.
-    expect(homeNews([roadmap], NOW - 3 * HOUR, NOW).items.find((item) => item.key === 'commits')?.text).toBe('Claude via claude.ai committed 2 times in 1 notebook, last 1h ago');
+    expect(homeNews([roadmap], NOW - 3 * HOUR, NOW).find((item) => item.key === 'commits')?.text).toBe('Claude via claude.ai committed 2 times in Roadmap, last 1h ago');
   });
 });
 

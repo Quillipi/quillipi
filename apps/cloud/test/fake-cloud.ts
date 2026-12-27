@@ -124,6 +124,7 @@ export class FakeCloud {
         schedule,
         broadcast: (update, except) => void broadcasts.push({ message: update(owner), except }),
         reviewed: async (person, answer) => this.library.reviewed(id, person, answer),
+        wordsKept: async (person, words) => this.library.wordsKept(id, person, words),
         now: this.now,
       });
       room = { host, alarms, broadcasts };
@@ -225,7 +226,6 @@ function libraryStub(library: Library) {
     signedIn: async (...args: Parameters<Library['signedIn']>) => library.signedIn(...args),
     setRights: async (...args: Parameters<Library['setRights']>) => library.setRights(...args),
     rights: async (limit?: number, person?: string) => library.rights(limit, person),
-    rightsSince: async (since: number | undefined, person?: string) => library.rightsSince(since, person),
     disconnected: async (person: string, id: string) => library.disconnected(person, id),
     countKv: async (used: Parameters<Library['countKv']>[0]) => library.countKv(used),
     kvToday: async () => library.kvToday(),
@@ -305,7 +305,9 @@ function libraryStub(library: Library) {
     setRole: (...args: Parameters<Library['setRole']>) => library.setRole(...args),
     removePerson: (...args: Parameters<Library['removePerson']>) => library.removePerson(...args),
     leave: (...args: Parameters<Library['leave']>) => library.leave(...args),
-    peopleNews: async (...args: Parameters<Library['peopleNews']>) => library.peopleNews(...args),
+    inbox: async (person: string) => library.inbox(person),
+    lettersOf: async (person: string, which: Parameters<Library['lettersOf']>[1]) => library.lettersOf(person, which),
+    readLetters: async (person: string, id?: number) => library.readLetters(person, id),
     aiConnected: async () => library.aiConnected(),
     appVisibility: async () => library.appVisibility(),
     keepAppVisibility: async (seen: Parameters<Library['keepAppVisibility']>[0]) => library.keepAppVisibility(seen),

@@ -70,9 +70,9 @@ once, with a permanent ID made from its title, such as `gym-idea`. Quillipi make
 GitHub repo by itself.
 
 The same address opens the app in a browser, on the laptop or the phone: Home with every notebook,
-New notebook, each notebook's overview, the editor and the History panel, and Agents, where you
-see the AI apps connected, each by its name, choose what each may do, rename or disconnect one, and
-make access keys (below). Install it as an app so it opens in one
+New notebook, each notebook's overview, the editor and the History panel, your Inbox, and Agents,
+where you see the AI apps connected, each by its name, choose what each may do, rename or disconnect
+one, and make access keys (below). Install it as an app so it opens in one
 tap, even without a connection: on Android and computers (Chrome, Edge), the menu under your
 picture has **Install Quillipi**; on an iPhone or iPad, tap Share, then **Add to Home Screen**.
 After an update it is the new version the next time you open it or leave a notebook; Update,
@@ -100,9 +100,15 @@ invite people too.
 **Review**: in a notebook's **Settings → Review** you choose whose commits need review: nobody's, AIs',
 or everyone's who can edit but not review. Such a commit waits, exactly as it was asked for, and
 someone who can review it reads every change on a page of its own, then approves it or sends it back
-with a note, which its writer sees in History and an AI reads in its next reply. The bell, Home's
+with a note, which its writer sees in History and an AI reads in its next reply. The Inbox, Home's
 **Needs review** and the notebook's History lead there. Whoever asked can take it back, or ask again
 with newer words. An approved commit stays its writer's and says who reviewed it, on GitHub too.
+
+**Your Inbox**, under the bell and on a page of its own: on top what waits for you, commits to review
+and invites, until someone answers it; under it what people did that concerns you, such as approving
+your commit or sending it back, changing what you may do, or saving over your words, which are kept
+for you. If you run an organization, also who joined or left, and which AIs started working in it. It
+is live on every device, keeps 90 days, and shows nobody anything about a notebook they can't open.
 
 **Guests**: type someone's GitHub username in a notebook's **Share** to share it with them from
 outside your organization. They join as a Guest who sees only the notebooks shared with them, at
@@ -252,7 +258,7 @@ credentials or an environment variable, never in a notebook or a chat.
   may use: all of them, new ones too, or only those you tick, the only ones it is told of. You
   choose the mode when an app connects, and both on the Agents page, from the chip on its row; it
   applies from the AI's next call, and no AI tool can change it. The Agents page lists every change,
-  and the bell rings when an AI connects or a key is made. On Cloudflare's free plan, Connected AIs
+  and your Inbox says when an AI connects or a key is made. On Cloudflare's free plan, Connected AIs
   warns when your AIs' sign-ins near the day's Workers KV limits.
 - **AI instructions:** press AI instructions on a notebook's overview and write how AIs should
   work there, such as "Write completely and correctly. Say what you didn't check." Every agent

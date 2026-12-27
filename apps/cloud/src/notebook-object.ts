@@ -290,6 +290,7 @@ export class NotebookObject extends DurableObject<Env> {
       schedule: (time) => this.wakeAt(time),
       broadcast: (update, except) => this.broadcast(update, except),
       reviewed: (person, answer) => library.reviewed(notebook, person, answer),
+      wordsKept: (person, words) => library.wordsKept(notebook, person, words),
     });
   }
 

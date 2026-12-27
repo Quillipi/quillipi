@@ -2,8 +2,9 @@
  * Commits that wait for review (0.13.0, T6a of Design: Teams): one commit waits as one, whatever
  * sections it changes, and sealed, so approving it puts in exactly what was asked, whatever anyone
  * wrote since; an answer goes to the commit and the version that was read; sending it back leaves the
- * words with a note, or takes them out; whoever asked takes it back or asks again; and a notebook's
- * rule says whose commits wait and who answers them.
+ * words with a note, or takes them out, and since 0.13.1 they start unticked for whoever refused
+ * them; whoever asked takes it back or asks again; and a notebook's rule says whose commits wait and
+ * who answers them.
  */
 import { type AgentActor, type Block, type Level, type Person, type ReviewRule, type WaitingCommit, blockHash, stagedBlocks } from '@inklog/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -297,19 +298,21 @@ describe('answering a waiting commit', () => {
     expect(await engine.approve(waiting(engine)[0]!.id, 1, KARAN)).toMatchObject({ number: 3 });
   });
 
-  it('tells the host each answer a person gave, for the audit log', async () => {
+  it('tells the host each answer a person gave, for the audit log and the asker’s Inbox', async () => {
     const { engine } = await roadmap();
     const heard: AnsweredEvent[] = [];
     engine.on('answered', (event) => heard.push(event));
     await edit(engine, PRIYAS_CLAUDE, { plan0000: 'Open in Pune first.' });
     await commit(engine, PRIYAS_CLAUDE, 'Pune first');
-    await engine.sendBack(waiting(engine)[0]!.id, 1, { note: 'Not yet.' }, KARAN);
+    const first = waiting(engine)[0]!.id;
+    await engine.sendBack(first, 1, { note: 'Not yet.' }, KARAN);
     await commit(engine, PRIYAS_CLAUDE, 'Pune first');
-    await engine.approve(waiting(engine)[0]!.id, 1, RAVI);
+    const second = waiting(engine)[0]!.id;
+    await engine.approve(second, 1, RAVI);
     const by = { kind: 'agent', name: 'Claude', of: { id: PRIYA.id, name: 'Priya' } };
     expect(heard).toEqual([
-      { how: 'sent-back', message: 'Pune first', by, answeredBy: KARAN, note: 'Not yet.' },
-      { how: 'approved', message: 'Pune first', by, answeredBy: RAVI, number: 3 },
+      { id: first, how: 'sent-back', message: 'Pune first', by, answeredBy: KARAN, note: 'Not yet.' },
+      { id: second, how: 'approved', message: 'Pune first', by, answeredBy: RAVI, number: 3 },
     ]);
   });
 });
@@ -435,6 +438,106 @@ describe('sending a waiting commit back', () => {
     await commit(engine, PRIYAS_CLAUDE, 'Set the Team price');
     await engine.sendBack(waiting(engine)[0]!.id, 1, { takeOut: true }, KARAN);
     expect(await hear(engine, RAVIS_CODEX)).toContain('Karan sent back a commit with your changes to pricing ^pric0000 in it, and took them out of the text.');
+  });
+});
+
+describe('a change that was sent back (since 0.13.1)', () => {
+  /** What a person's next commit takes of one line, and whether the app says it was sent back. */
+  const tick = (engine: Engine, id: string, by: Person, review = true) => {
+    const { included, sentBack } = engine.pending(by, review).find((change) => change.key === id)!;
+    return { included, sentBack };
+  };
+  const REFUSED = { included: false, sentBack: true };
+  const LIKE_ANY = { included: true, sentBack: undefined };
+
+  /** Priya's Claude asked for a new price, and `by` sent it back; long enough ago that it isn't at work any more. */
+  async function refused(by: Person) {
+    const notebook = await roadmap();
+    const { engine } = notebook;
+    await edit(engine, PRIYAS_CLAUDE, { pric0000: 'Price: $29 a month.' });
+    await commit(engine, PRIYAS_CLAUDE, 'Set the Team price');
+    await engine.sendBack(waiting(engine)[0]!.id, 1, { note: 'Use rupees.' }, by);
+    vi.advanceTimersByTime(3 * 60_000);
+    return notebook;
+  }
+
+  it('starts unticked for whoever refused it, so their next commit leaves it where it is', async () => {
+    const { engine } = await refused(PRIYA);
+    write(engine, 'plan0000', 'Open in Pune first.', PRIYA);
+    // Whatever Priya may do here: she refused it herself.
+    for (const review of [true, false]) expect(tick(engine, 'pric0000', PRIYA, review)).toEqual(REFUSED);
+    await engine.commit('Pune', undefined, PRIYA);
+    expect(await committed(engine, 'plan0000')).toBe('Open in Pune first.');
+    expect(await committed(engine, 'pric0000')).toBe('Price: 999 a month.');
+    expect(tick(engine, 'pric0000', PRIYA)).toEqual(REFUSED);
+  });
+
+  it('starts unticked for those whose commits never wait, and ticked for its writer, who asks again with one press', async () => {
+    const { engine } = await refused(KARAN);
+    expect(tick(engine, 'pric0000', PRIYA)).toEqual(REFUSED);
+    expect(tick(engine, 'pric0000', PRIYA, false)).toEqual(LIKE_ANY);
+    const { asked } = await engine.commitOrAsk('In rupees', undefined, PRIYA, { review: false, rule: 'ais' });
+    expect(waiting(engine).map(({ id }) => id)).toEqual([asked]);
+  });
+
+  it('goes in once someone ticks it, but only as they read it: an AI’s newer words end the tick, not the refusal', async () => {
+    const { engine } = await refused(PRIYA);
+    engine.setIncluded('pricing', 'pric0000', true, PRIYA);
+    expect(tick(engine, 'pric0000', PRIYA)).toEqual({ included: true, sentBack: true });
+    await edit(engine, PRIYAS_CLAUDE, { pric0000: 'Price: 2,400 a month.' });
+    vi.advanceTimersByTime(3 * 60_000);
+    expect(tick(engine, 'pric0000', PRIYA)).toEqual(REFUSED);
+    engine.setIncluded('pricing', 'pric0000', true, PRIYA);
+    await engine.commit('The Team price', undefined, PRIYA);
+    expect(await committed(engine, 'pric0000')).toBe('Price: 2,400 a month.');
+    // The next change there is a new one.
+    await edit(engine, PRIYAS_CLAUDE, { pric0000: 'Price: 2,500 a month.' });
+    vi.advanceTimersByTime(3 * 60_000);
+    expect(tick(engine, 'pric0000', PRIYA)).toEqual(LIKE_ANY);
+  });
+
+  it('is like any other change once it is asked for again, even if that is taken back', async () => {
+    const { engine } = await refused(PRIYA);
+    await commit(engine, PRIYAS_CLAUDE, 'Set the Team price, please');
+    engine.takeBack(waiting(engine)[0]!.id, PRIYA);
+    expect(tick(engine, 'pric0000', PRIYA)).toEqual(LIKE_ANY);
+  });
+
+  it('is a person’s own once they write in it, before it was sent back or after', async () => {
+    const after = (await refused(PRIYA)).engine;
+    write(after, 'pric0000', 'Price: 2,400 rupees a month.', PRIYA);
+    expect(tick(after, 'pric0000', PRIYA)).toEqual(LIKE_ANY);
+
+    const { engine: before } = await roadmap();
+    await edit(before, PRIYAS_CLAUDE, { pric0000: 'Price: $29 a month.', pric0001: 'Yearly: one month free.' });
+    await commit(before, PRIYAS_CLAUDE, 'Set the Team price');
+    write(before, 'pric0000', 'Price: 2,400 rupees a month.', PRIYA);
+    await before.sendBack(waiting(before)[0]!.id, 1, {}, PRIYA);
+    vi.advanceTimersByTime(3 * 60_000);
+    expect(tick(before, 'pric0000', PRIYA)).toEqual(LIKE_ANY);
+    expect(tick(before, 'pric0001', PRIYA)).toEqual(REFUSED);
+  });
+
+  it('leaves nothing behind once it was taken out of the text: what comes there next is like any other change', async () => {
+    const { engine } = await roadmap();
+    await edit(engine, PRIYAS_CLAUDE, { pric0000: 'Price: $29 a month.' });
+    await commit(engine, PRIYAS_CLAUDE, 'Set the Team price');
+    await engine.sendBack(waiting(engine)[0]!.id, 1, { takeOut: true }, PRIYA);
+    await edit(engine, PRIYAS_CLAUDE, { pric0000: 'Price: 2,400 a month.' });
+    vi.advanceTimersByTime(3 * 60_000);
+    expect(tick(engine, 'pric0000', PRIYA)).toEqual(LIKE_ANY);
+  });
+
+  it('is remembered through a restart, and forgotten with the change', async () => {
+    const notebook = await refused(PRIYA);
+    const engine = await reopened(notebook);
+    expect(tick(engine, 'pric0000', PRIYA)).toEqual(REFUSED);
+    // Claude puts the line back as it was, and later changes it anew.
+    await edit(engine, PRIYAS_CLAUDE, { pric0000: 'Price: 999 a month.' });
+    expect(engine.pending(PRIYA)).toEqual([]);
+    await edit(engine, PRIYAS_CLAUDE, { pric0000: 'Price: 1,099 a month.' });
+    vi.advanceTimersByTime(3 * 60_000);
+    expect(tick(engine, 'pric0000', PRIYA)).toEqual(LIKE_ANY);
   });
 });
 

@@ -8,8 +8,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { auditText } from '../src/audit';
 import { LayoutChanges, SectionChanges } from '../src/components/ReviewChanges';
-import { notebookNews } from '../src/news';
-import { alike, alsoBy, askerOnHome, asks, changeLook, cutsText, folded, holdsText, keepRule, linksIn, noteReadBy, onlyCuts, opensSafely, pieces, ruleHere, toReview, waitingForYou, waitsLine, whoCanReview, wouldWait, youMayAnswer } from '../src/review';
+import { alike, alsoBy, askerOnHome, asks, changeLook, cutsText, folded, holdsText, keepRule, linksIn, noteReadBy, onlyCuts, opensSafely, pieces, ruleHere, sentBackLine, toReview, uncommittedIn, uncommittedOn, waitingForYou, waitsLine, whoCanReview, wouldWait, youMayAnswer } from '../src/review';
+import { Face } from '../src/ui/Marks';
 import { tabNamed } from '../src/ui/Settings';
 
 const KARAN = { kind: 'person' as const, name: 'Karan Bhutak', id: '583231' };
@@ -102,6 +102,39 @@ describe('asking for a review', () => {
   });
 });
 
+describe('what is uncommitted while a commit waits (0.13.1)', () => {
+  const change = (over: Partial<PendingChange> = {}) => ({ section: 'plan', key: 'a', held: false, included: true, ...over }) as PendingChange;
+
+  it('is one number, in the notebook and on its card: what waits is told of as that commit', () => {
+    const pending = [change(), change({ key: 'b' }), change({ key: 'c', held: true }), change({ key: 'd', held: true, newer: true })];
+    expect(uncommittedIn({ pending }).map(({ key }) => key)).toEqual(['a', 'b']);
+    const card = (summary?: Partial<NotebookSummary>) => ({ summary: summary as NotebookSummary | undefined });
+    expect(uncommittedOn(card({ uncommitted: 4, waiting: [{ count: 2 }] as WaitingBrief[] }))).toBe(2);
+    expect(uncommittedOn(card({ uncommitted: 4 }))).toBe(4);
+    expect(uncommittedOn(card())).toBe(0);
+  });
+
+  it('says why changes that were sent back aren’t ticked, until they are', () => {
+    const back = change({ sentBack: true, included: false });
+    expect(sentBackLine([back])).toBe('Sent back, so it starts unticked');
+    expect(sentBackLine([back, back])).toBe('Sent back, so they start unticked');
+    expect(sentBackLine([back, change()])).toBe('1 of these was sent back, so it starts unticked');
+    expect(sentBackLine([back, back, change()])).toBe('2 of these were sent back, so they start unticked');
+    expect(sentBackLine([change({ sentBack: true }), change()])).toBeUndefined();
+    expect(sentBackLine([])).toBeUndefined();
+  });
+});
+
+describe('a face', () => {
+  it('is someone’s GitHub picture by their login or their number, and an AI’s mark whatever its number', () => {
+    const drawn = (face: Parameters<typeof Face>[0]) => renderToStaticMarkup(<Face {...face} />);
+    expect(drawn({ name: 'Priya Shah', login: 'priya' })).toContain('https://avatars.githubusercontent.com/priya?s=96');
+    expect(drawn({ name: 'Priya Shah', id: PRIYA.id })).toContain('https://avatars.githubusercontent.com/u/9001?s=96');
+    expect(drawn({ name: 'Priya Shah' })).toMatch(/>P<\/span>$/);
+    expect(drawn({ name: 'Claude', agent: true, id: PRIYA.id })).not.toContain('avatars');
+  });
+});
+
 describe('the words for a waiting commit', () => {
   it('say who asks, for what, with whom, and what it cuts', () => {
     expect(asks(PRIYA, PRIYA.id)).toEqual({ who: 'You', asks: 'asked' });
@@ -138,21 +171,16 @@ describe('the words for a waiting commit', () => {
     expect(noteReadBy({ ...N8N, name: 'n8n (Acme)' }, KARAN.id)).toBe('n8n reads this on its next call.');
   });
 
-  it('are in the bell, for you alone, with what came back to you', () => {
-    const info = { person: { name: 'Priya Shah', email: '', id: PRIYA.id }, level: 'edit', sections: [], commits: [], pending: [], waiting: [waiting({ yours: true })], sentBack: [{ id: 'rback0', message: 'Set the Team price', by: CLAUDE, from: KARAN, note: 'Use rupees, not dollars.\nAnd round it.', at: NOW }] } as unknown as RepoInfo;
-    expect(notebookNews(info, 'acme/roadmap', null, NOW, undefined).items.map((item) => item.text)).toEqual(['Claude asks to commit “Set the Team price”', 'Karan Bhutak sent back Claude’s commit “Set the Team price”: “Use rupees, not dollars.”']);
-    // Under the rule it is a reviewer's, not Priya's, to answer.
-    const ruled = notebookNews(info, 'acme/roadmap', null, NOW, undefined, 'ais');
-    expect(ruled.items).toHaveLength(1);
-    expect(ruled.actions).toEqual([{ label: 'See what came back', to: { page: 'review', id: 'acme/roadmap', review: 'rback0' } }]);
-  });
-
   it('are in the audit log', () => {
     const entry = (over: Partial<AuditEntry>) => ({ id: 1, at: NOW, who: { kind: 'person', id: KARAN.id, name: KARAN.name }, name: 'Roadmap', ...over }) as AuditEntry;
     expect(auditText(entry({ what: 'notebook review rule', was: 'none', now: 'ais' }))).toBe('Karan Bhutak changed whose commits need review in Roadmap to AIs’, was nobody’s.');
     expect(auditText(entry({ what: 'notebook review rule', was: 'ais', now: 'everyone' }), KARAN.id)).toBe('You changed whose commits need review in Roadmap to everyone’s, was AIs’.');
     expect(auditText(entry({ what: 'commit approved', commit: { message: 'Set the Team price', by: 'Claude (Priya Shah)', number: 13 } }))).toBe('Karan Bhutak approved “Set the Team price” by Claude (Priya Shah) in Roadmap as #13.');
     expect(auditText(entry({ what: 'commit sent back', commit: { message: 'Set the Team price', by: 'Priya Shah', note: 'Use rupees' } }))).toBe('Karan Bhutak sent back “Set the Team price” by Priya Shah in Roadmap: “Use rupees”.');
+    // A note that ends its own sentence gets no second full stop (0.13.1).
+    for (const note of ['Use rupees.', 'In dollars?', 'Use rupees, not dollars, and say why the …']) {
+      expect(auditText(entry({ what: 'commit sent back', commit: { message: 'Set the Team price', by: 'Priya Shah', note } }))).toBe(`Karan Bhutak sent back “Set the Team price” by Priya Shah in Roadmap: “${note}”`);
+    }
   });
 });
 

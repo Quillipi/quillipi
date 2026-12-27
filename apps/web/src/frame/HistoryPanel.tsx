@@ -47,10 +47,11 @@ import { saveOpenSections } from '../editor/sync';
 import { cn } from '../lib/cn';
 import { aiParts, aisIn, creditOf, isYou, listed, madeBy, othersThan, ownerOf } from '../makers';
 import { plural } from '../news';
-import { alsoBy, asks, cutsText, holdsText, waitsLine, wouldWait } from '../review';
+import { alsoBy, asks, cutsText, holdsText, sentBackLine, uncommittedIn, waitsLine, wouldWait } from '../review';
 import { folderName } from './NotebookTree';
 import { follow } from './Rail';
 import { href, navigate, useRoute } from '../router';
+import { openAtBlock } from '../show-block';
 import { cardAt } from '../spaces';
 import { useApp, useLevel, useReviewRule, useShelf, useWaitingForYou } from '../store';
 import { Button, ButtonLink } from '../ui/Button';
@@ -313,7 +314,6 @@ function WaitingGroup({ title, count, strong = false, children }: { title: strin
  * its paragraphs changed since.
  */
 function WaitingCard({ waiting, me, notebook, may }: { waiting: WaitingCommit; me?: string; notebook: string; may: boolean }) {
-  const login = useShelf((state) => state.me?.login);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const { who, asks: verb } = asks(waiting.by, me);
@@ -329,7 +329,7 @@ function WaitingCard({ waiting, me, notebook, may }: { waiting: WaitingCommit; m
   return (
     <article className={cn('rounded-2xl border p-3', may ? 'border-agent-mark/25 bg-agent-soft/60' : 'border-border bg-background')}>
       <div className="flex items-start gap-2 text-[13px] leading-snug">
-        <Face name={waiting.by.name} agent={agent} login={who === 'You' ? login : undefined} size={22} className="mt-px ring-0" />
+        <Face name={waiting.by.name} agent={agent} id={waiting.by.id} size={22} className="mt-px ring-0" />
         <p className="min-w-0 break-words">
           <strong className={cn('font-semibold', agent && 'text-agent')}>{who}</strong> {verb} to commit “{firstLine(waiting.message)}”
           <span className="mt-0.5 block text-[12.5px] text-muted-foreground">
@@ -413,7 +413,6 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
   const { title, folder } = useTitles(info);
   const focus = useApp((state) => state.commitFocus);
   const infoAt = useApp((state) => state.infoAt);
-  const login = useShelf((state) => state.me?.login);
   const rule = useReviewRule();
   const me = info.person.id;
   const locked = (change: PendingChange) => !rights.writes || (change.others === true && !rights.review);
@@ -427,7 +426,7 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
   const [expanded, setExpanded] = useState<string[]>([]);
   /** The AI whose changes the undo card is open for, by name. */
   const [undoing, setUndoing] = useState<string>();
-  const changes = info.pending.filter((change) => !change.held);
+  const changes = uncommittedIn(info);
   const included = changes.filter((change) => change.included);
   const waits = rule !== undefined && wouldWait(included, info.level, rule);
   const order = useMemo(() => new Map(info.sections.map((section, index) => [section.id, index])), [info.sections]);
@@ -436,7 +435,7 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
   // You first, then other people and then each AI, by name; inside, sections in the notebook's order, with the changes that have no section of their own last.
   const owners = useMemo(() => {
     const found = new Map<string, { owner: Maker; sections: Map<string, PendingChange[]> }>();
-    for (const change of info.pending.filter((pending) => !pending.held)) {
+    for (const change of uncommittedIn(info)) {
       const owner = ownerOf(change);
       const key = `${owner.kind}:${owner.id ?? ''}:${owner.name}`;
       const entry = found.get(key) ?? { owner, sections: new Map<string, PendingChange[]>() };
@@ -550,7 +549,7 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
                           label={`Include ${owner.kind === 'person' && you ? 'your' : `${owner.name}’s`} changes in the commit`}
                           onChange={(value) => include(tickable, value)}
                         />
-                        <Face name={owner.kind === 'person' && you ? info.person.name : owner.name} agent={owner.kind === 'agent'} login={owner.kind === 'person' && you ? login : undefined} size={20} className="mr-0.5 ring-0" />
+                        <Face name={owner.kind === 'person' && you ? info.person.name : owner.name} agent={owner.kind === 'agent'} id={owner.id} size={20} className="mr-0.5 ring-0" />
                         <span title={owner.kind === 'agent' ? owner.name : undefined} className={cn('min-w-0 flex-1 truncate text-[13px] font-semibold', owner.kind === 'agent' && 'text-agent')}>
                           {parts.app}
                         </span>
@@ -579,6 +578,7 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
                         </p>
                       )}
                       {parts.person && !working && !idle && <p className="truncate pb-1 pl-[42px] text-[12px] text-muted-foreground">for {parts.person}</p>}
+                      {sentBackLine(list) && <p className="pb-1 pl-[42px] text-[12px] leading-snug text-muted-foreground">{sentBackLine(list)}</p>}
                       {rights.writes && !tickable.length && <p className="pb-1 pl-[42px] text-[12px] leading-snug text-muted-foreground">Someone who can review this notebook commits these, or undoes them.</p>}
                       {undoing === owner.name && (
                         <UndoCard
@@ -731,10 +731,8 @@ function SectionChanges({
   }, [section, keys]);
 
   const show = (change: PendingChange) => {
-    const id = change.key.replace(/^removed:/, '');
     useApp.getState().viewCommit(undefined);
-    navigate({ page: 'section', id: notebook, section });
-    window.dispatchEvent(new CustomEvent('inklog:show-block', { detail: { section, id } }));
+    openAtBlock(notebook, section, change.key.replace(/^removed:/, ''));
   };
 
   return (
@@ -750,6 +748,7 @@ function SectionChanges({
               <span className="sr-only">{kind.label}:</span>
               <span className={cn('min-w-0 flex-1 truncate', change.change === 'removed' && 'text-muted-foreground line-through', !change.included && 'opacity-55')}>{block ? snippet(block) : kind.label}</span>
               <WithOthers owner={owner} makers={change.makers} />
+              {change.sentBack && <span className="shrink-0 rounded-md bg-secondary px-1.5 text-[11px] leading-[18px] text-muted-foreground">Sent back</span>}
             </button>
           </li>
         );
@@ -980,6 +979,7 @@ function Timeline({
     .filter(({ commit }) => (filter === 'mine' ? !commit.agent : filter === 'ai' ? Boolean(commit.agent) : filter === 'section' ? (inSection?.has(commit.oid) ?? false) : true))
     .filter(({ commit }) => !words || commit.message.toLowerCase().includes(words) || `#${commit.number}` === words || [commit.agent ?? '', ...(commit.coAgents ?? []), ...(commit.coAuthors ?? []), commit.reviewedBy ?? ''].some((name) => name.toLowerCase().includes(words)));
   const shown = rows.slice(0, limit);
+  const uncommitted = uncommittedIn(info).length;
   const now = Date.now();
   let day = '';
 
@@ -991,9 +991,9 @@ function Timeline({
             <Line kind="wet" from="middle" />
             <span className="pr-2 text-right text-[11px] font-medium text-faint">Now</span>
             <span className="relative z-10 grid place-items-center bg-[#fbfafd] py-0.5">
-              <Drop size={14} className={cn(!info.pending.length && 'opacity-40 grayscale')} />
+              <Drop size={14} className={cn(!uncommitted && 'opacity-40 grayscale')} />
             </span>
-            <span className="truncate pl-2 text-[12.5px] text-muted-foreground">{info.pending.length ? plural(info.pending.length, 'uncommitted change') : 'Nothing uncommitted'}</span>
+            <span className="truncate pl-2 text-[12.5px] text-muted-foreground">{uncommitted ? plural(uncommitted, 'uncommitted change') : 'Nothing uncommitted'}</span>
           </li>
           {/* The newest next to Now, as the commits under them go. */}
           {[...(info.waiting ?? [])].reverse().map((waiting) => {

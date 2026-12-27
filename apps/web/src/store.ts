@@ -11,20 +11,21 @@ import {
   type Me,
   type NotebookCard,
   type Org,
-  type PeopleNews,
   type RepoInfo,
   type ReviewRule,
-  type RightsChange,
   type Updates,
   type WaitingCommit,
   type WaitingInvite,
   can,
+  type InboxNow,
+  type Letter,
 } from '@inklog/core';
 import type { Closed } from './api';
 import { useMemo } from 'react';
 import { create } from 'zustand';
 import { api } from './api';
 import type { SaveState } from './editor/sync';
+import { type InboxItem, countOf, waitsForYou } from './inbox';
 import { keepRule, ruleHere, waitingForYou } from './review';
 import { cardAt } from './spaces';
 import { type Heading, moveTab } from './tree/model';
@@ -252,8 +253,6 @@ interface ShelfState {
   firstAi?: string;
   /** A copy's update check, for Get started's Turn on updates; missing where there is no step. */
   updates?: Updates;
-  /** AIs that connected and keys made since the last visit, for the bell (since 0.7.4). */
-  rights: RightsChange[];
   /** The New notebook dialog, opened from the rail, Home, the switcher and the New tile. */
   creating: boolean;
   /** The organizations you are in (since 0.9.0), by name, kept live by the library's connection. */
@@ -261,10 +260,10 @@ interface ShelfState {
   /** Make an organization's dialog, opened from the space switcher; and a notebook being moved to another space. */
   makingOrg: boolean;
   moving?: NotebookCard;
-  /** Invites waiting for you to organizations you aren't in yet (since 0.9.1), from Home's data. */
+  /** Invites waiting for you to organizations you aren't in yet (since 0.9.1), kept live since 0.13.1. */
   invites: WaitingInvite[];
-  /** Who joined or left an organization you manage since your last visit, for the bell (since 0.9.1). */
-  people: PeopleNews[];
+  /** Your Inbox's newest letters (since 0.13.1), kept live by the library's connection; missing until it has told of them. */
+  inbox?: InboxNow;
   /** How many of your AI apps and keys can use the notebooks, for an organization's Connect your AI card (since 0.9.1). */
   ais?: number;
   /** The organization whose Invite dialog is open, from its Home or People (since 0.9.1). */
@@ -292,6 +291,8 @@ interface ShelfState {
   setInviting(org?: Org): void;
   setClosed(closed?: Closed): void;
   setDeleted(items: DeletedItem[]): void;
+  setInbox(inbox: InboxNow): void;
+  setInvites(invites: WaitingInvite[]): void;
   /** One item gone from Recently deleted, restored or erased, or one more come into it. */
   dropDeleted(id: string): void;
   addDeleted(item: DeletedItem): void;
@@ -304,14 +305,12 @@ export const useShelf = create<ShelfState>()((set) => ({
   loaded: false,
   homeLoaded: false,
   aiConnected: false,
-  rights: [],
   creating: false,
   orgs: [],
   makingOrg: false,
   invites: [],
-  people: [],
   deleted: [],
-  setHome: ({ me, cards, lastVisit, default: fallback, aiConnected, firstAi, updates, rights, orgs, invites, people, ais, deleted }) =>
+  setHome: ({ me, cards, lastVisit, default: fallback, aiConnected, firstAi, updates, orgs, invites, inbox, ais, deleted }) =>
     set({
       me,
       cards: sortCards(cards),
@@ -322,10 +321,9 @@ export const useShelf = create<ShelfState>()((set) => ({
       aiConnected,
       firstAi,
       updates,
-      rights: rights ?? [],
       ...(orgs ? { orgs: sortOrgs(orgs) } : {}),
       invites: invites ?? [],
-      people: people ?? [],
+      inbox,
       ais,
       deleted: deleted ?? [],
     }),
@@ -344,6 +342,8 @@ export const useShelf = create<ShelfState>()((set) => ({
   setInviting: (inviting) => set({ inviting }),
   setClosed: (closed) => set({ closed }),
   setDeleted: (deleted) => set({ deleted }),
+  setInbox: (inbox) => set({ inbox }),
+  setInvites: (invites) => set({ invites }),
   dropDeleted: (id) => set((state) => ({ deleted: state.deleted.filter((item) => item.id !== id) })),
   addDeleted: (item) => set((state) => ({ deleted: [item, ...state.deleted.filter((other) => other.id !== item.id)] })),
   setDeleting: (deleting) => set({ deleting }),
@@ -367,6 +367,37 @@ export function loadHome(): Promise<void> {
     homeLoad = undefined;
   });
   return homeLoad;
+}
+
+const EMPTY_INBOX: InboxNow = { letters: [], unread: 0 };
+
+/**
+ * Your Inbox as the bell and its page draw it (since 0.13.1): what waits for you, from the cards and
+ * your invites, and how much; the newest letters, and how many of all of them are new.
+ */
+export function useInbox(): { waits: InboxItem[]; count: number; letters: Letter[]; unread: number; older: boolean; known: boolean } {
+  const cards = useShelf((state) => state.cards);
+  const orgs = useShelf((state) => state.orgs);
+  const invites = useShelf((state) => state.invites);
+  const me = useShelf((state) => state.me?.id);
+  const inbox = useShelf((state) => state.inbox);
+  const loaded = useShelf((state) => state.loaded);
+  const { letters, unread, older } = inbox ?? EMPTY_INBOX;
+  return useMemo(() => {
+    const waits = waitsForYou(cards, orgs, invites, me, Date.now());
+    return { waits, count: countOf(waits), letters, unread, older: older === true, known: loaded && inbox !== undefined };
+  }, [cards, orgs, invites, me, inbox, loaded]);
+}
+
+/** Marks one of your letters read, or with none named all of them: here at once, and on your other pages when the library has it. */
+export function readLetters(id?: number): void {
+  const { inbox, setInbox } = useShelf.getState();
+  if (inbox) {
+    const letters = inbox.letters.map((letter) => (id === undefined || letter.id === id ? { ...letter, read: true as const } : letter));
+    setInbox({ ...inbox, letters, unread: id === undefined ? 0 : Math.max(0, inbox.unread - 1) });
+  }
+  // Not reached just now: the letter is new again on the next page that opens.
+  api.readLetters(id).catch(() => {});
 }
 
 /** The notebook changed most recently first, as the library sends them. */

@@ -32,13 +32,12 @@ import {
 import { ChevronDown, Lock, Mail, Settings, Users } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useState } from 'react';
 import { api } from '../api';
-import { ROUND_BUTTON } from '../frame/TopBar';
 import { GUEST_LEVEL_CHOICES, LEVEL_CHOICES, MEMBERS_CHOICES, addable, guestUsername, matching, shareText } from '../levels';
 import { cn } from '../lib/cn';
 import { href, navigate, useRoute } from '../router';
 import { addressOf, cardAt, orgOfCard, spacesToMakeIn } from '../spaces';
 import { useApp, useShelf } from '../store';
-import { Button } from '../ui/Button';
+import { Button, ROUND_BUTTON } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
 import { Face } from '../ui/Marks';
 import { type MenuItem, MenuButton } from '../ui/Menu';

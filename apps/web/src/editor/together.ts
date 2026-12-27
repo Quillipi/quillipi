@@ -5,13 +5,13 @@
  * them; and this page's own cursor goes out as it moves, while someone else is there to see it.
  * Since 0.12.1 (step T5b) their pointers show on its drawings (Pointers.tsx), and AIs are in it too:
  * each one's edit comes in word by word behind its cursor (ai-writing.ts), which then stays where it
- * last wrote while it is at work in this section (core/ai-here.ts).
+ * stopped while it is at work in this section (core/ai-here.ts), whatever others write around it.
  *
  * A paragraph waits for you while someone else types in it: until WAIT_MS after the last of their
  * typing or live words, and for as long as their live words show in it, unless you are typing in it
  * too, when neither waits and the saves merge. So does a drawing someone has open.
  */
-import { type AgentActor, CARET_EVERY_MS, type Caret, type HereEntry, type Person, type Pointing, type Spot, WAIT_MS, aiChatId, nextChange, orgWhose } from '@inklog/core';
+import { type AgentActor, type AiNow, CARET_EVERY_MS, type Caret, type HereEntry, type Person, type Pointing, type Spot, WAIT_MS, aiChatId, nextChange, orgWhose } from '@inklog/core';
 import type { Editor } from '@tiptap/core';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import type { Live, LiveEvent } from '../api';
@@ -33,8 +33,8 @@ export class TogetherInSection {
   private pointers = new Map<string, Pointing>();
   /** Blocks others are typing in, with whose page and until when they wait. */
   private typing = new Map<string, { from: string; until: number }>();
-  /** Where each AI wrote last in an edit that came in here, by its chat, and until when its cursor shows there by itself. */
-  private wrote = new Map<string, { name: string; until: number; spot: Spot }>();
+  /** The AIs whose last edit came in here, by their chat, and until when each one's cursor shows by itself. */
+  private wrote = new Map<string, { name: string; until: number }>();
   private timer?: ReturnType<typeof setTimeout>;
   private lastCaret = 0;
   private caretTimer?: ReturnType<typeof setTimeout>;
@@ -107,10 +107,14 @@ export class TogetherInSection {
     const of = actor.org ? { id: orgWhose(actor.org.id), name: actor.org.name } : actor.person?.id ? { id: actor.person.id, name: actor.person.name } : undefined;
     const name = aiShort(aiCalled(actor.agent, of, this.me()?.id));
     const spot = cursorAt(blocks, Infinity);
-    if (spot) this.wrote.set(id, { name, until: at + Math.max(NEWS_MS, writesFor(blocks)), spot });
+    if (spot) this.wrote.set(id, { name, until: at + Math.max(NEWS_MS, writesFor(blocks)) });
     aiComesIn(id, at + writesFor(blocks));
+    const { writing, stops } = togetherIn(state);
     // Its last edit's words that hadn't come in yet show at once.
-    showTogether(this.editor, { writing: [...togetherIn(state).writing.filter((edit) => edit.id !== id), ...(blocks.length ? [{ id, at, blocks }] : [])] });
+    showTogether(this.editor, {
+      writing: [...writing.filter((edit) => edit.id !== id), ...(blocks.length ? [{ id, at, blocks }] : [])],
+      ...(spot ? { stops: new Map(stops).set(id, spot) } : {}),
+    });
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(AI_WROTE_EVENT, { detail: { name, blocks: Math.max(1, blocks.length) } satisfies AiWrote }));
     this.publish();
   }
@@ -186,7 +190,8 @@ export class TogetherInSection {
       const entry = who.get(from);
       if (entry && posOf(state.doc, caret.head) !== undefined) carets.push({ from, name: entry.person.name, colour: colourOf(entry), active: entry.active, caret });
     }
-    carets.push(...this.aiCarets(now));
+    const stops = this.stopsHere(now);
+    carets.push(...this.aiCarets(now, stops));
     const waiting = new Map<string, WaitingBlock>();
     for (const [block, typing] of this.typing) {
       if (typing.until <= now) {
@@ -203,8 +208,8 @@ export class TogetherInSection {
     }
     // Only a real change is dispatched, since each has every cursor and tag measured again (Carets.tsx).
     const shown = togetherIn(state);
-    const next = { carets, waiting: [...waiting.values()], writing: shown.writing.filter((edit) => now < edit.at + writesFor(edit.blocks) + GLOWS_MS) };
-    const changed = JSON.stringify([next.carets, next.waiting]) !== JSON.stringify([shown.carets, shown.waiting]) || next.writing.length !== shown.writing.length;
+    const next = { carets, waiting: [...waiting.values()], writing: shown.writing.filter((edit) => now < edit.at + writesFor(edit.blocks) + GLOWS_MS), stops };
+    const changed = JSON.stringify([next.carets, next.waiting]) !== JSON.stringify([shown.carets, shown.waiting]) || next.writing.length !== shown.writing.length || stops !== shown.stops;
     if (changed) showTogether(this.editor, next);
     this.showPointers(who);
     this.seek(carets, now);
@@ -221,27 +226,42 @@ export class TogetherInSection {
     if (times.length) this.timer = setTimeout(() => this.publish(), Math.max(50, Math.min(...times) - now + 20));
   }
 
+  /** The AIs at work here whose last words are in this section too, so each has a cursor. */
+  private aisWriting(now: number): AiNow[] {
+    return aisHere(now).filter((ai) => ai.section === this.section && ai.wrote?.section === this.section);
+  }
+
   /**
-   * The AIs' cursors here: each where it last wrote in this section, while its latest call was here too.
-   * One whose edit just came in has its cursor at once, before the notebook's info says it is here.
+   * Where each AI stopped (since 0.13.1): where its edit came in here, or for one that wrote before this
+   * page had the section open, where the room says it did. From then on the page keeps it (presence.ts).
    */
-  private aiCarets(now: number): TheirCaret[] {
+  private stopsHere(now: number): ReadonlyMap<string, Spot> {
+    const { stops } = togetherIn(this.editor.state);
+    const index = blockIndex(this.editor.state.doc);
+    const heard = this.aisWriting(now).flatMap(({ id, wrote }): [string, Spot][] => {
+      const { block, at } = wrote!;
+      const node = index.get(block)?.node;
+      if (!node || stops.get(id)?.block === block) return [];
+      return [[id, { block, offset: node.isTextblock && at !== undefined ? 1 + at : endOf(node) }]];
+    });
+    return heard.length ? new Map([...stops, ...heard]) : stops;
+  }
+
+  /**
+   * The AIs' cursors here: each where it stopped, while its latest call was in this section too. One
+   * whose edit just came in has its cursor at once, before the notebook's info says it is here.
+   */
+  private aiCarets(now: number, stops: ReadonlyMap<string, Spot>): TheirCaret[] {
     const { doc } = this.editor.state;
-    const caret = (from: string, name: string, active: boolean, spot: Spot): TheirCaret[] =>
-      posOf(doc, spot) === undefined ? [] : [{ from, name, colour: AI_COLOUR, active, caret: { anchor: spot, head: spot }, ai: true }];
-    const all = aisHere(now).filter((ai) => ai.section === this.section && ai.wrote?.section === this.section);
+    const caret = (from: string, name: string, active: boolean): TheirCaret[] => {
+      const spot = stops.get(from);
+      return !spot || posOf(doc, spot) === undefined ? [] : [{ from, name, colour: AI_COLOUR, active, caret: { anchor: spot, head: spot }, ai: true }];
+    };
+    const all = this.aisWriting(now);
     // Of an AI's chats, one that has gone quiet has no cursor beside another that called since.
     const here = all.filter((ai) => !ai.faded || !all.some((other) => other.name === ai.name && other.quiet < ai.quiet));
     const coming = [...this.wrote].filter(([id, edit]) => now < edit.until && !here.some((ai) => ai.id === id));
-    return [
-      ...here.flatMap((ai) => {
-        const block = ai.wrote!.block;
-        const seen = this.wrote.get(ai.id)?.spot;
-        const node = blockIndex(doc).get(block)?.node;
-        return node ? caret(ai.id, ai.name, !ai.faded, seen?.block === block ? seen : { block, offset: endOf(node) }) : [];
-      }),
-      ...coming.flatMap(([id, { name, spot }]) => caret(id, name, true, spot)),
-    ];
+    return [...here.flatMap((ai) => caret(ai.id, ai.name, !ai.faded)), ...coming.flatMap(([id, { name }]) => caret(id, name, true))];
   }
 
   /** An AI's edit is coming in now, so its cursor moves by itself (Carets.tsx). */

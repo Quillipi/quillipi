@@ -16,11 +16,16 @@ import { type Route, orgOf } from './router';
 /** The space you are in: yours, or an organization you are in. */
 export type Here = { kind: 'person' } | { kind: 'org'; org: Org };
 
-/** The space a route is in; on a page that spans every space, `last`, the organization's address you were in last. */
+/** The space a route is in; on a page that spans every space, Agents or the Inbox, `last`, the organization's address you were in last. */
 export function spaceHere(route: Route, orgs: readonly Org[], last?: string): Here {
-  const slug = route.page === 'agents' ? last : orgOf(route);
+  const slug = spansSpaces(route) ? last : orgOf(route);
   const org = slug ? orgs.find((each) => each.slug === slug) : undefined;
   return org ? { kind: 'org', org } : { kind: 'person' };
+}
+
+/** Whether a page is about every space at once, so it keeps the one you were in. */
+export function spansSpaces(route: Route): boolean {
+  return route.page === 'agents' || route.page === 'inbox';
 }
 
 /** A notebook's address: `inklog`, or `acme/roadmap`. A card from before 0.9.0 has none, and is named by its room. */

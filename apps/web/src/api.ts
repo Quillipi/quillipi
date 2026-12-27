@@ -49,6 +49,9 @@ import {
   type ServerMessage,
   type UndoPlan,
   type Updates,
+  type InboxTab,
+  type Letter,
+  type WaitingInvite,
 } from '@inklog/core';
 import { drafts } from './editor/drafts';
 
@@ -249,6 +252,12 @@ export const api = {
   deleteNotebook: (id: string, name: string) => post<DeletedItem>(`/api/notebooks/${encodeURIComponent(id)}/delete`, { name }),
   /** What you may restore, in every space; and restoring one, by its ID: a notebook's room, or `org:<id>`. */
   deleted: () => request<{ items: DeletedItem[] }>('/api/deleted'),
+  /** What became of an organization that is none of yours, by its address (since 0.13.1): it is refused with why, or as nothing here. */
+  whyNoOrg: (slug: string) => request<never>(`/api/o/${encodeURIComponent(slug)}`),
+  /** The Inbox (since 0.13.1): older letters than every page has, in one tab or all; one read, or with none named all of them; and the invites that wait for you. */
+  letters: ({ before, tab }: { before?: number; tab?: InboxTab }) => request<{ letters: Letter[]; older?: true }>(`/api/inbox?${new URLSearchParams({ ...(before === undefined ? {} : { before: String(before) }), ...(tab ? { tab } : {}) })}`),
+  readLetters: (id?: number) => post<{ ok: true }>('/api/inbox/read', id === undefined ? {} : { id }),
+  invites: () => request<{ invites: WaitingInvite[] }>('/api/invites'),
   restore: (id: string) => post<Restored>(`/api/deleted/${encodeURIComponent(id)}/restore`, {}),
   /** Its backup to GitHub, tried again at once, for Full access. */
   retryBackup: (id: string) => post<{ text: string }>(`/api/notebooks/${encodeURIComponent(id)}/backup/retry`, {}),

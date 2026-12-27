@@ -87,6 +87,7 @@ import {
   detailsOf,
   type NotebookDetails,
   parseSection,
+  plainOf,
   readInstructions,
   renderInstructions,
   renderLayers,
@@ -110,6 +111,8 @@ import {
   serializeSection,
   slugify,
   stagedBlocks,
+  stillAt,
+  stoppedAt,
   textFingerprint,
   titleCase,
   trimEnds,
@@ -307,6 +310,12 @@ interface LocalState {
   /** How the last of them were answered, for a page still open on one, and the ones sent back, for the people they came back to (since 0.13.0). */
   answered?: AnsweredRecord[];
   sentBack?: SentBackRecord[];
+  /**
+   * Changes that were sent back and not asked for again, by `section block`, with who sent each back
+   * (since 0.13.1): one starts unticked for them, and for everyone else whose commits never wait, so
+   * their next press of Commit doesn't put in the very words that were refused.
+   */
+  refused?: Record<string, string>;
   /** Before 0.13.0, the changes held for review, by section; sealed as waiting commits when the notebook opens. */
   held?: HeldBefore[];
   /** The commit each agent saw on its last visit, by its maker key (by its name before 0.6.0). */
@@ -460,8 +469,8 @@ interface VisitRecord {
   name?: string;
   /** What that call did: every section it named, whether it wrote in them, and when, for its face in the app (since 0.12.1). */
   at?: { sections: string[]; writing: boolean; time: number };
-  /** The block it last wrote in, for its cursor in the page (since 0.12.1). */
-  wrote?: { section: string; block: string };
+  /** The block it last wrote in, for its cursor in the page (since 0.12.1), and how far into its words it stopped (since 0.13.1). */
+  wrote?: { section: string; block: string; at?: number };
   /**
    * For an app's shared visit v0: its last call was a map that handed a new chat a visit. That call
    * was the new chat's, so v0 isn't at work here now for it (since 0.7.3).
@@ -523,8 +532,10 @@ interface Committer {
   asker?: string;
 }
 
-/** A commit that waited for review was answered (since 0.13.0), for the host: an organization's audit log keeps it. */
+/** A commit that waited for review was answered (since 0.13.0), for the host: an organization's audit log keeps it, and whoever asked hears of it in their Inbox (since 0.13.1). */
 export interface AnsweredEvent {
+  /** The commit's name, which its page goes by. */
+  id: string;
   how: Answer;
   message: string;
   /** Who asked, as everyone reads it: a person, or an AI by name, with whom it works for. */
@@ -533,6 +544,14 @@ export interface AnsweredEvent {
   answeredBy: Person;
   number?: number;
   note?: string;
+}
+
+/** A person's words are kept for them, since someone else saved over them (since 0.13.1), for the host: they hear of it in their Inbox. */
+export interface KeptEvent {
+  /** Whose words they are, and whose save it was, by GitHub number. */
+  person: string;
+  by: string;
+  section: { id: string; title: string; block: string };
 }
 
 /** Every section of one commit: their blocks and their files, by section ID. */
@@ -572,7 +591,7 @@ export interface Organized {
   created: string[];
 }
 
-export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answered: [AnsweredEvent] }> {
+export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answered: [AnsweredEvent]; kept: [KeptEvent] }> {
   private sections = new Map<string, SectionState>();
   /** Where each section's file is now, such as `sections/research/pricing.md`. */
   private files = new Map<string, string>();
@@ -1083,7 +1102,9 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
    * (TD10, since 0.8.0). With one person every change is theirs, as before. Someone who can't review
    * the notebook (`review` false, since 0.10.0) takes in only the changes they ticked that they had a
    * hand in, alone or with others, whatever they ticked while they could review; a change made only by
-   * others says so (`others`).
+   * others says so (`others`). One that was sent back starts unticked for whoever refused it and for
+   * those who can review it, until it is asked for again (`sentBack`, since 0.13.1); to its writer,
+   * whose commit waits for a reviewer again, it is a change like any other.
    */
   pending(viewer: Person = this.own, review = true, plain = false): PendingChange[] {
     const me = this.personKey(viewer);
@@ -1097,12 +1118,14 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
       const makers = this.makerKeys(section, key);
       const working = this.workingFor(section, key, makers, now);
       const idle = working === undefined ? this.idleFor(section, key, makers, now) : undefined;
-      const theirs = this.theirsAlone(makers, me) && working === undefined;
-      const yours = makers.some((maker) => this.personOf(maker) === me);
       const waiting = this.waitsIn(waits, section, key);
+      const refusedBy = waiting ? undefined : this.state.refused?.[slotOf(section, key)];
+      const sentBack = refusedBy !== undefined && (review || refusedBy === me);
+      const theirs = this.theirsAlone(makers, me) && working === undefined && !sentBack;
+      const yours = makers.some((maker) => this.personOf(maker) === me);
       const included = !waiting && !leftOut.has(full) && (theirs || (ticked.has(full) && (review || yours)));
       const held = waiting ? { held: true, waits: waiting.id, ...(this.newerThan(waiting, slotOf(section, key)) ? { newer: true as const } : {}) } : { held: false };
-      changes.push({ section, key, change, ...this.made(makers, plain ? undefined : me), ...held, included, ...(working === undefined ? {} : { working }), ...(idle === undefined ? {} : { idle }), ...(yours ? {} : { others: true as const }) });
+      changes.push({ section, key, change, ...this.made(makers, plain ? undefined : me), ...held, included, ...(working === undefined ? {} : { working }), ...(idle === undefined ? {} : { idle }), ...(yours ? {} : { others: true as const }), ...(sentBack ? { sentBack: true as const } : {}) });
     };
     for (const id of this.allSectionIds()) {
       const diff = diffBlocks(this.headSections.get(id) ?? [], this.sections.get(id)?.blocks ?? []);
@@ -1436,6 +1459,11 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
     const same = (kept: ConflictRecord) => kept.section === record.section && kept.block === record.block && kept.by === record.by && (kept.for ?? this.ownKey) === record.for;
     this.keepConflicts([...(this.state.conflicts ?? []).filter((kept) => !same(kept)), record]);
     if (isAi(record.by)) this.tell(record.by, { what: record.how, section: record.section, blocks: [record.block], ...(record.savedBy ? { by: record.savedBy } : {}) });
+    const [person, by] = [personIdOf(record.by), record.savedBy && personIdOf(record.savedBy)];
+    if (person && by && person !== by) {
+      const title = sectionTitle(this.sections.get(record.section)?.blocks ?? []) || record.section;
+      this.emit('kept', { person, by, section: { id: record.section, title, block: record.block } });
+    }
   }
 
   /** The kept versions not yet 30 days old. */
@@ -1626,8 +1654,9 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
 
   /**
    * Includes or leaves out one change from a person's next commit (by default the own person's).
-   * Ticking a change that isn't theirs to take by default, someone else's or an AI's still at work, is
-   * remembered until someone else changes it again (since 0.8.0 for others' changes). Someone who
+   * Ticking a change that isn't theirs to take by default, someone else's, an AI's still at work or
+   * one that was sent back, is remembered until someone else changes it again (since 0.8.0 for others'
+   * changes). Someone who
    * can't review the notebook (`review` false, since 0.10.0) can tick only a change they made, alone
    * or with others: committing other people's work is for those who can review.
    */
@@ -1641,7 +1670,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
     if (included) {
       leftOut.delete(full);
       // A change that isn't theirs to take by default is taken only while they keep it ticked.
-      if (change && (change.working !== undefined || !this.theirsAlone(this.makerKeys(section, key), me))) ticked.add(full);
+      if (change && (change.working !== undefined || change.sentBack || !this.theirsAlone(this.makerKeys(section, key), me))) ticked.add(full);
     } else {
       leftOut.add(full);
       ticked.delete(full);
@@ -2077,12 +2106,22 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
    * changed (since 0.12.1). Said as its change goes out, since its call may go on for a while, as with
    * a commit, before noteWhere hears of it.
    */
-  private noteWriting(key: string, section: string, block: string | undefined, now: number): void {
+  private noteWriting(key: string, section: string, last: { block: string; at?: number | undefined } | undefined, now: number): void {
     const record = this.state.visits?.[key];
     if (!record) return;
     record.where = section;
     record.at = { sections: [section], writing: true, time: now };
-    if (block !== undefined) record.wrote = { section, block };
+    if (last) record.wrote = { section, block: last.block, ...(last.at === undefined ? {} : { at: last.at }) };
+  }
+
+  /** The other AI chats' cursors stay where each stopped, though `by` changed the words around them (since 0.13.1). */
+  private keepPlaces(section: string, before: readonly Block[], after: readonly Block[], changes: ReadonlyMap<string, unknown>, by: string): void {
+    for (const [key, record] of Object.entries(this.state.visits ?? {})) {
+      const { wrote } = record;
+      if (key === by || wrote?.section !== section || wrote.at === undefined || !changes.has(wrote.block)) continue;
+      const [was, now] = [before, after].map((blocks) => blocks.find((block) => block.id === wrote.block)).map((block) => block && plainOf(block));
+      if (was !== undefined && now !== undefined) record.wrote = { ...wrote, at: stillAt(was, now, wrote.at) };
+    }
   }
 
   /** Notes the sections an AI chat's call named: the last for 'here now', and all, with whether it wrote in them, for its face in the app (since 0.12.1). */
@@ -3446,7 +3485,9 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
    * Sends a waiting commit back with a note (by default the own person does). Its changes stay in the
    * text, uncommitted, for whoever asked to fix and ask again; with `takeOut` they go back to the last
    * commit, but for blocks someone changed again since, which stay as they are: how many is returned.
-   * The person it comes back to reads the note in History, and an AI in its next reply.
+   * The person it comes back to reads the note in History, and an AI in its next reply. What stays in
+   * the text starts unticked for whoever refused it (since 0.13.1), but for blocks a person wrote in
+   * since it was asked: those words are theirs, and nobody refused them.
    */
   async sendBack(id: string, version?: number, { note = '', takeOut = false }: { note?: string; takeOut?: boolean } = {}, by?: Person): Promise<{ kept: number }> {
     const actor = personActor(by);
@@ -3455,9 +3496,12 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
     const staged = this.unsealed(record);
     // The folders, the order and the instructions go back whole, so only while nobody changed them since.
     const whole = new Set([LAYOUT_KEY, INSTRUCTIONS_KEY].filter((slot) => record.parts[slot] && !this.newerThan(record, slot)));
+    const refused = slotsOf(record).filter((slot) => !(this.newerThan(record, slot) && isPerson(this.makerKeys(...splitKey(slot)).at(-1)!)));
     this.leaveWaiting(record, 'sent-back', me, { ...(note ? { note } : {}), ...(takeOut ? { out: true } : {}) });
     const kept = takeOut ? await this.takeOut(staged, whole, actor, record.by) : 0;
     if (takeOut) this.forgetCalls([record.by, ...record.makers]);
+    const left = new Set(this.pending(by).map((change) => slotOf(change.section, change.key)));
+    for (const slot of refused) if (left.has(slot)) this.state.refused = { ...this.state.refused, [slot]: me };
     const person = this.personOf(record.by);
     if (isPerson(person) && person !== me) {
       const { message, by: asker, agent } = record;
@@ -3592,7 +3636,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
     const person = this.personDetails(by);
     if (isPerson(by) && person) {
       const number = this.commits.find((commit) => commit.oid === oid)?.number;
-      this.emit('answered', { how, message, by: this.askerOf(record, undefined), answeredBy: { ...person }, ...(number ? { number } : {}), ...(note ? { note } : {}) });
+      this.emit('answered', { id, how, message, by: this.askerOf(record, undefined), answeredBy: { ...person }, ...(number ? { number } : {}), ...(note ? { note } : {}) });
     }
     this.repoChanged();
   }
@@ -3814,9 +3858,18 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
     this.repoChanged();
   }
 
-  /** Blocks were asked for again, or committed: a commit sent back that changed any of them has been seen to. */
+  /** Blocks were asked for again, or committed: a commit sent back that changed any of them has been seen to, and they are refused no more. */
   private seenTo(slots: ReadonlySet<string>): void {
     this.keepSentBack((back) => !back.slots.some((slot) => slots.has(slot)));
+    this.keepRefused((slot) => !slots.has(slot));
+  }
+
+  /** Which changes that were sent back still count as refused, by `section block` (since 0.13.1). */
+  private keepRefused(keep: (slot: string) => boolean): void {
+    if (!this.state.refused) return;
+    const kept = Object.entries(this.state.refused).filter(([slot]) => keep(slot));
+    if (kept.length) this.state.refused = Object.fromEntries(kept);
+    else delete this.state.refused;
   }
 
   /** What a commit does to the folders and order, a line for each thing, for its review page. */
@@ -4148,6 +4201,8 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
     const pending = new Set(this.pending().map((change) => `${change.section} ${change.key}`));
     this.state.leftOut = keepEach(this.state.leftOut, (keys) => keys.filter((key) => pending.has(key)));
     this.state.tickedBy = keepEach(this.state.tickedBy, (keys) => keys.filter((key) => pending.has(key)));
+    const slots = new Set([...pending].map((full) => slotOf(...splitKey(full))));
+    this.keepRefused((slot) => slots.has(slot));
     for (const [section, makers] of Object.entries(this.state.makers)) {
       for (const blockId of Object.keys(makers)) {
         if (!pending.has(`${section} ${blockId}`) && !pending.has(`${section} ${removalKey(blockId)}`)) this.forgetChanges(`${section} ${blockId}`);
@@ -4243,8 +4298,10 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
     if (actor.kind === 'agent') {
       this.useBlocks(connectionKey(key), changed.length, now);
       for (const blockId of changed) this.watchReverts(id, blockId, key, n, now);
-      this.noteWriting(key, id, blocks.findLast((block) => diff.changes.has(block.id))?.id, now);
+      const last = blocks.findLast((block) => diff.changes.has(block.id));
+      this.noteWriting(key, id, last && { block: last.id, at: stoppedAt(before.find((block) => block.id === last.id), last) }, now);
     }
+    this.keepPlaces(id, before, blocks, diff.changes, key);
     // A person put blocks back as the last commit has them: the AIs whose changes those were are told who.
     for (const [blockId, makers] of earlier ?? []) {
       if (differs.has(blockId) || told?.has(blockId)) continue;
@@ -4330,10 +4387,11 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
     return changes;
   }
 
-  /** A change by a maker: numbered, and the maker last among the slot's makers. */
+  /** A change by a maker: numbered, and the maker last among the slot's makers. A person's own words there aren't the ones that were refused. */
   private noteChange(slot: string, by: string, n: number): void {
     this.changesOf(slot).push({ by, n });
     this.storeMakers(slot, lastMaker(this.storedMakers(slot), by));
+    if (isPerson(by)) this.keepRefused((refused) => refused !== slot);
   }
 
   /** The changes left to a slot once a commit took the ones before them. */
@@ -4349,6 +4407,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
   private forgetChanges(slot: string): void {
     this.numbered.delete(slot);
     this.storeMakers(slot, undefined);
+    this.keepRefused((refused) => refused !== slot);
   }
 
   /** Everyone with a change in these slots, by maker key, the first to change first. */

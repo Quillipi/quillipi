@@ -15,6 +15,7 @@ import { deletedIn } from '../deleting';
 import { cn } from '../lib/cn';
 import { aiCalled } from '../makers';
 import { backupDetail } from '../news';
+import { uncommittedOn } from '../review';
 import { href, useRoute } from '../router';
 import { addressOf, homeOf, inSpace, spaceName } from '../spaces';
 import { useApp, useShelf } from '../store';
@@ -139,13 +140,14 @@ export function HomePanel({ onHide }: { onHide(): void }) {
 function NotebookRow({ card }: { card: NotebookCard }) {
   const lastVisit = useShelf((state) => state.lastVisit);
   const summary = card.summary;
+  const uncommitted = uncommittedOn(card);
   const byAgent = (summary?.agentUncommitted ?? 0) > 0 || (summary?.agentCommits.some((commit) => lastVisit === undefined || commit.at > lastVisit) ?? false);
   return (
     <a className={PANEL_ROW} href={href({ page: 'notebook', id: addressOf(card), folder: '' })} onClick={follow}>
       <NotebookTile colour={card.colour} size={22} />
       <span className="min-w-0 flex-1 truncate">{card.title}</span>
-      {byAgent && !summary?.uncommitted && <AgentMark label="An AI changed it since your last visit" />}
-      <ChangeMarks count={summary?.uncommitted ?? 0} agent={byAgent} />
+      {byAgent && !uncommitted && <AgentMark label="An AI changed it since your last visit" />}
+      <ChangeMarks count={uncommitted} agent={byAgent} />
     </a>
   );
 }

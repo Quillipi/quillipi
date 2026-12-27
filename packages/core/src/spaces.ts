@@ -29,6 +29,12 @@ export type OrgRole = 'owner' | 'admin' | 'member' | 'guest';
 /** Each role as the app names it. */
 export const ROLE_WORDS: Record<OrgRole, string> = { owner: 'Owner', admin: 'Admin', member: 'Member', guest: 'Guest' };
 
+/** A role in a sentence: "an Owner", "a Member"; one this release doesn't know is a Member's. */
+export function aRole(role: string | undefined): string {
+  const word = ROLE_WORDS[role as OrgRole] ?? ROLE_WORDS.member;
+  return `${word === ROLE_WORDS.owner || word === ROLE_WORDS.admin ? 'an' : 'a'} ${word}`;
+}
+
 /** What each role lets a person do, in one sentence, as Invite, People and the invite page say it (T2b). */
 export const ROLE_TEXT: Record<OrgRole, string> = {
   owner: 'Everything, also the plan, deleting the organization and other Owners.',
@@ -332,15 +338,6 @@ export interface WaitingInvite {
   by: string;
   ends: number;
   link: string;
-}
-
-/** A person who joined or left an organization the person manages, for the bell (T2b). */
-export interface PeopleNews {
-  id: number;
-  at: number;
-  org: string;
-  what: 'joined' | 'left';
-  name: string;
 }
 
 /** `person:<number>` or `org:<id>`, as the library keeps a space in one column. */

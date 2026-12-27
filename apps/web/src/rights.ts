@@ -1,16 +1,13 @@
 /**
- * What each AI may do (0.7.4), as the Agents page and the bell say it: a connection's mode and
- * notebooks, each change to them, and a warning when Workers KV's free daily operations run low.
+ * What each AI may do (0.7.4), as the Agents page says it: a connection's mode and notebooks, each
+ * change to them, and a warning when Workers KV's free daily operations run low.
  * Since 0.11.0 (step T4a of Design: Teams) also what one of your AIs may do in an organization, under
  * its rules for AIs and each notebook's own (aiInOrg), as the Agents page says it there; and since
  * 0.11.2 which notebooks an organization's own key may use (orgKeyReach).
  * Kept apart from the components, so it is tested in Node.
  */
 import { type AiLimit, type AiMode, KV_FREE_A_DAY, type KvUsage, MODE_WORDS, type NotebookCard, type Org, type RightsChange, aiAccess, lowerMode, outText } from '@inklog/core';
-
-/** A time of day as the device says it, such as 05:30 (news.ts has the same, and imports this file). */
-type Clock = (at: number) => string;
-const localClock: Clock = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+import { type Clock, localClock } from './news';
 
 export function modeName(mode: AiMode): string {
   return MODE_WORDS[mode].name;
@@ -55,13 +52,6 @@ export function rightsText(change: RightsChange, titleOf: (id: string) => string
     case 'key deleted':
       return `${who} deleted`;
   }
-}
-
-/** What the bell says of an AI that connected or a key made while you were away: "Codex connected: Read and write, all notebooks". */
-export function rightsNews(change: RightsChange, titleOf: (id: string) => string): string {
-  const notebooks = notebooksText(change.notebooks, titleOf, { shown: 3, all: 'all notebooks' });
-  if (change.what === 'key made') return `Key “${change.ai}” made: ${modeName(change.mode ?? 'edit')}`;
-  return `${change.ai} connected${change.again ? ' again' : ''}: ${modeName(change.mode ?? 'edit')}, ${notebooks}`;
 }
 
 /** Whether a change was the owner's own, on this page, rather than an app's sign-in, which the owner approved elsewhere. */

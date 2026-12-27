@@ -5,7 +5,7 @@
  * kept for their writer, whose card names the other person (since 0.12.0). Kept apart from the
  * margin, so they are tested in Node.
  */
-import { type Block, type Conflict, formatAgo } from '@inklog/core';
+import { type Block, type Conflict, formatAgo, otherSaver } from '@inklog/core';
 
 /** What the card says, and which of its buttons it has besides Dismiss. */
 export interface KeptWords {
@@ -41,19 +41,6 @@ const KINDS: Record<Block['type'], string> = {
 
 /** The longest AI name a button says in full. */
 const SHORT_NAME = 14;
-
-/**
- * Whose save met the person's words, when it was another person's (since 0.12.0): their name. A
- * person's version kept for them is always their own; the one who saved is themselves in another
- * window, or, since 0.8.0, someone else, whom the card then names. Versions kept before 0.8.0 don't
- * say, and were always two windows of one person.
- */
-export function otherSaver(conflict: Conflict): string | undefined {
-  const { by, savedBy } = conflict;
-  if (by.kind !== 'person' || savedBy?.kind !== 'person') return undefined;
-  const same = by.id || savedBy.id ? by.id === savedBy.id : by.name === savedBy.name;
-  return same ? undefined : savedBy.name;
-}
 
 /** The card's words for a kept version of a block of `type`. */
 export function keptWords(conflict: Conflict, type: Block['type'], now: number): KeptWords {

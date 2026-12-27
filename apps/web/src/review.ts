@@ -53,6 +53,28 @@ export function keepRule(info: RepoInfo, before: Pick<RepoInfo, 'review'> | unde
   return review ? { ...info, review } : info;
 }
 
+/**
+ * The uncommitted changes the next commits can take, so "4 uncommitted changes" is one number wherever
+ * it is said (since 0.13.1): those in a commit that waits for review are told of as that commit.
+ */
+export function uncommittedIn({ pending }: Pick<RepoInfo, 'pending'>): PendingChange[] {
+  return pending.filter((change) => !change.held);
+}
+
+/** How many those are in a notebook, from its card. */
+export function uncommittedOn({ summary }: Pick<NotebookCard, 'summary'>): number {
+  const waiting = (summary?.waiting ?? []).reduce((sum, commit) => sum + commit.count, 0);
+  return Math.max(0, (summary?.uncommitted ?? 0) - waiting);
+}
+
+/** Why someone's changes aren't ticked, when they were in a commit that was sent back (since 0.13.1); nothing once they are ticked, or asked for again. */
+export function sentBackLine(changes: readonly PendingChange[]): string | undefined {
+  const back = changes.filter((change) => change.sentBack && !change.included).length;
+  if (!back) return undefined;
+  const which = back === changes.length ? 'Sent back' : `${back} of these ${back === 1 ? 'was' : 'were'} sent back`;
+  return `${which}, so ${back === 1 ? 'it starts' : 'they start'} unticked`;
+}
+
 /** Whether you may approve a waiting commit of the open notebook, or send it back, at your level under its rule. */
 export function youMayAnswer({ by, ai, yours }: Pick<WaitingCommit, 'by' | 'ai' | 'yours'>, level: Level = 'full', rule?: ReviewRule): boolean {
   return mayAnswer({ ...(rule ? { rule } : {}), reviews: can(level, 'review'), writes: can(level, 'write'), yours: yours === true, byAi: by.kind === 'agent', holdsAi: ai === true });

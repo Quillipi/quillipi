@@ -4,12 +4,13 @@
  */
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { cn } from '../lib/cn';
+import { useRoute } from '../router';
 
-/** The tabs, as a track with the one shown raised. Each tab names the panel under it, `settings-panel`. */
-export function SettingsTabs<T extends string>({ tabs, shown, onChoose }: { tabs: readonly { tab: T; label: string }[]; shown: T; onChoose(tab: T): void }) {
+/** The tabs, as a track with the one shown raised. Each tab names the panel under it, `settings-panel`; the Inbox's (since 0.13.1) count what waits in them. */
+export function SettingsTabs<T extends string>({ tabs, shown, onChoose, label: name = 'Settings' }: { tabs: readonly { tab: T; label: string; count?: number }[]; shown: T; onChoose(tab: T): void; label?: string }) {
   return (
-    <div className="no-scrollbar flex max-w-full gap-0.5 self-start overflow-x-auto rounded-xl bg-secondary p-1" role="tablist" aria-label="Settings">
-      {tabs.map(({ tab, label }) => (
+    <div className="no-scrollbar flex max-w-full gap-0.5 self-start overflow-x-auto rounded-xl bg-secondary p-1" role="tablist" aria-label={name}>
+      {tabs.map(({ tab, label, count }) => (
         <button
           key={tab}
           type="button"
@@ -21,6 +22,7 @@ export function SettingsTabs<T extends string>({ tabs, shown, onChoose }: { tabs
           className="flex h-8 shrink-0 items-center rounded-[9px] px-3.5 text-[13px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-tile touch:h-10"
         >
           {label}
+          {count ? <span className="ml-1.5 rounded-md bg-brand-soft px-1.5 text-[11.5px] font-semibold text-brand">{count}</span> : null}
         </button>
       ))}
     </div>
@@ -29,17 +31,20 @@ export function SettingsTabs<T extends string>({ tabs, shown, onChoose }: { tabs
 
 /**
  * The tab a Settings page shows, kept in its address's hash, such as #access, so a link, a reload or
- * a changed hash opens it; the first tab has none. Choosing one replaces the address, adding no step
- * to Back. The name is what is kept, not the tab it found: a notebook's Review tab is there only once
+ * a changed hash opens it, also a link to another tab of the page you are on (since 0.13.1); the first
+ * tab has none. Choosing one replaces the address, adding no step to Back. The name is what is kept, not the tab it found: a notebook's Review tab is there only once
  * the notebook's card is in, and a link to it opens it then (since 0.13.0).
  */
 export function useSettingsTab<T extends string>(tabs: readonly { tab: T }[]): [T, (tab: T) => void] {
   const [named, setNamed] = useState(() => location.hash.slice(1));
+  // The app's own moves change the address without the browser's hashchange.
+  const route = useRoute();
   useEffect(() => {
     const follow = () => setNamed(location.hash.slice(1));
+    follow();
     addEventListener('hashchange', follow);
     return () => removeEventListener('hashchange', follow);
-  }, []);
+  }, [route]);
   const choose = (next: T) => {
     setNamed(next);
     history.replaceState(null, '', next === tabs[0]!.tab ? location.pathname : `#${next}`);

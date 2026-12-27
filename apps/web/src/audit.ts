@@ -19,6 +19,7 @@ import {
   REVIEW_WORDS,
   ROLE_WORDS,
   type OrgRole,
+  aRole,
   isAiMode,
   isLevel,
   isMembersGet,
@@ -229,13 +230,9 @@ function aboutWho(entry: AuditEntry, me?: string): string {
   return about.login && about.login !== about.name ? `${about.name} (@${about.login})` : about.name;
 }
 
-/** A role in a sentence: "a Member", "an Admin". */
-function aRole(role: string | undefined): string {
-  const word = ROLE_WORDS[role as OrgRole] ?? 'Member';
-  return `${word === 'Admin' || word === 'Owner' ? 'an' : 'a'} ${word}`;
-}
-
 /** An entry in one sentence: "You made Acme, on Teams (free during early access)." */
 export function auditText(entry: AuditEntry, me?: string, org?: string): string {
-  return `${auditWho(entry.who, me)} ${auditWhat(entry, me, org)}.`;
+  const what = auditWhat(entry, me, org);
+  // A note quoted at the end may end its own sentence.
+  return `${auditWho(entry.who, me)} ${what}${/[.!?…]”$/.test(what) ? '' : '.'}`;
 }

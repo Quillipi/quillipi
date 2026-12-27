@@ -9,6 +9,7 @@ import { ChevronsUpDown, House, Plus, Search } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { Fragment, useId, useState } from 'react';
 import { cn } from '../lib/cn';
+import { uncommittedOn } from '../review';
 import { navigate, notebookOf, useRoute } from '../router';
 import { addressOf, cardAt, homeOf, orgOfCard, spacesToMakeIn } from '../spaces';
 import { useApp, useShelf } from '../store';
@@ -128,7 +129,7 @@ export function Switcher() {
               <li id={`${listId}-${index}`} role="option" aria-selected={index === at} aria-current={current ? 'true' : undefined} className={option} onPointerMove={() => setAt(index)} onClick={() => choose(index)}>
                 <NotebookTile colour={card.colour} size={24} />
                 <span className={cn('min-w-0 flex-1 truncate', current && 'font-semibold')}>{card.title}</span>
-                {card.summary?.uncommitted ? <WetDot count={card.summary.uncommitted} /> : null}
+                {uncommittedOn(card) > 0 && <WetDot count={uncommittedOn(card)} />}
                 <span className="shrink-0 text-[12px] text-[#9390a6]">{card.summary?.last ? <Ago at={card.summary.last.at} /> : null}</span>
               </li>
                 </Fragment>

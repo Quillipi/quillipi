@@ -11,7 +11,8 @@ import type { Change } from './diff.js';
 import type { TreeItem } from './layout.js';
 import type { LiveServerMessage, NotebookHere } from './live.js';
 import type { ReviewRule, SentBack, WaitingBrief, WaitingCommit } from './review.js';
-import type { Org, PeopleNews, Space, WaitingInvite } from './spaces.js';
+import type { InboxNow } from './inbox.js';
+import type { Org, Space, WaitingInvite } from './spaces.js';
 
 export type Author = 'person' | 'agent';
 
@@ -166,6 +167,11 @@ export interface PendingChange {
    * Can review (Design: Teams, T3a).
    */
   others?: true;
+  /**
+   * It was in a commit that was sent back, and hasn't been asked for again (since 0.13.1): for whoever
+   * refused it, and for those whose commits never wait, it starts unticked until it is.
+   */
+  sentBack?: true;
 }
 
 /**
@@ -405,6 +411,19 @@ export interface Conflict {
   at: number;
 }
 
+/**
+ * Whose save met the person's words, when it was another person's (since 0.12.0): their name. A
+ * person's version kept for them is always their own; the one who saved is themselves in another
+ * window, or, since 0.8.0, someone else, whom the card then names. Versions kept before 0.8.0 don't
+ * say, and were always two windows of one person.
+ */
+export function otherSaver(conflict: Conflict): string | undefined {
+  const { by, savedBy } = conflict;
+  if (by.kind !== 'person' || savedBy?.kind !== 'person') return undefined;
+  const same = by.id || savedBy.id ? by.id === savedBy.id : by.name === savedBy.name;
+  return same ? undefined : savedBy.name;
+}
+
 /** A kept version in full, for its card. */
 export interface ConflictDetails extends Conflict {
   /** The other version, kept; none when they deleted the block. */
@@ -477,6 +496,8 @@ export interface RecentEdit {
   at: number;
   /** For an AI's edit, the person it works for (since 0.11.0). */
   of?: AiPerson;
+  /** The section has changes in a commit that waits for review (since 0.13.1). */
+  waits?: true;
 }
 
 /**
@@ -617,14 +638,12 @@ export interface HomeData {
   firstAi?: string;
   /** A copy's weekly update check, for Get started's Turn on updates; missing where there is no copy's repository to add it to. */
   updates?: Updates;
-  /** AIs that connected and access keys made since the last visit, which ring the bell (since 0.7.4). */
-  rights?: RightsChange[];
   /** The organizations the person is in (since 0.9.0); `cards` holds their notebooks too, each with its space. */
   orgs?: Org[];
   /** Invites waiting for this person, to organizations they aren't in yet (since 0.9.1). */
   invites?: WaitingInvite[];
-  /** People who joined or left an organization they manage since the last visit, for the bell (since 0.9.1). */
-  people?: PeopleNews[];
+  /** Their Inbox's newest letters (since 0.13.1, inbox.ts). */
+  inbox: InboxNow;
   /** How many of this person's AI apps and access keys can use the notebooks now, for an organization's Connect your AI card (since 0.9.1). */
   ais?: number;
   /** What this person may restore from Recently deleted, in every space, the newest first (since 0.10.3). */
@@ -801,4 +820,8 @@ export type LibraryMessage =
   | { type: 'org'; org: Org }
   | { type: 'org-removed'; id: string }
   /** What the person may restore from Recently deleted, all of it, after any change there (since 0.10.3). */
-  | { type: 'deleted'; items: DeletedItem[] };
+  | { type: 'deleted'; items: DeletedItem[] }
+  /** The person's Inbox when the connection opens, and after any change to its letters (since 0.13.1). */
+  | { type: 'inbox'; inbox: InboxNow }
+  /** Their invites, likewise: the app asks for them, since the Worker signs their links; or there are none (since 0.13.1). */
+  | { type: 'invites'; none?: true };

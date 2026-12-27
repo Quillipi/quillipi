@@ -198,6 +198,19 @@ describe('kept versions per person', () => {
     expect(engine.conflicts(PRIYA)).toEqual([]);
   });
 
+  it('tells the host whose words are kept and whose save it was, for their Inbox, but not of one person’s two windows', async () => {
+    const { engine, ids } = await teamNotebook();
+    const told: unknown[] = [];
+    engine.on('kept', (event) => told.push(event));
+    const before = engine.section('plan')!;
+    write(engine, ids.second, 'Quillipi is quick and cheap for small teams.', KARAN, before);
+    write(engine, ids.second, 'Quillipi is rapid and cheap for small teams.', KARAN, before);
+    expect(engine.conflicts(KARAN)).toHaveLength(1);
+    expect(told).toEqual([]);
+    write(engine, ids.second, 'Quillipi is swift and cheap for small teams.', PRIYA, before);
+    expect(told).toEqual([{ person: KARAN.id, by: PRIYA.id, section: { id: 'plan', title: 'Plan', block: ids.second } }]);
+  });
+
   it("keeps an AI's version for the person whose save replaced it, and tells the AI that person's name", async () => {
     const { engine, ids } = await teamNotebook();
     await runTool(engine, CHATGPT, 'read', { path: ['plan'], visit: 'vgpt1' });

@@ -30,6 +30,10 @@ export const buttonStyles = cva(
   },
 );
 
+/** A round button in a top bar, as Cloud Dock's. */
+export const ROUND_BUTTON =
+  'relative grid size-9 shrink-0 place-items-center rounded-full border border-border bg-background text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-muted aria-expanded:text-foreground aria-pressed:border-brand-tint aria-pressed:bg-brand-soft aria-pressed:text-brand touch:size-10';
+
 type Styles = VariantProps<typeof buttonStyles>;
 
 export function Button({ variant, size, className, type = 'button', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & Styles & { ref?: Ref<HTMLButtonElement> }) {

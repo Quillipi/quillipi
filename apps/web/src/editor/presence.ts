@@ -10,10 +10,10 @@
  * Where someone is goes between pages as a Spot, a block by its ID and how far into it, since
  * everyone's page holds the same blocks while their positions in the whole page differ.
  */
-import type { Caret, Spot } from '@inklog/core';
+import { type Caret, type Spot, stillAt } from '@inklog/core';
 import { type Editor, Extension } from '@tiptap/core';
 import type { Node as PMNode } from '@tiptap/pm/model';
-import { type EditorState, Plugin, PluginKey } from '@tiptap/pm/state';
+import { type EditorState, Plugin, PluginKey, type Transaction } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import type { Writing } from './ai-writing';
 import { FROM_ELSEWHERE, heedCursor, touchedBlocks } from './convert';
@@ -42,9 +42,14 @@ export interface Together {
   waiting: WaitingBlock[];
   /** AIs' edits that are coming in now, or still glow (since 0.12.1). */
   writing: Writing[];
+  /**
+   * Where each AI stopped in this section, by its chat (since 0.13.1). Nobody moves an AI's cursor as
+   * the words around it change, as a person's own page moves theirs, so this plugin does.
+   */
+  stops: ReadonlyMap<string, Spot>;
 }
 
-const NOBODY: Together = { carets: [], waiting: [], writing: [] };
+const NOBODY: Together = { carets: [], waiting: [], writing: [], stops: new Map() };
 
 export const togetherKey = new PluginKey<Together>('together');
 
@@ -56,6 +61,32 @@ export function refusedNow(state: EditorState, block: string): boolean {
   const waits = togetherIn(state).waiting.some((entry) => entry.block === block);
   if (waits && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(WAITING_EVENT, { detail: { block } }));
   return waits;
+}
+
+/** AIs' edits still coming in once the text changed: a block that anyone changed since the AI wrote in it shows whole, with nothing still to come in. */
+function writingAfter(writing: Writing[], doc: PMNode): Writing[] {
+  if (!writing.length) return writing;
+  const index = blockIndex(doc);
+  return writing.map((edit) => ({ ...edit, blocks: edit.blocks.filter(({ block, node }) => index.get(block)?.node.eq(node)) })).filter((edit) => edit.blocks.length);
+}
+
+/** The AIs' cursors once the text changed: each stays at the words it stopped at (core's stillAt). */
+function stopsAfter({ stops, carets }: Together, { before, doc }: Transaction): Pick<Together, 'stops' | 'carets'> {
+  if (!stops.size) return { stops, carets };
+  const [was, now] = [blockIndex(before), blockIndex(doc)];
+  const moved = new Map<string, Spot>();
+  for (const [id, spot] of stops) {
+    const [from, to] = [was.get(spot.block)?.node, now.get(spot.block)?.node];
+    const changed = from && to && from !== to && from.isTextblock && to.isTextblock;
+    moved.set(id, changed ? { ...spot, offset: 1 + stillAt(textIn(from), textIn(to), spot.offset - 1) } : spot);
+  }
+  const at = (id: string) => moved.get(id)!;
+  return { stops: moved, carets: carets.map((caret) => (caret.ai && moved.has(caret.from) ? { ...caret, caret: { anchor: at(caret.from), head: at(caret.from) } } : caret)) };
+}
+
+/** A paragraph's words, a character for each place its offsets count. */
+function textIn(node: PMNode): string {
+  return node.textBetween(0, node.content.size, '', '\n');
 }
 
 /** What the page shows of other people now. */
@@ -84,11 +115,8 @@ export function togetherPlugin(): Plugin<Together> {
       apply: (transaction, value) => {
         const news = transaction.getMeta(togetherKey) as Partial<Together> | undefined;
         const next = news ? { ...value, ...news } : value;
-        if (!transaction.docChanged || !next.writing.length) return next;
-        // A block that anyone changed since the AI wrote in it shows whole, with nothing still to come in.
-        const index = blockIndex(transaction.doc);
-        const writing = next.writing.map((edit) => ({ ...edit, blocks: edit.blocks.filter(({ block, node }) => index.get(block)?.node.eq(node)) }));
-        return { ...next, writing: writing.filter((edit) => edit.blocks.length) };
+        if (!transaction.docChanged) return next;
+        return { ...next, ...stopsAfter(next, transaction), writing: writingAfter(next.writing, transaction.doc) };
       },
     },
     props: {

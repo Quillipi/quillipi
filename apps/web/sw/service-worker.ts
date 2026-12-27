@@ -5,7 +5,7 @@
  * It keeps one copy of the app's files for each build, listed when the app is built (plugin.ts),
  * and answers three kinds of request:
  *
- * - The app's pages (/, /agents, /n/…, /o/…): from the network first, so the newest app always opens
+ * - The app's pages (/, /agents, /inbox, /n/…, /o/…): from the network first, so the newest app always opens
  *   and a deploy never leaves an old app talking to a new cloud. When the network fails, or takes
  *   longer than PAGE_WAIT_MS, the page kept with this build's files opens instead.
  * - The app's files (its scripts, styles, fonts, icons and pictures): from the copy, because a
@@ -56,7 +56,7 @@ export function planFor(request: { method: string; url: string; mode: string }, 
 export function isAppPage(pathname: string): boolean {
   const [first, ...more] = pathname.split('/').filter(Boolean);
   if (!first) return true;
-  if (first === 'agents' || first === 'deleted') return !more.length;
+  if (first === 'agents' || first === 'inbox' || first === 'deleted') return !more.length;
   if (first === 'n') return isNotebookPage(more);
   // An organization's Home, its settings, its Recently deleted (since 0.10.3) and its notebooks (since 0.9.0).
   if (first !== 'o' || !more[0]) return false;

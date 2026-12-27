@@ -14,10 +14,10 @@
  * unless a release from before 0.10.3, rolled back to, has since started one there, which knows
  * nothing of marks: then the room is that notebook's, and the mark no longer counts.
  */
-import { type Actor, type AgentRef, type AiLimit, type AiMode, type AiPerson, type BackupState, type Hold, type HostInstructions, type Level, type NotebookSummary, type PendingChange, type Person, type RecentEdit, type RepoInfo, type ReviewRule, type SectionMark, type ServerMessage, type TreeItem, type WaitingBrief, type WaitingCommit, firstLine, onGitHub, orgWhose } from '@inklog/core';
+import { type Actor, type AgentRef, type AiLimit, type AiMode, type AiPerson, type BackupState, type Hold, type HostInstructions, type Level, type NotebookSummary, type PendingChange, type Person, type RecentEdit, type RepoInfo, type ReviewRule, type SectionMark, type ServerMessage, type TreeItem, type WaitingBrief, type WaitingCommit, firstLine, onGitHub, orgWhose, otherSaver } from '@inklog/core';
 import { type AnsweredEvent, EditorApi, type EditorCall, type EditorReply, Engine, LAYOUT, type Update, UserError, initNotebook, runTool } from '@inklog/engine';
 import type { DurableStore } from './durable-store.js';
-import type { Directory, ReviewAnswer } from './library.js';
+import type { Directory, KeptWords, ReviewAnswer } from './library.js';
 import type { Mirror } from './mirror.js';
 
 export interface NotebookStatus {
@@ -74,8 +74,13 @@ export interface NotebookHostOptions {
    * hibernating WebSockets, each of which keeps its person.
    */
   broadcast?: (update: Update, except?: unknown) => void;
-  /** Tells the library which commit that waited for review a person approved or sent back, for its organization's audit log (since 0.13.0). */
+  /**
+   * Tells the library which commit that waited for review a person approved or sent back, for its
+   * organization's audit log (since 0.13.0) and the asker's Inbox, and whose words are kept for them,
+   * for theirs (since 0.13.1).
+   */
   reviewed?: (person: string, answer: ReviewAnswer) => Promise<void>;
+  wordsKept?: (person: string, words: KeptWords) => Promise<void>;
   now?: () => number;
 }
 
@@ -118,7 +123,7 @@ export class NotebookHost {
   /** Who edited which section lately, and when storage last heard the first one's time. */
   private recent?: Omit<RecentEdit, 'title' | 'folder'>[];
   private recentKept = 0;
-  /** The library told of the last answered commit (since 0.13.0), which a call waits for before it answers. */
+  /** The library told of the last answered commit (since 0.13.0) and of words kept, which a call waits for before it answers. */
   private logged: Promise<void> = Promise.resolve();
 
   constructor(
@@ -312,12 +317,15 @@ export class NotebookHost {
     const info = engine.info(engine.owner, true, true);
     const { name: title, about, colour } = engine.details();
     const places = new Map(info.sections.map((section) => [section.id, section]));
+    const waits = new Set(info.pending.flatMap((change) => (change.held ? [change.section] : [])));
     const recent: RecentEdit[] = [];
     for (const edit of this.recentEdits()) {
       const section = places.get(edit.id);
-      if (section && recent.length < RECENT_SHOWN) recent.push({ ...edit, title: section.title, folder: section.folder });
+      if (section && recent.length < RECENT_SHOWN) recent.push({ ...edit, title: section.title, folder: section.folder, ...(waits.has(edit.id) ? { waits: true as const } : {}) });
     }
     const latest = info.commits[0];
+    // Someone's own words, kept when another person saved over them, are told of in their Inbox (since 0.13.1).
+    const kept = (info.conflicts ?? []).filter((conflict) => otherSaver(conflict) === undefined).length;
     return {
       title,
       ...(about ? { about } : {}),
@@ -330,7 +338,7 @@ export class NotebookHost {
       agentUncommitted: info.pending.filter((change) => change.by.includes('agent')).length,
       held: info.waiting?.length ?? 0,
       ...(info.waiting?.length ? { waiting: info.waiting.slice(0, WAITING_SHOWN).map(brief) } : {}),
-      ...(info.conflicts?.length ? { kept: info.conflicts.length } : {}),
+      ...(kept ? { kept } : {}),
       // Blocks held for AIs after an edit war, while the hold lasts: Home's bell says so (since 0.7.3).
       ...(info.holds?.length ? { holds: holdsWith(info.holds, engine.holdPeople(), places) } : {}),
       recent,
@@ -398,16 +406,19 @@ export class NotebookHost {
       info: (info) => ({ ...info, backup: this.backup() }),
       sharedInstructions: () => this.shared,
     });
-    const { broadcast, reviewed } = this.options;
+    const { broadcast, reviewed, wordsKept } = this.options;
     if (broadcast) this.editorApi.listen(broadcast);
+    // An answer stands, and words stay kept, whether or not the library hears of it.
+    const tell = (told: () => Promise<void>) => {
+      this.logged = this.logged.then(told).catch((error: unknown) => console.error('Could not tell the library:', error));
+    };
     if (reviewed) {
-      // The answer stands whether or not the log hears of it.
       engine.on('answered', (event) => {
-        const [person, answer] = [event.answeredBy.id, forLog(event)];
-        if (!person || !answer) return;
-        this.logged = this.logged.then(() => reviewed(person, answer)).catch((error: unknown) => console.error('Could not log a review:', error));
+        const [person, answer] = [event.answeredBy.id, forLibrary(event)];
+        if (person && answer) tell(() => reviewed(person, answer));
       });
     }
+    if (wordsKept) engine.on('kept', ({ person, ...words }) => tell(() => wordsKept(person, words)));
     return engine;
   }
 
@@ -438,10 +449,22 @@ export class NotebookHost {
   }
 }
 
-/** An answer as an organization's audit log keeps it (since 0.13.0): approved or sent back, by a person. What someone took back themselves was never answered. */
-function forLog({ how, message, by, number, note }: AnsweredEvent): ReviewAnswer | undefined {
+/** An answer as the library keeps it (since 0.13.0): approved or sent back, by a person. What someone took back themselves was never answered. */
+function forLibrary({ id, how, message, by, number, note }: AnsweredEvent): ReviewAnswer | undefined {
   if (how !== 'approved' && how !== 'sent-back') return undefined;
-  return { how, message, by: by.of ? `${by.name} (${by.of.name})` : by.name, ...(number ? { number } : {}), ...(note ? { note } : {}) };
+  const asked = by.kind === 'agent' ? { agent: by.name, asker: by.of?.id } : { asker: by.id };
+  // An organization's own key works for nobody who could hear of it.
+  const asker = asked.asker?.startsWith('org:') ? undefined : asked.asker;
+  return {
+    id,
+    how,
+    message,
+    by: by.of ? `${by.name} (${by.of.name})` : by.name,
+    ...(asker ? { asker } : {}),
+    ...(asked.agent ? { agent: asked.agent } : {}),
+    ...(number ? { number } : {}),
+    ...(note ? { note } : {}),
+  };
 }
 
 /** A waiting commit as Home's cards carry it (since 0.13.0): what it is, who asked and whether it holds an AI's work, which say whom it waits for. */

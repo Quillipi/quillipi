@@ -2,11 +2,12 @@
  * The rail, as in Cloud Dock: Quillipi's drop, then in the cloud the space you are in (since 0.9.0,
  * SpaceSwitcher.tsx), then the places as white tiles; the one you are on is a dark tile with a violet
  * marker at the rail's edge. Home is the Home of the space you are in. A place appears only when its
- * page exists (Inbox and Settings come later), and the laptop program, which serves one notebook,
- * has only the notebook's own. A tile's tooltip names it. On a phone the same places are a bar along
- * the bottom, named under their icons, and the space switches from Home's band.
+ * page exists: the Inbox since 0.13.1, whose number is the bell's to say, Settings later. The laptop
+ * program, which serves one notebook, has only the notebook's own. A tile's tooltip names it. On a
+ * phone the same places are a bar along the bottom, named under their icons, and the space switches
+ * from Home's band.
  */
-import { Bot, FilePlus2, FolderPlus, House, type LucideIcon, NotebookPen, NotebookText, Plus } from 'lucide-react';
+import { Bot, FilePlus2, FolderPlus, House, Inbox, type LucideIcon, NotebookPen, NotebookText, Plus } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { href, navigate, notebookOf, orgOf, useRoute } from '../router';
 import { homeOf, spacesToMakeIn } from '../spaces';
@@ -40,6 +41,7 @@ export function Rail() {
       {cloud && <RailSwitcher />}
       {cloud && <Place icon={House} label="Home" to={home} current={route.page === 'home' && route.org === orgOf(homeOf(here))} />}
       {notebook && <Place icon={NotebookText} label="Notebook" to={href({ page: 'notebook', id: notebook, folder: '' })} current={current !== undefined} />}
+      {cloud && <Place icon={Inbox} label="Inbox" to="/inbox" current={route.page === 'inbox'} />}
       {cloud && <Place icon={Bot} label="Agents" to="/agents" current={route.page === 'agents'} />}
       <NewMenu folder={route.page === 'notebook' ? route.folder : ''} inNotebook={current !== undefined} />
     </nav>

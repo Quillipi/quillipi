@@ -8,6 +8,7 @@ import { Cloud, CloudAlert, CloudOff, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import { cn } from '../lib/cn';
 import { listed } from '../makers';
+import { avatarUrl } from '../spaces';
 
 /** ✦ itself, drawn, not typed, so it looks the same in every font. */
 export function Spark({ className }: { className?: string }) {
@@ -92,11 +93,13 @@ export function Who({ name, agent, className }: { name: string; agent: boolean; 
 }
 
 /**
- * A round face: a person by their GitHub picture when their login is known (falling back to their
- * initial), anyone else by their initial, an AI by its mark on orange.
+ * A round face: a person by their GitHub picture when their login or, since 0.13.1, their account's
+ * number (`id`) is known (falling back to their initial), anyone else by their initial, an AI by its
+ * mark on orange.
  */
-export function Face({ name, agent = false, login, size = 26, ring, className }: { name: string; agent?: boolean; login?: string; size?: number; ring?: string; className?: string }) {
+export function Face({ name, agent = false, login, id, size = 26, ring, className }: { name: string; agent?: boolean; login?: string; id?: string; size?: number; ring?: string; className?: string }) {
   const [broken, setBroken] = useState(false);
+  const picture = login ? `https://avatars.githubusercontent.com/${encodeURIComponent(login)}?s=96` : avatarUrl(id ? { id } : undefined, 96);
   // A person's colour (since 0.12.0) takes the place of the ring in the page's background colour.
   const style = { width: size, height: size, fontSize: Math.round(size * 0.42), ...(ring ? { boxShadow: `0 0 0 2px ${ring}` } : {}) };
   if (agent) {
@@ -108,8 +111,8 @@ export function Face({ name, agent = false, login, size = 26, ring, className }:
   }
   return (
     <span className={cn('grid shrink-0 place-items-center overflow-hidden rounded-full bg-linear-to-br from-[#b9a8f5] to-[#7c5cf5] font-semibold text-white ring-2 ring-background', className)} style={style} title={name} aria-hidden="true">
-      {login && !broken ? (
-        <img className="size-full object-cover" src={`https://avatars.githubusercontent.com/${encodeURIComponent(login)}?s=96`} alt="" referrerPolicy="no-referrer" onError={() => setBroken(true)} />
+      {picture && !broken ? (
+        <img className="size-full object-cover" src={picture} alt="" referrerPolicy="no-referrer" onError={() => setBroken(true)} />
       ) : (
         name.trim().charAt(0).toUpperCase() || '?'
       )}

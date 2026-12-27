@@ -49,7 +49,9 @@ packages/core     Pure TypeScript, no I/O.
                     over a page's own and taken out again (showLive, ownOf); pointers on drawings
                     (since 0.12.1)
   ai-here.ts        which AI chats are at work in a notebook, where, and for how long that holds
-                    (since 0.12.1)
+                    (since 0.12.1); and where an AI's cursor stays (since 0.13.1)
+  inbox.ts          a person's Inbox (since 0.13.1): the letters there are, which tab each is in, which
+                    are told of something lost, and when a newer one stands in for one not read yet
 
 packages/engine   The engine, the agent tools and the stores. Runs anywhere JavaScript runs:
                   Node, a browser or a Cloudflare Worker, so the laptop and the cloud share it.
@@ -93,12 +95,18 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
                     (since 0.12.2)
   editor/Pointers.tsx, pointing.ts  others' pointers on a drawing, and its shapes gliding as they
                     move them (since 0.12.1)
+  editor/flags.ts   where a cursor's name goes so that it covers no words (since 0.13.1)
   here.ts           who has the open notebook open, and where (since 0.12.0), the AIs at work in it,
                     and whom you follow (since 0.12.1)
   kept.ts           the words on a version kept for the person, beside the margin's clip
   undo.ts           the words on the card that undoes one AI's changes (History's Now)
-  rights.ts         what each AI may do, as the Agents page and the bell say it: modes, notebooks,
-                    the log's lines, and the Workers KV warning
+  rights.ts         what each AI may do, as the Agents page says it: modes, notebooks, the log's
+                    lines, and the Workers KV warning
+  inbox.ts          what waits for you and your letters, each as a sentence that opens its place, and
+                    how the Inbox's page keeps older letters in order (since 0.13.1)
+  news.ts           what the bell says since your last visit, how Home reads the backups, and the
+                    sentences for a paragraph held for AIs
+  show-block.ts     opens a section at one of its paragraphs, once its page is there (since 0.13.1)
   spaces.ts         the space you are in (yours or an organization's), which notebooks are in it,
                     and how they are named and reached (since 0.9.0)
   levels.ts         what the app offers at each level (since 0.10.0): Share's choices, the line
@@ -111,8 +119,8 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
   index.css         the look: colours and type as tokens for Tailwind, and a few base rules
   editor/editor.css the document's own styles: the page, figures, the margin, the drawing editor
   frame/            the rail, the space switcher (SpaceSwitcher, since 0.9.0), the panel, the
-                    notebook switcher, the notebook's tree (NotebookTree), the top bar, and the
-                    History panel (HistoryPanel)
+                    notebook switcher, the notebook's tree (NotebookTree), the top bar, the bell
+                    with the Inbox's panel (Bell, since 0.13.1), and the History panel (HistoryPanel)
   tree/             the animated-file-tree component (AnimatedTree.tsx) and the tree's moves
                     as pure functions (model.ts)
   installable.ts    the app installed (step 3.5): the service worker, updates after a deploy,
@@ -134,14 +142,15 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
   pages/            Home (yours or an organization's), a notebook's overview, a section, Agents,
                     an organization's Settings (OrgSettings, with People since 0.9.1 and Notebooks
                     since 0.10.0), a notebook's Settings (NotebookSettings, since 0.10.0), a
-                    space's Recently deleted (Deleted, since 0.10.3) and a commit that waits for
-                    review (Review, since 0.13.0)
+                    space's Recently deleted (Deleted, since 0.10.3), a commit that waits for
+                    review (Review, since 0.13.0) and the Inbox (since 0.13.1)
   components/       the tabs, the toolbar, the line above a notebook you can only view (ViewOnly),
                     the breadcrumb and the views; an access key's row and dialogs (Keys, since
                     0.11.2), for your keys on Agents and an organization's in its Settings; the
                     faces of who is here, AIs too since 0.12.1, following and the follow bar
                     (People, since 0.12.0); a waiting commit's changes (ReviewChanges) and blocks
-                    drawn without an editor (BlockView, since 0.13.0)
+                    drawn without an editor (BlockView, since 0.13.0); the Inbox's rows, the same in
+                    its panel and on its page (InboxRows, since 0.13.1)
 
 apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner's own account
   src/index.ts           the Worker: workers-oauth-provider in front, /status, and the /dev/
@@ -175,6 +184,8 @@ apps/cloud        Quillipi in the cloud, on Cloudflare: always on, in its owner'
                          its rules for AIs (since 0.11.0)
   src/trash.ts           Recently deleted (since 0.10.3): what was deleted, whole, until Restore or
                          erasing, and the rooms never to be used again
+  src/inbox.ts           everyone's letters (since 0.13.1): written, read, kept 90 days; and which AIs
+                         have worked in each organization
   src/library-object.ts  the library's Durable Object, one in the cloud, with Home's live news
   src/notebook-object.ts the Durable Object that owns one notebook, one instance per notebook
   src/presence.ts        who is here in a notebook's room (since 0.12.0): its pages, their
@@ -526,7 +537,8 @@ person's save ──► mergeEdits, against the version the person's words start
   **Dismiss**; for a deleted block, **Put it back**, and for one the agent deleted, **Delete it**.
   Those change the page as the person's own edit, from the page as it is at the press, so Ctrl+Z
   undoes them, then let the version go. The bell rings for kept versions, in a notebook and on
-  Home (`NotebookSummary.kept`).
+  Home (`NotebookSummary.kept`), but not for one that someone else saved over (since 0.13.1): that has
+  a letter in the Inbox, which opens at its paragraph.
 - **Told to the agent** (`VisitRecord.heard`, `Engine.heardBy`), once, first among the notes of its
   chat's next reply from any tool, map included: `Karan's edit replaced yours in plan ^p1; your
   version is kept for Karan.`, `Karan deleted plan ^p1, which you had changed; …`, `Karan was
@@ -1161,7 +1173,10 @@ alarm, day 30 ──► eraseDue: for each room, room.erase(force = 7 days past 
   told so (`lastOrgDeleted`), unless they left another since: at the door (`access`), by the app's
   `403` (`SessionCheck.lastOrg`) and on the sign-in page (`orgDeletedPage`), rather than that they
   aren't in this Quillipi. A deleted notebook's page lists its space's notebooks in the side panel,
-  as one Quillipi closed on purpose does.
+  as one Quillipi closed on purpose does. The deleted organization's own pages say the same to someone
+  who was in it, also while they have its Home open (since 0.13.1): `/api/o/<org>` answers for the
+  organization itself, `410` with the notice, `403` to someone who left or was removed, and `404` to
+  anyone else, whether or not there is such an organization (`NoOrgHere`).
 - **Its people**: everyone loses it at once (`removed`, `org-removed`, `closeAll`). Someone in no
   other organization can't come in until it is restored (`closeOut`), except an Owner of an
   organization that waits, who may still come in to restore it (`standing`, `ownsWaitingOrg`). A
@@ -1455,8 +1470,15 @@ Priya draws ─ live {the drawing as it looks, pointer} ─► Karan's page: sha
   someone's live words, never gets any. A drawing, an image, or a block that only moved or changed its
   look glows as a whole.
 - **The AI's cursor** goes along with the words, drawn each frame (`Carets.tsx`), and then stays where
-  the edit ended, or at the end of the last block the AI changed for a page that opened later, while
-  the AI's latest call was in this section.
+  the edit ended, while the AI's latest call was in this section. Since 0.13.1 that place is a place in
+  the paragraph's text (`stoppedAt`), which the engine and each page carry through later edits by one
+  rule (`stillAt`): words that someone adds after it stay after it. Before, it was the paragraph's end,
+  so the AI seemed to have written them.
+- **Names cover no words** (since 0.13.1, `placeFlag` in `editor/flags.ts`): the name on a cursor goes
+  above it where there is room, as between two paragraphs, or after it where the line ends, or under
+  it. In the middle of a paragraph there is no such place: there a person's name stays above, since
+  they are typing, and an AI's shrinks to a small mark, since its cursor stays for minutes after it is
+  done and its face says who it is. While an AI's words come in, its name is under them.
 - **Following an AI** goes by its chat: to the section its latest call named, once its words here have
   come in (`stillComingIn`, since 0.12.2), and along its words every 400 ms while they do. It stops
   once the AI has been quiet for 5 minutes.
@@ -1536,6 +1558,11 @@ send back     its changes are uncommitted again, or taken out ─► the note: H
   seen it. An AI reads it first in its next reply, before the tool's own answer (`heardBy`'s `answers`).
   With `takeOut` its changes go back to the last commit by a three-way merge, so words changed since
   stay; the reply says how many did.
+- **What was sent back starts unticked** (since 0.13.1): someone who can review never waits, so one press
+  of Commit would put in the words they had just refused. The room keeps which blocks were sent back and
+  who sent them (`refused` in its state), and those start unticked, with "Sent back" beside them, for
+  whoever can review; for their writer who can only edit they stay ticked, since their commit asks
+  again. The mark goes when a person writes there, or the block is asked for again or committed.
 - **Who did what.** The commit is its writer's, or the AI's person's, with a `Reviewed-by` trailer for
   whoever approved it (`credit.ts`), but not for someone who approves only their own words. History shows
   co-authors and the reviewer by name, so those lines leave the message it shows. The room tells the
@@ -1547,12 +1574,71 @@ send back     its changes are uncommitted again, or taken out ─► the note: H
   formatting and link addresses, so a link that only changed where it goes still shows. Below half the
   text kept, the paragraph shows as it was and then as it would be.
 - **Home** gets the waiting commits on each card (`NotebookSummary.waiting`, at most 20), with who asked
-  by GitHub number, so each person's bell and Needs review count only what they may answer (`toReview`).
+  by GitHub number, so each person's Inbox and Needs review count only what they may answer (`toReview`).
 - **The screens** were chosen from previews on 2026-12-24: a page of its own for each waiting commit,
-  and sending back with a note. The Inbox comes with T6b.
+  and sending back with a note.
 - **Storage** goes to 7 for the library and 4 for rooms. A room from before seals its held changes when
   it opens (`joinHeld`: sections an AI's one commit held apart become one again). An older release would
   see nothing wait, and commit what does, so it refuses both.
+
+### The Inbox (since 0.13.1)
+
+Step T6b of Design: Teams (TD14). An in-tray on each person's desk. On top lie the papers that wait for a
+signature, and they stay until someone signs them, whoever it is. Under them are the letters: someone
+did something that concerns you. You read a letter, and it's only kept.
+
+```
+waits for you   commits to review ◄── the cards (NotebookSummary.waiting, toReview)     worked out live,
+                invites           ◄── the library's invites, their links from the Worker  kept nowhere
+
+letters         review answered · words kept · role or level changed ·          library.tell(people, letter, by)
+                came, left, removed · deleted, restored · an AI came ─────────► inbox.write (never to `by`)
+                                                                                      │ one microtask later
+every open page ◄─ {type: 'inbox', the newest 30, how many are new} ◄─ asRead: only what its reader may see now
+the page /inbox ◄─ GET /api/inbox?before=&tab=   50 older ones at a time
+```
+
+- **What waits is never a letter.** A commit to review is on its notebook's card and an invite among its
+  organization's, so what is answered by anyone, anywhere, is gone from everyone's Inbox at once, and
+  Mark all read can't hide it (`waitsForYou` in the app's `inbox.ts`).
+- **Letters** (`LetterWhat` in core's `inbox.ts`) tell of what a person or an AI did that changed something
+  for their reader: their commit, or their AI's, approved or sent back; their words kept when someone
+  saved over them; another role, or another level in a notebook; that they were removed, or that
+  something they could see was deleted or came back; an AI or an access key that works as them; and, for
+  an organization's Owners and Admins, who joined, left, was removed or said no, which AIs started
+  working there, and keys made for it. Edits and commits aren't letters: the bell tells of those since
+  the last visit (`news.ts`), under the Inbox.
+- **Written where it happens.** An organization's changes already go to its audit log, so its entries make
+  the letters about people, roles and the organization itself (`Orgs`' `onEntry`, `lettersAbout`). Who can
+  do what in a notebook is compared before and after, whatever changed it (`levelLetters`). A room tells
+  the library of a review's answer, as before, and of kept words (`wordsKept`). An AI is new to an organization once, the first time the door lets it in
+  there (`aiCameIn`, the `org_ais` table); those already at work when 0.13.1 first opens a library are
+  not (`startLetters`).
+- **Told once.** `tell` leaves out whoever did it, but an AI or a key that works as someone is always told
+  to them, since it might not have been them. A letter that says how one thing stands, such as your
+  level in a notebook, takes the place of one about the same thing that you haven't read yet, told from
+  where that one found it: Can edit made Can review and then Can edit again is no letter at all
+  (`sameThing`, `inPlaceOf`).
+- **Read through its reader's eyes, every time** (`asRead`). A letter keeps IDs, and names what it is
+  about by its name and address now. One about an organization its reader is out of, or a notebook they
+  can't open, isn't shown or counted, and comes back with their access; one that only an Owner or Admin
+  should read isn't shown to someone who no longer is one. Only a letter that tells of the loss itself
+  shows without it (`ABOUT_LOSS`), with the name it had and no way in, but to Recently deleted for
+  someone who may restore it there (`Letter.restore`).
+- **Live.** `hear` gathers whose letters or invites changed and tells their pages in a microtask, once the
+  change's transaction is written, so one change is one message. The pages of whoever did it read their
+  Inbox again too, since that may change what they may read of it. A connection gets the Inbox and whether
+  invites wait as it opens, so a page opened straight at a notebook knows them too. The Worker signs
+  invites' links, so the app asks for those by itself (`GET /api/invites`).
+- **Kept 90 days**, at most 1,000 for each person, the oldest first to go. A library's storage stays at 7:
+  0.13.0 never reads the new tables, and going back to it only writes no letters meanwhile.
+- **The screens** were chosen from previews on 2026-12-24: a panel under the bell, a sheet on a phone, and
+  the page `/inbox` with All, Reviews, Invites and AIs. The bell's number is what waits and what is new;
+  without either, its orange dot says an AI was at work since your last visit. Opening a letter reads
+  it. The page keeps the letters it has in order as new ones push others out of the newest
+  (`PageLetters`), and starts over when it missed some, as after a night asleep.
+- **The laptop** is for one person: its bell is What's new, with what waits for them and the news of its
+  one notebook.
 
 ### The editor's addresses
 
@@ -2040,8 +2126,9 @@ rules; they differ in small ways, each handled once in the door, for every app (
 - **The rights log** (since 0.7.4, the `rights` table, the latest 200): an app connecting, or
   connecting again after a disconnect (`out` in `connections`, set by `disconnected`), with its mode
   and notebooks; a mode or notebooks change, with what it was; a disconnect; a key made or deleted.
-  `GET /api/agents` gives the latest 20 (`rights`), and `GET /api/home` the AIs that connected and
-  the keys made since the last visit, which ring the bell; the owner's own changes don't.
+  `GET /api/agents` gives the latest 20 (`rights`). An app that connected and a key made are letters in
+  the person's Inbox (since 0.13.1; before, they rang the bell on the next visit). A change of mode or
+  notebooks, which only they make, isn't.
 - **What apps send**: the door answers only in plain JSON, so a request whose `Accept` doesn't
   also offer `text/event-stream`, which the MCP SDK refuses with 406, is let in. The server
   introduces itself with its title, its website and each copy's own icon (`/icons/icon-192.png`).
@@ -2092,7 +2179,7 @@ on any device.
 - **The app's calls** (`app-api.ts`, under `/api`) need the session; those that change something,
   and every live connection, must also carry Quillipi's own `Origin`. `GET /api/home` gives Home
   everything in one request (who is signed in, every card, the visit before this one, the
-  default notebook). New notebook, archiving, the default and Add from GitHub go to the
+  default notebook, and since 0.13.1 the Inbox's newest letters). New notebook, archiving, the default and Add from GitHub go to the
   library; the Agents page lists the connected AIs, the owner's connections with whether each can
   still sign in (the provider's `listUserGrants`), hiding one signed out and unused for 30 days.
   Rename (`POST /api/agents/rename`) changes the name its next work is credited by, never to a
@@ -2123,7 +2210,7 @@ computer's dock, and opens even without a connection.
   edges (`viewport-fit=cover`), so the frame keeps clear of a notch and a home bar with
   `env(safe-area-inset-*)`.
 - **The service worker** (`apps/web/sw/service-worker.ts`) keeps one copy of the app's files per
-  build. The app's pages (`/`, `/agents`, `/n/…`, read as `router.ts` reads them) come from the
+  build. The app's pages (`/`, `/agents`, `/inbox`, `/n/…`, read as `router.ts` reads them) come from the
   network first, so a fresh open is always the newest build and a deploy never leaves an old app
   talking to a new cloud; when the network fails or takes more than 4 seconds, the page kept with
   the build opens, and it says plainly that Quillipi can't be reached, with Try again, and opens
@@ -2378,7 +2465,8 @@ neither: Recently deleted is in tables of its own, which 0.10.2 never reads (Del
 the library to 6: organizations' rules for AIs and notebooks' own, which 0.10.3 would ignore and so
 let AIs write where an organization said Read only (AIs in teams); rooms stay 3. 0.13.0 raises the
 library to 7 and rooms to 4: notebooks' review rules and sealed waiting commits, without which 0.12.2
-would commit what waits for review (Review). A change an older
+would commit what waits for review (Review). 0.13.1 raises neither: letters are in tables of their own,
+which 0.13.0 never reads (The Inbox). A change an older
 release would simply not read doesn't raise them: 0.6.3 added the access keys' two columns
 to `connections` (`addColumns`, on every open, as new tables are made), which 0.6.2 never reads,
 so 0.6.2 still opens a library 0.6.3 saved, where keys don't work. 0.7.4 added two more columns
@@ -2840,6 +2928,21 @@ are remembered per notebook in local storage.
   under `wrangler dev` checked it on the screens as four people with their AIs, at 1440 and 390 pixels
   wide, with two reviewers answering at the same moment, a page opened before the library's cards were
   in, and the connection gone, on the laptop program too, and moved what 0.12.2 kept forward.
+- The Inbox (0.13.1): `packages/core/test/inbox.test.ts` has which letter stands in for which, what it
+  then tells, and the tab each is in. `apps/cloud/test/inbox.test.ts` has who gets each letter and who
+  doesn't, from the library and from rooms that tell it; that one about something its reader can't see
+  any more is neither shown nor counted, and comes back with their access; new and read, tabs and pages,
+  90 days and at most 1,000 letters; an AI that was at work before 0.13.1 called no news, and one that
+  came in after, once; what open pages hear, as they open and in one message after; the calls as a
+  browser makes them; and a library of 7 that 0.13.0 still opens. `notebook-host.test.ts` has whom a room
+  names to the library when a commit is answered. `apps/web/test/inbox.test.ts` has every sentence and
+  the place it opens, what waits for you, the number, the days, the page's letters kept in order as new
+  ones come in, reading them, and a section opened at a paragraph before and after its page is there.
+  `packages/engine/test/review.test.ts` has what was sent back starting unticked, for whom and until
+  when; `ais-here.test.ts` and `apps/web/test/ais-live.test.ts` an AI's cursor staying where it stopped
+  while others write after it; `flags.test.ts` where a name goes. A rehearsal under `wrangler dev` took
+  what 0.13.0 kept to 0.13.1, back and forward again, with five people and their AIs, and checked it on
+  the screens at 1440 and 390 pixels wide, with changes coming in while a page was open.
 - By hand for 0.3.0: the release built twice is the same file; a copy made from `deploy/`, with
   Wrangler from its own lockfile, builds from it and uploads exactly what a deploy from source
   does, and runs under `wrangler dev`; `deploy.mjs` and `publish.mjs` ran against stand-ins for

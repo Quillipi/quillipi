@@ -67,6 +67,13 @@ updates it at once.
   shows as content, never as page code. A note sent back with a commit reaches the AI that asked as the
   quoted words of the person who wrote it. The audit log keeps each answer. A release from before
   0.13.0, which knows of no rule, refuses the notebooks and the library.
+- Everyone's Inbox (since 0.13.1) is theirs alone: a letter goes to the people it concerns, and each time
+  it is read Quillipi checks again what its reader may see. One about a notebook they can't open or an
+  organization they are out of isn't shown or counted, so its name, a commit's message or a note never
+  reaches them; only a letter that tells them of that loss itself does, with the name it had. What only
+  an organization's Owners and Admins may know isn't shown to someone who no longer is one. An AI can't
+  read letters or mark them read. An AI or a key that starts to work as you always has one, so one you
+  didn't let in shows.
 - Living together (since 0.12.0): who has a notebook open, and where, goes to the others who
   may open it, and cursors, pointers on drawings (since 0.12.1) and words as they are typed only to
   those in the same section, all through that notebook's own room. None of it is stored or reaches an

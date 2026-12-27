@@ -1,8 +1,7 @@
-/** What each AI may do (0.7.4), as the Agents page and the bell say it (rights.ts, news.ts), which need no browser. */
-import type { NotebookCard, RightsChange } from '@inklog/core';
+/** What each AI may do (0.7.4), as the Agents page says it (rights.ts), which needs no browser. */
+import type { RightsChange } from '@inklog/core';
 import { describe, expect, it } from 'vitest';
-import { homeNews } from '../src/news';
-import { byYou, kvWarning, modeName, notebooksText, reconnectsFor, rightsNews, rightsText } from '../src/rights';
+import { byYou, kvWarning, modeName, notebooksText, reconnectsFor, rightsText } from '../src/rights';
 
 const TITLES: Record<string, string> = { 'kimet-docs': 'KiMet Docs', aiva: 'AIVA', plan: 'Plan', pricing: 'Pricing' };
 const titleOf = (id: string) => TITLES[id] ?? id;
@@ -70,21 +69,5 @@ describe('Workers KV’s free daily operations', () => {
     });
     expect(kvWarning({ ...day, reads: 95_000, writes: 900 }, clock)).toMatchObject({ kind: 'reads', used: 95_000, limit: 100_000 });
     expect(kvWarning({ ...day, writes: 1_000 }, clock)?.text).toContain('On the free plan, apps can’t sign in or renew until 00:00 (00:00 UTC).');
-  });
-});
-
-describe('the bell', () => {
-  const card: NotebookCard = { id: 'plan', title: 'Plan', colour: '#c4413b', createdBy: 'Karan', createdAt: 0, from: 'new', archived: false, updatedAt: 0 };
-
-  it('rings for an AI that connected and a key made while you were away, and offers the Agents page', () => {
-    const rights = [change({ id: 2, what: 'key made', ai: 'n8n', key: true, mode: 'read' }), change({ id: 1, what: 'connected', ai: 'Codex', mode: 'review', notebooks: ['plan'] })];
-    expect(rightsNews(rights[1]!, titleOf)).toBe('Codex connected: Commits wait for you, Plan');
-    const news = homeNews([card], NOW - 60_000, NOW, () => '12:00', rights);
-    expect(news.items).toEqual([
-      { key: 'rights:2', agent: true, ring: true, text: 'Key “n8n” made: Read only' },
-      { key: 'rights:1', agent: true, ring: true, text: 'Codex connected: Commits wait for you, Plan' },
-    ]);
-    expect(news.actions).toEqual([{ label: 'Open Agents', to: { page: 'agents' } }]);
-    expect(homeNews([card], NOW - 60_000, NOW, () => '12:00').items).toEqual([]);
   });
 });

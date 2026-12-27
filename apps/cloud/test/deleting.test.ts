@@ -61,7 +61,8 @@ function shelf(clock = { now: T0 }) {
       },
     },
     now: () => clock.now,
-    onChange: (change) => changes.push(change),
+    // Letters and invites have tests of their own (inbox.test.ts).
+    onChange: (change) => change.type !== 'inbox' && change.type !== 'invites' && changes.push(change),
     schedule: async (time) => void alarms.push(time),
   });
   library.keepSettings(SETTINGS);
@@ -644,6 +645,44 @@ describe('through the Worker', () => {
     const back = new Browser(c);
     await signIn(c, back, '/', 'priya');
     expect((await back.open(new URL('/api/home', ORIGIN))).status).toBe(200);
+  });
+
+  it('says what became of an organization at its own address, to those who were in it (0.13.1)', async () => {
+    const c = await cloud({}, { rooms: 'real' });
+    const karan = await owner(c);
+    const org = await (await post(karan, '/api/orgs', { name: 'Acme', slug: 'acme' })).json();
+    const other = await (await post(karan, '/api/orgs', { name: 'Beta', slug: 'beta' })).json();
+    c.github.addAccount('priya', Number(PRIYA.id), 'User');
+    c.github.signedIn = { id: Number(PRIYA.id), login: 'priya', name: 'Priya Shah' };
+    const priya = new Browser(c);
+    for (const id of [org.id, other.id]) {
+      const { invites } = await (await post(karan, `/api/orgs/${id}/invites`, { usernames: ['priya'], role: 'member' })).json();
+      const link = new URL(invites[0].link);
+      if (id === org.id) await signIn(c, priya, link.pathname, 'priya');
+      await priya.open(link, form('decision=join'));
+    }
+    const at = (browser: Browser, slug: string) => browser.open(new URL(`/api/o/${slug}`, ORIGIN));
+
+    // In it, or never in it, nothing is said to be there.
+    for (const slug of ['acme', 'nobody']) {
+      const answer = await at(priya, slug);
+      expect([answer.status, await answer.json()]).toEqual([404, { error: 'Nothing is here.' }]);
+    }
+    const item = await (await post(karan, `/api/orgs/${org.id}/delete`, { name: 'Acme' })).json();
+    const hers = await at(priya, 'acme');
+    expect(hers.status).toBe(410);
+    expect(await hers.json()).toEqual({
+      error: 'The Octocat deleted Acme, with its notebooks. Its Owners can restore it from Recently deleted for 30 more days.',
+      deleted: { kind: 'org', title: 'Acme', org: 'Acme', by: 'The Octocat', at: item.at, until: item.until, restore: false, address: 'acme' },
+    });
+    expect((await (await at(karan, 'acme')).json()).deleted.restore).toBe(true);
+    // Out of the other since: she is told that. She keeps a third, so she still comes in here.
+    const third = await (await post(karan, '/api/orgs', { name: 'Gamma', slug: 'gamma' })).json();
+    const { invites } = await (await post(karan, `/api/orgs/${third.id}/invites`, { usernames: ['priya'], role: 'member' })).json();
+    await priya.open(new URL(invites[0].link), form('decision=join'));
+    expect((await post(karan, `/api/orgs/${other.id}/people/${PRIYA.id}/remove`, {})).status).toBe(200);
+    const out = await at(priya, 'beta');
+    expect([out.status, await out.json()]).toEqual([403, { error: 'You’re no longer in Beta: an Owner or Admin removed you.', gone: true }]);
   });
 
   it('lets only an organization’s Owners delete it, with its name typed, and gives it back', async () => {

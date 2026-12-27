@@ -77,10 +77,10 @@ describe('whose commits need review in a notebook', () => {
 
   it('is in the audit log with each commit a person approved or sent back, by its first line, and only an organization’s', async () => {
     const { library, org, roadmap, diary } = await acmeWithRoadmap();
-    library.reviewed(roadmap.id, OWNER, { how: 'approved', message: 'Set the Team price\n\nWith why.', by: 'Claude via claude.ai (Priya Shah)', number: 12 });
-    library.reviewed(roadmap.id, OWNER, { how: 'sent-back', message: 'Rewrite the FAQ', by: 'Priya Shah', note: `Use rupees, not dollars. ${'And why. '.repeat(60)}` });
-    library.reviewed(diary.id, PRIYA.id, { how: 'approved', message: 'Mine', by: 'Claude via claude.ai (Priya Shah)', number: 2 });
-    library.reviewed('no-such-room', OWNER, { how: 'approved', message: 'Gone', by: 'Priya Shah', number: 2 });
+    library.reviewed(roadmap.id, OWNER, { id: 'r7k2qa', how: 'approved', message: 'Set the Team price\n\nWith why.', by: 'Claude via claude.ai (Priya Shah)', number: 12 });
+    library.reviewed(roadmap.id, OWNER, { id: 'r7k2qb', how: 'sent-back', message: 'Rewrite the FAQ', by: 'Priya Shah', note: `Use rupees, not dollars. ${'And why. '.repeat(60)}` });
+    library.reviewed(diary.id, PRIYA.id, { id: 'r7k2qc', how: 'approved', message: 'Mine', by: 'Claude via claude.ai (Priya Shah)', number: 2 });
+    library.reviewed('no-such-room', OWNER, { id: 'r7k2qd', how: 'approved', message: 'Gone', by: 'Priya Shah', number: 2 });
     const [back, approved] = library.auditLog(OWNER, org.id);
     expect(approved).toMatchObject({ what: 'commit approved', name: 'Roadmap', who: { kind: 'person', id: OWNER, name: 'The Octocat' }, commit: { message: 'Set the Team price', by: 'Claude via claude.ai (Priya Shah)', number: 12 } });
     expect(back).toMatchObject({ what: 'commit sent back', name: 'Roadmap', commit: { message: 'Rewrite the FAQ', by: 'Priya Shah' } });
@@ -157,7 +157,7 @@ describe('a review, through the Worker', () => {
     expect(review).toBe('ais');
     expect(waiting).toEqual([expect.objectContaining({ message: 'Set the date', version: 1, yours: true, by: expect.objectContaining({ kind: 'agent', name: 'Claude via claude.ai' }) })]);
     // Home's card says what waits, with whose AI asked, so each person's bell counts what they may answer.
-    expect((await home(karan)).summary).toMatchObject({ held: 1, waiting: [{ id: waiting[0]!.id, message: 'Set the date', by: { kind: 'agent', of: { id: PRIYA.id, name: 'Priya Shah' } }, ai: true, count: 1, sections: ['Plan'] }] });
+    expect((await home(karan)).summary).toMatchObject({ held: 1, waiting: [{ id: waiting[0]!.id, message: 'Set the date', by: { kind: 'agent', of: { id: PRIYA.id, name: 'Priya Shah' } }, ai: true, count: 1, sections: ['Plan'] }], recent: [{ title: 'Plan', waits: true }] });
     const page = (await get(priya, `review?id=${waiting[0]!.id}`)) as { sections: { title: string; changes: { kind: string }[] }[] };
     expect(page.sections.map(({ title, changes }) => [title, changes.map((change) => change.kind)])).toEqual([['Plan', ['added']]]);
     // Priya, with Can edit, no longer approves her own AI here; Ravi, who Can review, does.

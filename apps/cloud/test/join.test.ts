@@ -38,7 +38,8 @@ function shelf(clock = { now: Date.UTC(2026, 11, 12) }) {
   const library = new Library(sql, {
     rooms: { create: async () => 'made', adopt: async () => '', close: async (room, person, code, reason) => void closed.push({ room, person, code, reason }) },
     now: () => clock.now,
-    onChange: (change) => changes.push(change),
+    // Letters and invites have tests of their own (inbox.test.ts).
+    onChange: (change) => change.type !== 'inbox' && change.type !== 'invites' && changes.push(change),
   });
   library.keepSettings(SETTINGS);
   return { library, sql, clock, closed, changes };
@@ -276,7 +277,7 @@ describe('each person’s own', () => {
     library.makeKey(priya.id, 'n8n', 'edit', SHA, []);
     expect(library.rights(20, priya.id).map((change) => change.what)).toEqual(['key made']);
     expect(library.rights(20, OWNER)).toEqual([]);
-    expect(library.rightsSince(0, OWNER)).toEqual([]);
+    expect(library.inbox(OWNER).letters.filter((letter) => letter.what === 'key made')).toEqual([]);
     // Notebooks a day count per person.
     for (let n = 0; n < NEW_NOTEBOOKS_PER_DAY; n++) await library.create({ title: `Idea ${n}`, by: 'Priya Shah', person: priya.id });
     await expect(library.create({ title: 'One more', by: 'Priya Shah', person: priya.id })).rejects.toThrow(`Quillipi makes at most ${NEW_NOTEBOOKS_PER_DAY} notebooks a day for each person and their AIs`);
@@ -290,18 +291,16 @@ describe('each person’s own', () => {
     expect(() => library.makeOrg(priya.id, { name: 'Beta', slug: 'beta' })).toThrow('Only The Octocat makes organizations here. Ask to be invited to one.');
   });
 
-  it('tells Owners and Admins who joined and left since their last visit, not of themselves', async () => {
+  it('writes to Owners and Admins who joined and left, not of themselves', async () => {
     const { library, clock } = shelf();
     const org = library.makeOrg(OWNER, acme);
-    const before = clock.now;
     clock.now += 1000;
     joinWithLink(library, org.id, priya);
     clock.now += 1000;
     joinWithLink(library, org.id, ravi);
     await library.leave(ravi.id, org.id);
-    expect(library.peopleNews(OWNER, before).map(({ what, name, org: where }) => `${name} ${what} ${where}`)).toEqual(['Ravi Rao left Acme', 'Ravi Rao joined Acme', 'Priya Shah joined Acme']);
-    expect(library.peopleNews(OWNER, undefined)).toEqual([]);
-    expect(library.peopleNews(priya.id, before)).toEqual([]);
+    expect(library.inbox(OWNER).letters.map(({ what, by, org: where }) => `${by?.name}: ${what}, ${where?.name}`)).toEqual(['Ravi Rao: person left, Acme', 'Ravi Rao: person joined, Acme', 'Priya Shah: person joined, Acme']);
+    expect(library.inbox(priya.id).letters).toEqual([]);
   });
 });
 

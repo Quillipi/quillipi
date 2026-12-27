@@ -9,7 +9,7 @@
 import { type DeletedItem, type Restored, leftText } from '@inklog/core';
 import { RotateCcw, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Notice, Problem } from '../App';
+import { NoOrgHere, Notice, Problem } from '../App';
 import { api } from '../api';
 import { backupNote, deletedIn, deletedIntro, rowWarning } from '../deleting';
 import { follow } from '../frame/Rail';
@@ -39,7 +39,7 @@ export function Deleted() {
 
   if (error) return <Problem error={error} />;
   if (route.page === 'deleted' && route.org && !orgs.some((org) => org.slug === route.org)) {
-    return loaded ? <Notice title="Nothing is here">This organization isn't one of yours, or its address changed.</Notice> : <Notice>Opening…</Notice>;
+    return loaded ? <NoOrgHere slug={route.org} /> : <Notice>Opening…</Notice>;
   }
   const notebooks = items.filter((item) => item.kind === 'notebook');
   const deletedOrgs = items.filter((item) => item.kind === 'org');

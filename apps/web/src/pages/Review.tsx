@@ -22,7 +22,6 @@ import { SendBack } from '../dialogs/SendBack';
 import { folderName } from '../frame/NotebookTree';
 import { follow } from '../frame/Rail';
 import { cn } from '../lib/cn';
-import { plural } from '../news';
 import { alsoBy, asks, cutsText, holdsText, whoCanReview, youMayAnswer } from '../review';
 import { href } from '../router';
 import { cardAt } from '../spaces';
@@ -212,7 +211,6 @@ export function Review({ id }: { id: string }) {
 
 /** Who asks to commit what: the message whole, how much it holds and when it was asked, and what it cuts. */
 function Asked({ waiting, me }: { waiting: WaitingCommit; me: string | undefined }) {
-  const login = useShelf((state) => state.me?.login);
   const { who, asks: verb } = asks(waiting.by, me);
   const agent = waiting.by.kind === 'agent';
   const title = firstLine(waiting.message, 200);
@@ -221,7 +219,7 @@ function Asked({ waiting, me }: { waiting: WaitingCommit; me: string | undefined
   return (
     <>
       <p className="flex items-center gap-2 text-[13.5px]">
-        <Face name={waiting.by.name} agent={agent} login={who === 'You' ? login : undefined} size={26} className="ring-0" />
+        <Face name={waiting.by.name} agent={agent} id={waiting.by.id} size={26} className="ring-0" />
         <span className="min-w-0">
           <strong className={cn('font-semibold', agent && 'text-agent')}>{who}</strong> {verb} to commit
         </span>

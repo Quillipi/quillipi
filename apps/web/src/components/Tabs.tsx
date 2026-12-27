@@ -17,12 +17,15 @@
 import { Check, ChevronDown, CloudOff, Eye, FileText, History, House, LoaderCircle, Plus, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ShareButton, useSharing } from '../dialogs/Share';
-import { Account, Bell, PanelButton, ROUND_BUTTON, UpdateButton } from '../frame/TopBar';
+import { Bell } from '../frame/Bell';
+import { Account, PanelButton, UpdateButton } from '../frame/TopBar';
 import { cn } from '../lib/cn';
 import { href, navigate, useRoute } from '../router';
-import { useApp, useCan, useWaitingForYou } from '../store';
 import { aisIn } from '../makers';
-import { AgentMark, Face, WetDot, changedBy } from '../ui/Marks';
+import { uncommittedIn } from '../review';
+import { useApp, useCan, useWaitingForYou } from '../store';
+import { ROUND_BUTTON } from '../ui/Button';
+import { AgentMark, WetDot, changedBy } from '../ui/Marks';
 import { MenuButton, type MenuItem } from '../ui/Menu';
 import { Tooltip } from '../ui/Tooltip';
 import { PeopleHere } from './People';
@@ -297,7 +300,7 @@ function Status() {
 /** Opens and closes the History panel; it carries the number of uncommitted changes, and ✦ when a commit waits for you. */
 function HistoryButton() {
   const open = useApp((state) => state.historyOpen);
-  const pending = useApp((state) => state.info?.pending.length ?? 0);
+  const pending = useApp((state) => (state.info ? uncommittedIn(state.info).length : 0));
   const waiting = useWaitingForYou().length;
   const label = `History${pending ? `: ${pending} uncommitted` : ''}${waiting ? `, ${waiting} waiting for you` : ''}`;
   return (

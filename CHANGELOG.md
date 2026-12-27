@@ -4,6 +4,43 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.13.1 (2026-12-27)
+
+**The Inbox** (Teams, step T6b): what concerns you, in one place. On top lies what waits for you, and
+under it what people did. Nothing to set up, and 0.13.0 still opens what this version keeps.
+
+- **The bell opens your Inbox** (Karan's choice): what waits for you, then what is new, then what AIs did
+  since your last visit. Its number is what waits and what is new together. On a phone it comes up from
+  the bottom.
+- **What waits for you stays until someone answers it**: commits to review, the longest waiting first,
+  and invites. Mark all read leaves it there, and once another reviewer has answered a commit it is gone
+  from your list too.
+- **What people did that concerns you**: your commit, or your AI's, was approved, or sent back with a
+  note; someone saved over your words, which opens at the paragraph where yours are kept; your role, or
+  what you may do in a notebook, changed; something you could see was deleted or came back; an AI
+  connected to your account. If you run an organization: who joined, left or said no, which AIs started
+  working in it, and the keys made for it.
+- **A page of its own** at `/inbox`, with All, Reviews, Invites and AIs, day by day, for 90 days. It is
+  live: what you read on the phone is read on the laptop.
+- **It stays quiet.** Edits and commits aren't in it, and what changed again before you looked is told
+  once, as it is now, or not at all when it is back as it was.
+- **Nobody hears of what they may not see.** Something about a notebook you can't open any more isn't
+  shown or counted, and comes back if your access does.
+- In History, **a change you sent back starts unticked**, so your own next commit doesn't put in the words
+  you just refused. Its writer's next commit asks for it again, as before.
+- An AI's cursor stays where the AI stopped. Words someone adds after it no longer look like the AI's.
+- The name on a cursor no longer covers the words around it.
+- Uncommitted changes are one number everywhere, on Home, in the notebook and in History. What waits for
+  review is counted by itself, and a section with nothing else changed says "Waits for review", where
+  Home said "Committed".
+- People show with their GitHub picture in History, on review pages and in Needs review, where some were
+  only a letter.
+- Someone who has an organization open as it is deleted, or opens its link after, reads that it was
+  deleted, by whom, and until when its Owners can restore it. It said "Nothing is here".
+- Opening a paragraph in a section that wasn't open yet now goes to it and marks it, as from History.
+- The audit log no longer ends a quoted note with two full stops.
+- hono 4.13.26, which fixes a low-severity problem in its AWS Lambda adapters. Quillipi doesn't use them.
+
 ## 0.13.0 (2026-12-25)
 
 **Review** (Teams, step T6a): a notebook can say whose commits need review. Such a commit waits,

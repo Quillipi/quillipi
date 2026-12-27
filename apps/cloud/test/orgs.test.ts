@@ -357,7 +357,9 @@ describe('through the app’s calls', () => {
     expect(notebookPath('/api/n/inklog')).toEqual({ address: 'inklog', rest: '' });
     expect(notebookPath('/api/o/acme/n/roadmap/files/assets/a.png')).toEqual({ address: 'acme/roadmap', rest: '/files/assets/a.png' });
     expect(notebookPath('/api/o/acme/n/roadmap/ws')).toEqual({ address: 'acme/roadmap', rest: '/ws' });
-    expect(notebookPath('/api/o/acme')).toBeUndefined();
+    // An organization's own address names no notebook in it (0.13.1).
+    expect(notebookPath('/api/o/acme')).toEqual({ address: 'acme/', rest: '' });
+    expect(notebookPath('/api/o/acme/x')).toBeUndefined();
     expect(notebookPath('/api/n/%E0%A4%A')).toBeUndefined();
   });
 });

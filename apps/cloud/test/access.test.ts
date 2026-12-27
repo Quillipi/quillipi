@@ -39,7 +39,8 @@ function shelf() {
       close: async (room, person) => void closed.push({ room, person }),
       access: async (room, person, level, reason) => void levels.push({ room, person, level, reason }),
     },
-    onChange: (change) => changes.push(change),
+    // Letters and invites have tests of their own (inbox.test.ts).
+    onChange: (change) => change.type !== 'inbox' && change.type !== 'invites' && changes.push(change),
   });
   library.keepSettings(SETTINGS);
   return { library, levels, closed, changes };

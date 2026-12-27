@@ -39,7 +39,7 @@
 import { LEVEL_WORDS, type NotebookCard, type Org, type OrgPerson, type RecentEdit, type SectionMark, type WaitingInvite, canInOrg, firstLine } from '@inklog/core';
 import { Archive, ArrowUpDown, Check, ChevronDown, ChevronRight, Ellipsis, FileText, LogOut, Mail, Plus, Search, Sparkles, Trash2, UserPlus, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { Notice, Problem } from '../App';
+import { NoOrgHere, Notice, Problem } from '../App';
 import { api } from '../api';
 import { follow } from '../frame/Rail';
 import { Band, TopBar } from '../frame/TopBar';
@@ -48,7 +48,7 @@ import { stillness } from '../lib/motion';
 import { aiCalled, commitAi, listed } from '../makers';
 import { type NotebookOrder, backups, getStarted, madeByAgent, plural, sortNotebooks } from '../news';
 import { useHere, SpaceChip } from '../frame/SpaceSwitcher';
-import { askerOnHome, toReview } from '../review';
+import { askerOnHome, toReview, uncommittedOn } from '../review';
 import { href, navigate, useRoute } from '../router';
 import { type Here, addressOf, inSpace, orgLine, placesToMove, spaceName } from '../spaces';
 import { loadHome, useShelf } from '../store';
@@ -90,16 +90,7 @@ export function Home() {
   if (away) return <Notice>Opening…</Notice>;
   // An organization's Home once you are known to be in it.
   if (route.page === 'home' && route.org && !orgs.some((org) => org.slug === route.org)) {
-    return loaded ? (
-      <Notice title="Nothing is here">
-        <p>This organization isn't one of yours, or its address changed.</p>
-        <p>
-          <a href="/">Go to your Home</a>
-        </p>
-      </Notice>
-    ) : (
-      <Notice>Opening…</Notice>
-    );
+    return loaded ? <NoOrgHere slug={route.org} /> : <Notice>Opening…</Notice>;
   }
   const live = cards.filter((card) => !card.archived && inSpace(card, here));
   // Get started is about the Quillipi itself, so it is on its owner's own Home.
@@ -667,6 +658,7 @@ function NotebookCardFolder({ card, deep, here }: { card: NotebookCard; deep: bo
   const summary = card.summary;
   // What waits for you here (since 0.13.0): a commit someone else answers isn't yours to do.
   const waiting = toReview(card, me?.id).count;
+  const uncommitted = uncommittedOn(card);
   const byAgent = summary?.agentCommits.some((commit) => lastVisit === undefined || commit.at > lastVisit) ?? false;
   const newFromChat = card.from === 'new' && madeByAgent(card, me?.name) && Date.now() - card.createdAt < 24 * 60 * 60 * 1000;
   // Its facts, and after them the one thing that needs you, if anything does.
@@ -678,16 +670,16 @@ function NotebookCardFolder({ card, deep, here }: { card: NotebookCard; deep: bo
         <span className={cn('flex min-w-0 items-center gap-1 font-medium', deep ? 'text-[#ffb07a]' : 'text-agent')}>
           <AgentMark label="" className="text-[10px]" /> <span className="truncate">{waiting} to review</span>
         </span>
-      ) : summary.uncommitted ? (
+      ) : uncommitted ? (
         <span className={cn('flex min-w-0 items-center gap-1.5 font-medium', deep ? 'text-[#c9bcff]' : 'text-brand')}>
-          <WetDot className={deep ? 'bg-[#c9bcff]' : undefined} /> <span className="truncate">{summary.uncommitted} uncommitted</span>
+          <WetDot className={deep ? 'bg-[#c9bcff]' : undefined} /> <span className="truncate">{uncommitted} uncommitted</span>
         </span>
       ) : (
         <span className="truncate">
           {guest ? `${guest} · ${plural(summary.sections, 'section')}` : `${plural(summary.sections, 'section')} · ${plural(summary.commits, 'commit')}`}
         </span>
       )}
-      {newFromChat && !waiting && !summary.uncommitted && <AgentMark label={`Made by ${card.createdBy}`} className="text-[10px]" />}
+      {newFromChat && !waiting && !uncommitted && <AgentMark label={`Made by ${card.createdBy}`} className="text-[10px]" />}
     </span>
   );
   return (
@@ -864,6 +856,8 @@ function Sections({ cards }: { cards: NotebookCard[] }) {
                         <Pill tone="wet">
                           <WetDot /> {mark.count} uncommitted
                         </Pill>
+                      ) : edit.waits ? (
+                        <Pill tone="agent">Waits for review</Pill>
                       ) : (
                         <Pill>Committed</Pill>
                       )}
@@ -897,7 +891,7 @@ function Sections({ cards }: { cards: NotebookCard[] }) {
                       </span>
                     </span>
                   </td>
-                  <td className={cn(CELL, 'max-md:hidden')}>{commit && <Person name={askerOnHome(commit.by, me?.id)} agent={commit.by.kind === 'agent'} login={commit.by.kind === 'person' && commit.by.id === me?.id ? me?.login : undefined} />}</td>
+                  <td className={cn(CELL, 'max-md:hidden')}>{commit && <Person name={askerOnHome(commit.by, me?.id)} agent={commit.by.kind === 'agent'} id={commit.by.id} />}</td>
                   <td className={cn(CELL, 'pr-4 text-right whitespace-nowrap text-muted-foreground')}>{commit && <Ago at={commit.at} />}</td>
                 </tr>
               ))}
@@ -1011,7 +1005,6 @@ function SectionName({ card, id, title, folder }: { card: NotebookCard; id: stri
   );
 }
 
-/** Who, as a face and a name. */
 /**
  * Who made a section's uncommitted changes: its AIs by name, someone else's with its person's (since
  * 0.11.0), and you. A room's report from before 0.6.0 doesn't name them.
@@ -1022,10 +1015,11 @@ function changers(mark: SectionMark, me: string | undefined): string {
   return listed([...ais, ...(mark.person ? ['you'] : [])]);
 }
 
-export function Person({ name, agent = false, login }: { name: string; agent?: boolean; login?: string }) {
+/** Who, as a face and a name. */
+export function Person({ name, agent = false, login, id }: { name: string; agent?: boolean; login?: string; id?: string }) {
   return (
     <span className={cn('flex min-w-0 items-center gap-2', agent && 'text-agent')}>
-      <Face name={name} agent={agent} login={login} size={24} className="ring-0" />
+      <Face name={name} agent={agent} login={login} id={id} size={24} className="ring-0" />
       <span className="truncate">{name}</span>
     </span>
   );

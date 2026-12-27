@@ -6,6 +6,9 @@
  * hears after each call anyway (engine.ts, aisHere), and each page works out from there, by its own
  * clock, what still holds. Kept pure, so the engine and the app share one set of rules.
  */
+import { type Block, isTextBlock } from './blocks.js';
+import { wordDiff } from './diff.js';
+import { inlineToPlain } from './inline.js';
 import { textFingerprint } from './instructions.js';
 import type { AgentActor, AiPerson } from './protocol.js';
 
@@ -27,8 +30,11 @@ export interface AiHere {
   quiet: number;
   /** What its last call that named sections did: which ones, whether it wrote in them, and how long ago. None until a call names one. */
   at?: { sections: string[]; writing: boolean; ago: number };
-  /** The block it last wrote in: where its cursor is, for a page that opens the section after. */
-  wrote?: { section: string; block: string };
+  /**
+   * The block it last wrote in, where its cursor is, for a page that opens the section after; and
+   * since 0.13.1 how many characters into the block's words it stopped, for a block that has words.
+   */
+  wrote?: { section: string; block: string; at?: number };
 }
 
 /** An AI chat as it stands now, some time after its info was made. */
@@ -77,4 +83,42 @@ export function aisNow(ais: readonly AiHere[], age: number): AiNow[] {
 export function nextChange(ais: readonly AiHere[], age: number): number | undefined {
   const times = ais.flatMap(({ quiet, at }) => [AI_HERE_MS - quiet, AI_QUIET_MS - quiet, ...(at ? [AI_BUSY_MS - at.ago] : [])]).filter((time) => time > age);
   return times.length ? Math.min(...times) - age : undefined;
+}
+
+/**
+ * Where an AI stopped in a block it changed (since 0.13.1), in characters into its words: after the
+ * last ones it put in, or at the block's end when it put none in, as when it only took some out.
+ * Undefined for a block without words of its own, such as a drawing.
+ */
+export function stoppedAt(before: Block | undefined, after: Block): number | undefined {
+  const words = plainOf(after);
+  if (words === undefined) return undefined;
+  let end = 0;
+  let last: number | undefined;
+  for (const { kind, text } of wordDiff((before && plainOf(before)) ?? '', words)) {
+    if (kind !== 'removed') end += text.length;
+    if (kind === 'added') last = end;
+  }
+  return last ?? words.length;
+}
+
+/**
+ * The same place once someone else changed the block's words `from` into `to` (since 0.13.1): what they
+ * put before it moves it along, and what they put right after it stays after it, so none of theirs
+ * looks like the AI's. Where they wrote over the words it stopped at, it is where theirs start.
+ */
+export function stillAt(from: string, to: string, at: number): number {
+  const shorter = Math.min(from.length, to.length);
+  let start = 0;
+  while (start < shorter && from[start] === to[start]) start++;
+  if (at <= start) return at;
+  let end = 0;
+  while (end < shorter - start && from[from.length - 1 - end] === to[to.length - 1 - end]) end++;
+  return at > from.length - end ? at + to.length - from.length : start;
+}
+
+/** A block's words as they look, without the marks that make them bold or a link; undefined when it has none of its own. */
+export function plainOf(block: Block): string | undefined {
+  if (block.type === 'code') return block.text;
+  return isTextBlock(block) ? inlineToPlain(block.text) : undefined;
 }

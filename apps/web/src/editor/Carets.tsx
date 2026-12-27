@@ -1,10 +1,11 @@
 /**
  * Other people's text cursors over the page (since 0.12.0, step T5a): a line in each person's colour
- * where their cursor is, with a flag of their name above it for as long as their cursor is there
- * (Karan's choice: so a pause doesn't hide where someone was typing), at half strength while their
- * page is behind other windows; and on a paragraph someone is typing in, a tag with their name. A
- * keystroke refused there makes the tag say when it is yours. An AI's cursor is orange, with ✦ before
- * its name, and goes along as its words come in (since 0.12.1, ai-writing.ts).
+ * where their cursor is, with a flag of their name for as long as their cursor is there (Karan's
+ * choice: so a pause doesn't hide where someone was typing), where it covers no words when there is
+ * such a place (flags.ts, since 0.13.1), and at half strength while their page is behind other
+ * windows; and on a paragraph someone is typing in, a tag with their name. A keystroke refused there
+ * makes the tag say when it is yours. An AI's cursor is orange, with ✦ before its name, and goes along
+ * as its words come in (since 0.12.1, ai-writing.ts).
  *
  * Drawn over the page, out of the text's way, so typing, selecting and input methods work as without
  * them, and never past the page's sides. Cursors glide to new places, unless the device asks for less
@@ -19,7 +20,8 @@ import { cn } from '../lib/cn';
 import { stillness } from '../lib/motion';
 import { Spark } from '../ui/Marks';
 import { cursorAt, writesFor } from './ai-writing';
-import { WAITING_EVENT, blockIndex, firstName, posOf, rangeOf, togetherIn } from './presence';
+import { type Box, type Flag, covers, placeFlag } from './flags';
+import { type TheirCaret, WAITING_EVENT, blockIndex, firstName, posOf, rangeOf, togetherIn } from './presence';
 
 interface DrawnCaret {
   from: string;
@@ -30,11 +32,7 @@ interface DrawnCaret {
   x: number;
   y: number;
   height: number;
-  /** How far the flag is lifted, so two flags on one line don't cover each other. */
-  lift: number;
-  /** How far it is moved left, so it ends inside the page. */
-  shift: number;
-  width: number;
+  flag: Flag;
 }
 
 interface DrawnTag {
@@ -50,7 +48,6 @@ interface DrawnTag {
   below: boolean;
 }
 
-const FLAG_HEIGHT = 19;
 /** The widest a flag and a refused tag's words may be (editor.css). */
 const MAX_FLAG = 260;
 const MAX_TAG = 420;
@@ -106,13 +103,23 @@ export function Carets({ editor }: { editor: Editor }) {
       })}
       {drawn.carets.map((caret) => (
         <span key={caret.from} className={cn('their-caret', !caret.active && 'away')} style={{ '--who': caret.colour, transform: `translate(${caret.x}px, ${caret.y}px)`, height: caret.height } as React.CSSProperties}>
-          <span className={cn('their-flag', caret.shift > 0 && 'shifted')} style={{ transform: `translate(${-caret.shift}px, ${-caret.lift}px)` }}>
-            {caret.ai && <Spark className="mr-1 inline size-2.5 align-[-0.5px]" />}
-            {caret.name}
-          </span>
+          <Flagged caret={caret} />
         </span>
       ))}
     </div>
+  );
+}
+
+/** The name on a cursor, placed from it; or only a small mark, where the name would cover words. */
+function Flagged({ caret: { name, ai, x, y, flag } }: { caret: DrawnCaret }) {
+  // The cursor is two pixels wide, around where it is.
+  const transform = `translate(${flag.box.left - (x - 1)}px, ${flag.box.top - y}px)`;
+  if (flag.place === 'small') return <span className="their-flag small" style={{ transform }} />;
+  return (
+    <span className={cn('their-flag', flag.place, flag.shifted && 'shifted')} style={{ transform }}>
+      {ai && <Spark className="mr-1 inline size-2.5 align-[-0.5px]" />}
+      {name}
+    </span>
   );
 }
 
@@ -131,30 +138,28 @@ function measure(editor: Editor, layer: HTMLElement): { carets: DrawnCaret[]; ta
   const base = layer.getBoundingClientRect();
   const index = blockIndex(state.doc);
   const now = stillness() ? Infinity : Date.now();
-  const drawn: DrawnCaret[] = [];
-  for (const { from, name, colour, active, ai, caret } of carets) {
+  const found: { caret: TheirCaret; pos: number; cursor: Box; comes: boolean }[] = [];
+  for (const theirs of carets) {
+    const { from, ai, caret } = theirs;
     const edit = ai && writing.find((candidate) => candidate.id === from);
     const chosen = rangeOf(state.doc, caret, index);
     // Someone who chose a drawing has their cursor at its top, not after it, where the next block starts.
     const pos = chosen?.whole ? chosen.from : posOf(state.doc, (edit && cursorAt(edit.blocks, now - edit.at)) ?? caret.head, index);
     const box = pos === undefined ? undefined : cursorBox(view, pos);
-    if (!box) continue;
-    const x = box.left - base.left;
-    const width = Math.min(MAX_FLAG, 12 + (ai ? 14 : 0) + textWidth(name, layer));
-    const shift = Math.max(0, Math.min(x - 1 + width - base.width, x - 1));
-    drawn.push({ from, name, colour, active, ...(ai ? { ai } : {}), x, y: box.top - base.top, height: Math.max(14, box.bottom - box.top), lift: 0, shift, width });
+    if (pos === undefined || !box) continue;
+    const [x, y] = [box.left - base.left, box.top - base.top];
+    const cursor = { left: x, right: x, top: y, bottom: y + Math.max(14, box.bottom - box.top) };
+    found.push({ caret: theirs, pos, cursor, comes: edit !== undefined && now - edit.at < writesFor(edit.blocks) });
   }
-  // Flags that would cover one another on a line are stacked, the later ones higher.
-  drawn.sort((a, b) => a.y - b.y || a.x - b.x);
-  const left = (flag: DrawnCaret) => flag.x - 1 - flag.shift;
-  for (let i = 0; i < drawn.length; i++) {
-    const flag = drawn[i]!;
-    for (let j = 0; j < i; j++) {
-      const other = drawn[j]!;
-      const sameLine = Math.abs(other.y - flag.y) < FLAG_HEIGHT;
-      const overlaps = left(flag) < left(other) + other.width && left(other) < left(flag) + flag.width;
-      if (sameLine && overlaps && other.lift === flag.lift) flag.lift += FLAG_HEIGHT;
-    }
+  // The first on the page has its flag first, so the others go around it.
+  found.sort((a, b) => a.cursor.top - b.cursor.top || a.cursor.left - b.cursor.left);
+  const drawn: DrawnCaret[] = [];
+  for (const { caret, pos, cursor, comes } of found) {
+    const { from, name, colour, active, ai } = caret;
+    const width = Math.min(MAX_FLAG, 12 + (ai ? 14 : 0) + textWidth(name, layer));
+    const words = comes ? [] : wordsAround(view, pos, base);
+    const flag = placeFlag({ cursor, width, page: base.width, words, flags: drawn.map((other) => other.flag.box), ...(ai ? { ai } : {}), comes });
+    drawn.push({ from, name, colour, active, ...(ai ? { ai } : {}), x: cursor.left, y: cursor.top, height: cursor.bottom - cursor.top, flag });
   }
   const tags: DrawnTag[] = [];
   for (const { block, name, colour } of waiting) {
@@ -168,10 +173,7 @@ function measure(editor: Editor, layer: HTMLElement): { carets: DrawnCaret[]; ta
     const wider = Math.min(MAX_TAG, base.width, 18 + textWidth(refused, layer));
     // A tag sits on the paragraph's top right, unless a name flag is there: then on its bottom right.
     // Its longer words are counted, so it stays where it is when they show.
-    const flagged = drawn.some((flag) => {
-      const bottom = flag.y - flag.lift;
-      return left(flag) < right + 4 && right - wider - 4 < left(flag) + flag.width && bottom - FLAG_HEIGHT < top + 13 && top - 15 < bottom;
-    });
+    const flagged = drawn.some(({ flag }) => covers(flag.box, { left: right - wider - 4, right: right + 4, top: top - 18, bottom: top + 16 }));
     // One wider than what it is on, as a small drawing, still starts inside the page.
     tags.push({ block, colour, words, x: Math.max(right, wide), refused, refusedX: Math.max(right, wider), y: flagged ? box.bottom - base.top : top, below: flagged });
   }
@@ -190,6 +192,36 @@ function cursorBox(view: EditorView, pos: number): { left: number; top: number; 
   } catch {
     return undefined; // the page has changed since this was asked for, and will be drawn again
   }
+}
+
+/**
+ * The boxes of the words a flag at this cursor could cover: its own block's, line by line, and those of
+ * the blocks before and after it; a drawing, an image or a table counts whole.
+ */
+function wordsAround(view: EditorView, pos: number, base: DOMRect): Box[] {
+  const { doc } = view.state;
+  const place = doc.resolve(pos);
+  const boxes: Box[] = [];
+  const add = ({ left, top, right, bottom }: DOMRect) => boxes.push({ left: left - base.left, top: top - base.top, right: right - base.left, bottom: bottom - base.top });
+  for (const index of [place.index(0) - 1, place.index(0), place.index(0) + 1]) {
+    const node = doc.maybeChild(index);
+    if (!node) continue;
+    const start = place.posAtIndex(index, 0);
+    if (!node.isTextblock) {
+      const box = ownBox(view, start);
+      if (box) add(box);
+      continue;
+    }
+    const element = view.nodeDOM(start);
+    if (!(element instanceof HTMLElement)) continue;
+    const texts = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+      range.selectNodeContents(text);
+      for (const line of range.getClientRects()) if (line.width > 0) add(line);
+    }
+  }
+  return boxes;
 }
 
 /** A block's own box on the screen. The editor's box around a drawing that floats beside the text has no height. */

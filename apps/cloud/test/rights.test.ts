@@ -119,16 +119,14 @@ describe('what a connection may do, in the library', () => {
     ]);
   });
 
-  it(`keeps the latest ${MAX_RIGHTS_KEPT} changes, and rings the bell only for an AI connecting or a key made since the last visit`, async () => {
+  it(`keeps the latest ${MAX_RIGHTS_KEPT} changes, and has a letter only for an AI connecting or a key made`, async () => {
     const { library, clock } = await shelf();
     const { id } = library.signedIn(chatgpt, 'web', [chatgpt.client]);
-    const visit = clock.now;
     clock.now += 1_000;
     library.setRights(OWNER, id, { mode: 'read' });
     library.signedIn(codex, 'computer', [codex.client]);
     library.makeKey(OWNER, 'n8n', 'edit', 'a'.repeat(64), []);
-    expect(library.rightsSince(visit).map(({ ai, what }) => `${ai} ${what}`)).toEqual(['n8n key made', 'Codex connected']);
-    expect(library.rightsSince(undefined)).toEqual([]);
+    expect(library.inbox(OWNER).letters.map(({ by, what, mode }) => `${by?.name}: ${what}, ${mode}`)).toEqual(['n8n: key made, edit', 'Codex: ai connected, edit', 'ChatGPT: ai connected, edit']);
     for (let n = 0; n < MAX_RIGHTS_KEPT; n++) library.setRights(OWNER, id, { mode: n % 2 ? 'read' : 'edit' });
     expect(library.rights(1000)).toHaveLength(MAX_RIGHTS_KEPT);
   });
@@ -285,16 +283,13 @@ describe('what an AI may do, at the door', () => {
     expect((await agentsData(browser)).connections[0]!.notebooks).toBeUndefined();
   });
 
-  it('rings Home’s bell for an AI that connected and a key made while the owner was away, and logs a disconnect', async () => {
+  it('has a letter in the Inbox for an AI that connected and a key made, and logs a disconnect', async () => {
     const c = await cloud();
     const browser = await owner(c);
     const home = async () => (await (await browser.open(new URL('/api/home', ORIGIN))).json()) as HomeData;
-    await home();
-    c.notebooks.clock.now += 60_000;
     await connect(c, new TestApp('ChatGPT', CHATGPT), undefined, 'review');
     await post(browser, '/api/keys', { name: 'n8n', mode: 'read' });
-    expect((await home()).rights?.map(({ ai, what, mode }) => `${ai} ${what} ${mode}`)).toEqual(['n8n key made read', 'ChatGPT connected review']);
-    expect((await home()).rights).toBeUndefined();
+    expect((await home()).inbox.letters.map(({ by, what, mode }) => `${by!.name}: ${what}, ${mode}`)).toEqual(['n8n: key made, read', 'ChatGPT: ai connected, review']);
     const { id } = (await agentsData(browser)).connections[0]!;
     expect((await post(browser, '/api/agents/disconnect', { id })).status).toBe(200);
     expect((await agentsData(browser)).rights[0]).toMatchObject({ ai: 'ChatGPT', what: 'disconnected' });

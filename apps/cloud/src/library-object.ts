@@ -4,10 +4,11 @@
  * one, and every room tells it how it stands after a change.
  *
  * Home keeps a live connection to it (the app opens it at /api/library/ws, after browser sign-in):
- * it gets every card the person may see and their organizations when it connects, and each change
- * after that which is theirs to see (since 0.9.0; library.ts, messageFor). Each connection keeps its
- * person through a nap, as a notebook's room does. The connections use WebSocket hibernation, so
- * the library costs nothing while nothing changes.
+ * it gets every card the person may see and their organizations when it connects, with their Inbox's
+ * newest letters and whether invites wait (since 0.13.1), and each change after that which is theirs
+ * to see (since 0.9.0; library.ts, messageFor). Each connection keeps its person through a nap, as a
+ * notebook's room does. The connections use WebSocket hibernation, so the library costs nothing
+ * while nothing changes.
  *
  * It also keeps Quillipi's settings (settings.ts). It sees the same variables and secrets as the
  * Worker, so whenever it opens it keeps a copy of the non-secret ones.
@@ -33,6 +34,9 @@ import type {
   Restored,
   InviteRole,
   KvUsage,
+  InboxNow,
+  InboxTab,
+  Letter,
   Level,
   MembersGet,
   NotebookCard,
@@ -41,7 +45,6 @@ import type {
   Org,
   OrgRole,
   OrgRules,
-  PeopleNews,
   Person,
   ReviewRule,
   RightsChange,
@@ -69,6 +72,7 @@ import {
   type NewNotebook,
   type Opened,
   type PeopleView,
+  type KeptWords,
   type ReviewAnswer,
   type Rights,
   type Route,
@@ -117,10 +121,6 @@ export class LibraryObject extends DurableObject<Env> {
 
   rights(limit?: number, person?: string): RightsChange[] {
     return this.open().rights(limit, person);
-  }
-
-  rightsSince(since: number | undefined, person?: string): RightsChange[] {
-    return this.open().rightsSince(since, person);
   }
 
   disconnected(person: string, id: string): void {
@@ -295,6 +295,23 @@ export class LibraryObject extends DurableObject<Env> {
     this.open().reviewed(room, person, answer);
   }
 
+  /** The Inbox (since 0.13.1): what rooms and people tell it, and what each person reads. */
+  wordsKept(room: string, person: string, words: KeptWords): void {
+    this.open().wordsKept(room, person, words);
+  }
+
+  inbox(person: string): InboxNow {
+    return this.open().inbox(person);
+  }
+
+  lettersOf(person: string, which: { before?: number; tab?: InboxTab }): { letters: Letter[]; older?: true } {
+    return this.open().lettersOf(person, which);
+  }
+
+  readLetters(person: string, id?: number): void {
+    this.open().readLetters(person, id);
+  }
+
   orgAis(person: string, id: string): OrgAis {
     return this.open().orgAis(person, id);
   }
@@ -443,10 +460,6 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().leave(person, id);
   }
 
-  peopleNews(person: string, since: number | undefined): PeopleNews[] {
-    return this.open().peopleNews(person, since);
-  }
-
   visit(person: string): number | undefined {
     return this.open().visit(person);
   }
@@ -545,6 +558,8 @@ export class LibraryObject extends DurableObject<Env> {
     const library = this.open();
     server.send(JSON.stringify({ type: 'cards', cards: library.cardsFor(person) }));
     server.send(JSON.stringify({ type: 'orgs', orgs: library.orgsOf(person) }));
+    server.send(JSON.stringify({ type: 'inbox', inbox: library.inbox(person) }));
+    server.send(JSON.stringify(library.invitesNews(person)));
     return new Response(null, { status: 101, webSocket: client });
   }
 

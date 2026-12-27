@@ -111,6 +111,34 @@ describe('an AI’s edit on an open page', () => {
     const spot = { block: last.id, offset: 1 + 'Always.'.length };
     expect(togetherIn(late.editor.state).carets).toMatchObject([{ from: ai.id, caret: { head: spot } }]);
   });
+
+  it('keeps its cursor where it stopped, whatever others write around it (0.13.1)', async () => {
+    const { engine, karan, priya, page, hearInfo } = await twoPages();
+    const ai = await claude(engine);
+    /** A page's paragraph with | where the AI's cursor is. */
+    const marked = (who: Pick<typeof karan, 'editor' | 'text'>) => {
+      const { block, offset } = togetherIn(who.editor.state).carets.find((caret) => caret.ai)!.caret.head;
+      const text = who.text(block)!;
+      return `${text.slice(0, offset - 1)}|${text.slice(offset - 1)}`;
+    };
+    await ai.replace(['bbbbbbbb', 'Price is $29 a month.']);
+    hearInfo();
+    for (const who of [karan, priya]) expect(marked(who)).toBe('Price is $29 a month|.');
+    // Priya goes on after it, and then writes before it: on her page as she types, on Karan's once she saves.
+    priya.type('month.', 'month. Cheap for a team.');
+    expect(marked(priya)).toBe('Price is $29 a month|. Cheap for a team.');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(marked(karan)).toBe('Price is $29 a month|. Cheap for a team.');
+    priya.type('Price is', 'The price is');
+    expect(marked(priya)).toBe('The price is $29 a month|. Cheap for a team.');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(marked(karan)).toBe('The price is $29 a month|. Cheap for a team.');
+    // A page that opens the section only now.
+    hearInfo();
+    const late = page(KARAN, 'pkaran');
+    late.together.refresh();
+    expect(marked(late)).toBe('The price is $29 a month|. Cheap for a team.');
+  });
 });
 
 describe('following', () => {

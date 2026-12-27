@@ -16,6 +16,7 @@ import { TogetherInSection } from '../editor/together';
 import { Notice, Unsaved } from '../App';
 import { isMine, useHere, watched } from '../here';
 import { stillness } from '../lib/motion';
+import { showsBlocks } from '../show-block';
 import { useApp, useCan } from '../store';
 import type { Heading } from '../tree/model';
 import { AgentView } from './AgentView';
@@ -225,11 +226,10 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
     };
   }, [following, editor]);
 
-  // A change pressed in the History panel: its block scrolls into view and flashes once.
+  // A paragraph asked for elsewhere, as a change pressed in the History panel: it scrolls into view and flashes once.
   useEffect(() => {
-    const show = (event: Event) => {
-      const { section, id: block } = (event as CustomEvent<{ section: string; id: string }>).detail;
-      if (section !== id) return;
+    if (!editor) return;
+    return showsBlocks(id, (block) => {
       useHere.getState().lookAround();
       useApp.getState().setView('doc');
       // After the page has drawn, in case the panel's press also opened this section.
@@ -247,10 +247,8 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
         scroller.append(flash);
         setTimeout(() => flash.remove(), 1600);
       });
-    };
-    window.addEventListener('inklog:show-block', show);
-    return () => window.removeEventListener('inklog:show-block', show);
-  }, [id]);
+    });
+  }, [id, editor]);
 
   // After a commit, the margin compares against the new last commit.
   useEffect(() => {

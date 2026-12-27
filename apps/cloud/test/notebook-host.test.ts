@@ -1,7 +1,8 @@
-import { type Block, type NotebookSummary, type ServerMessage, blockHash } from '@inklog/core';
+import { type AgentActor, type Block, type NotebookSummary, type ServerMessage, blockHash } from '@inklog/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DurableStore } from '../src/durable-store.js';
 import { NotebookHost, REPORT_GAP_MS, TIMES_GAP_MS } from '../src/notebook-host.js';
+import type { ReviewAnswer } from '../src/library.js';
 import { nodeSql } from './node-sql.js';
 
 const OWNER = { name: 'The Octocat', email: 'karan@example.com' };
@@ -166,6 +167,30 @@ describe('a person and an AI in the room (M5)', () => {
     await notebook.editorMessage(save('overview', before.version, [{ ...heading!, text: 'Gym rollup' }]), 'laptop', OWNER, 'edit');
     expect(engine.section('overview')!.blocks[0]!.text).toBe('Gym rollup');
     expect((await notebook.summary()).kept).toBe(1);
+    // Words that another person saved over are told of in the Inbox instead (since 0.13.1).
+    const priya = { id: '9001', name: 'Priya Shah', email: 'p@example.com' };
+    const both = engine.section('overview')!;
+    for (const [person, text] of [[OWNER, 'Gym chain'], [priya, 'Gym network']] as const) await notebook.editorMessage(save('overview', both.version, [{ ...both.blocks[0]!, text }]), 'laptop', person, 'edit');
+    expect(engine.conflicts(OWNER)).toHaveLength(2);
+    expect((await notebook.summary()).kept).toBe(1);
+  });
+
+  it('tells the library who asked for a commit that was answered: a person, or whose AI; and nobody for an organization’s key', async () => {
+    const told: [string, ReviewAnswer][] = [];
+    const notebook = new NotebookHost(new DurableStore(nodeSql(), OWNER), 'roadmap', OWNER, undefined, { reviewed: async (person, answer) => void told.push([person, answer]) });
+    const ravi = { id: '9002', name: 'Ravi Rao', email: 'r@example.com' };
+    const priya = { id: '9001', name: 'Priya Shah', email: 'p@example.com' };
+    const claude: AgentActor = { kind: 'agent', agent: 'Claude', connection: 'c1aaaaaa', person: priya };
+    const bot: AgentActor = { kind: 'agent', agent: 'n8n', connection: 'k1aaaaaa', org: { id: 'o1', name: 'Acme', email: 'o1+acme@quillipi.invalid' } };
+    for (const [ai, text] of [[claude, 'Open in Pune.'], [bot, 'Open in Thane.']] as const) {
+      await notebook.runTool(ai, 'patch', { path: 'overview', ops: [{ op: 'insert', after: null, type: 'p', text }], commit: text }, { mode: 'review' });
+      const { id, version } = (await notebook.open()).info(ravi).waiting![0]!;
+      await notebook.editorCall({ method: 'POST', path: 'review', query: new URLSearchParams(), contentType: 'application/json', body: async () => new TextEncoder().encode(JSON.stringify({ id, version, answer: 'approve' })) }, ravi, 'review');
+    }
+    expect(told).toEqual([
+      [ravi.id, { id: expect.any(String), how: 'approved', message: 'Open in Pune.', by: 'Claude (Priya Shah)', asker: priya.id, agent: 'Claude', number: expect.any(Number) }],
+      [ravi.id, { id: expect.any(String), how: 'approved', message: 'Open in Thane.', by: 'n8n (Acme)', agent: 'n8n', number: expect.any(Number) }],
+    ]);
   });
 
   it('tells the library of a paragraph held for AIs after an edit war, for Home’s bell', async () => {

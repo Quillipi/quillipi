@@ -1,21 +1,17 @@
 /**
- * What the bell says ("since your last visit") and how Home's top bar reads the backups, worked out
- * from the library's cards and a notebook's info. Kept apart from the components, so it is tested
- * in Node.
+ * What the bell says under the Inbox ("since your last visit") and how Home's top bar reads the
+ * backups, worked out from the library's cards and a notebook's info. Kept apart from the
+ * components, so it is tested in Node.
  *
- * The bell shows a dot only for what happened while you were away: an AI committed, a commit
- * waits for your review or came back to you with a note (since 0.13.0 each by its name, and only those
- * you can answer), a version is kept for you (since 0.7.1), when your edit and another's couldn't both
- * stay, or two AIs kept undoing each other, so a paragraph is held for AIs (since 0.7.3), or an AI app
- * connected or an access key was made (since 0.7.4), or someone joined or left an organization you run
- * (since 0.9.1). Uncommitted work is listed, as it always was, but it is yours, so it doesn't ring the
- * bell.
+ * This is work: what AIs committed and changed while you were away, a version kept for you (since
+ * 0.7.1), when your edit and another's couldn't both stay, and two AIs that kept undoing each other,
+ * so a paragraph is held for AIs (since 0.7.3). Those put the bell's orange dot on. Uncommitted work
+ * is listed, as it always was, but it is yours, so it doesn't. What waits for you, and what someone
+ * did that concerns you, is in the Inbox since 0.13.1 (inbox.ts).
  */
-import { type Hold, type Maker, type Me, type NotebookCard, type PeopleNews, type RepoInfo, type ReviewRule, type RightsChange, type Updates, firstLine, formatAgo } from '@inklog/core';
-import { otherSaver } from './kept';
+import { type Hold, type Me, type NotebookCard, type RepoInfo, type Updates, firstLine, formatAgo, otherSaver } from '@inklog/core';
 import { aiCalled, aisIn, commitAi, listed } from './makers';
-import { askerOnHome, asks, toReview, waitingForYou } from './review';
-import { rightsNews } from './rights';
+import { uncommittedOn } from './review';
 import type { Route } from './router';
 import { addressOf } from './spaces';
 
@@ -26,12 +22,8 @@ export interface NewsItem {
   agent: boolean;
   /** Something that happened while you were away, which puts the dot on the bell. */
   ring: boolean;
-}
-
-export interface News {
-  items: NewsItem[];
-  /** At most two: the first is the main one. */
-  actions: { label: string; to: Route }[];
+  /** Where it opens (since 0.13.1): a page, or the open notebook's History. */
+  to?: Route | 'history';
 }
 
 /** A time of day as the bell says it, such as 14:32, in the device's own time and way. */
@@ -61,138 +53,78 @@ export function holdSentence(hold: Pick<Hold, 'ais' | 'until'>, clock: Clock = l
 }
 
 /**
- * Home's news, across every notebook not archived. `lastVisit` is missing on the first visit.
- * `rights` are the AIs that connected and the keys made since then, newest first (since 0.7.4);
- * `people`, who joined or left an organization you run (since 0.9.1).
+ * Home's news, across every notebook not archived. `lastVisit` is missing on the first visit. What
+ * waits for you, and what someone did that concerns you, is in the Inbox above it (since 0.13.1).
  */
-export function homeNews(
-  cards: NotebookCard[],
-  lastVisit: number | undefined,
-  now: number,
-  clock: Clock = localClock,
-  rights: readonly RightsChange[] = [],
-  people: readonly PeopleNews[] = [],
-  me?: Pick<Me, 'id' | 'name'>,
-): News {
+export function homeNews(cards: NotebookCard[], lastVisit: number | undefined, now: number, clock: Clock = localClock, me?: Pick<Me, 'id' | 'name'>): NewsItem[] {
   const live = cards.filter((card) => !card.archived);
   const commits = live
     .flatMap((card) => (card.summary?.agentCommits ?? []).filter((commit) => lastVisit === undefined || commit.at > lastVisit).map((commit) => ({ card, commit })))
     .sort((a, b) => b.commit.at - a.commit.at);
-  // Only what waits for you (since 0.13.0), the longest waiting first; a card from before its room updated says only how many.
-  const waiting = live.map((card) => ({ card, ...toReview(card, me?.id) })).filter(({ count }) => count > 0);
-  const toAnswer = waiting.flatMap(({ card, commits }) => commits.map((commit) => ({ card, commit }))).sort((a, b) => a.commit.at - b.commit.at);
-  const held = waiting.reduce((sum, { count }) => sum + count, 0);
-  // Changes that wait for review are told as the commits they are (since 0.13.0).
-  const uncommitted = live.map((card) => ({ card, count: (card.summary?.uncommitted ?? 0) - (card.summary?.waiting ?? []).reduce((sum, commit) => sum + commit.count, 0) })).filter(({ count }) => count > 0);
+  const uncommitted = live.map((card) => ({ card, count: uncommittedOn(card) })).filter(({ count }) => count > 0);
   const keeping = live.filter((card) => (card.summary?.kept ?? 0) > 0);
   const holds = live.flatMap((card) => (card.summary?.holds ?? []).filter((hold) => hold.until > now).map((hold) => ({ card, hold })));
+  const overview = (card: NotebookCard): Route => ({ page: 'notebook', id: addressOf(card), folder: '' });
   const items: NewsItem[] = [];
 
-  const titleOf = (id: string) => cards.find((card) => card.id === id)?.title ?? id;
-  for (const change of people) items.push({ key: `people:${change.id}`, agent: false, ring: true, text: `${change.name} ${change.what === 'joined' ? 'joined' : 'left'} ${change.org}, ${formatAgo(change.at, now)}` });
-  for (const change of rights) items.push({ key: `rights:${change.id}`, agent: true, ring: true, text: rightsNews(change, titleOf) });
   if (commits.length) {
     // Someone else's AI with its person's name, by its commit's Git author (since 0.11.0).
     const agents = [...new Set(commits.map(({ commit }) => commitAi(commit.agent, commit.author, me?.name)))].join(', ');
     const notebooks = new Set(commits.map(({ card }) => card.id)).size;
-    items.push({ key: 'commits', agent: true, ring: true, text: `${agents} committed ${times(commits.length)} in ${plural(notebooks, 'notebook')}, last ${formatAgo(commits[0]!.commit.at, now)}` });
+    items.push({ key: 'commits', agent: true, ring: true, text: `${agents} committed ${times(commits.length)} in ${notebooks === 1 ? commits[0]!.card.title : `${notebooks} notebooks`}, last ${formatAgo(commits[0]!.commit.at, now)}`, to: overview(commits[0]!.card) });
   }
-  if (toAnswer.length === held && held <= WAITING_NAMED) {
-    for (const { card, commit } of toAnswer) {
-      const agent = commit.by.kind === 'agent';
-      items.push({ key: `waits:${card.id}:${commit.id}`, agent, ring: true, text: `${askerOnHome(commit.by, me?.id)} asks to commit “${firstLine(commit.message)}” in ${card.title}` });
-    }
-  } else items.push({ key: 'held', agent: true, ring: true, text: waits(held) });
   for (const { card, hold } of holds) {
     const ais = hold.ais.map((name, index) => aiCalled(name, hold.of?.[index], me?.id));
-    items.push({ key: `hold:${card.id}:${hold.section}:${hold.until}`, agent: true, ring: true, text: holdText(ais, hold.title, hold.until, clock, card.title) });
+    items.push({ key: `hold:${card.id}:${hold.section}:${hold.until}`, agent: true, ring: true, text: holdText(ais, hold.title, hold.until, clock, card.title), to: { page: 'section', id: addressOf(card), section: hold.section } });
   }
   if (keeping.length) {
     const kept = keeping.reduce((sum, card) => sum + card.summary!.kept!, 0);
-    items.push({ key: 'kept', agent: false, ring: true, text: `${keptText(kept)} in ${listed(keeping.slice(0, 3).map((card) => card.title))}${keeping.length > 3 ? '…' : ''}` });
+    items.push({ key: 'kept', agent: false, ring: true, text: `${keptText(kept)} in ${listed(keeping.slice(0, 3).map((card) => card.title))}${keeping.length > 3 ? '…' : ''}`, to: overview(keeping[0]!) });
   }
   if (uncommitted.length > 3) {
     const total = uncommitted.reduce((sum, { count }) => sum + count, 0);
-    items.push({ key: 'wet', agent: false, ring: false, text: `${plural(total, 'uncommitted change')} in ${plural(uncommitted.length, 'notebook')}` });
+    items.push({ key: 'wet', agent: false, ring: false, text: `${plural(total, 'uncommitted change')} in ${plural(uncommitted.length, 'notebook')}`, to: overview(uncommitted[0]!.card) });
   } else {
-    for (const { card, count } of uncommitted) items.push({ key: `wet:${card.id}`, agent: false, ring: false, text: `${plural(count, 'uncommitted change')} in ${card.title}` });
+    for (const { card, count } of uncommitted) items.push({ key: `wet:${card.id}`, agent: false, ring: false, text: `${plural(count, 'uncommitted change')} in ${card.title}`, to: overview(card) });
   }
-
-  const actions: News['actions'] = [];
-  const [review] = toAnswer;
-  if (review) actions.push({ label: 'Review', to: { page: 'review', id: addressOf(review.card), review: review.commit.id } });
-  else if (waiting[0]) actions.push({ label: 'Review', to: { page: 'notebook', id: addressOf(waiting[0].card), folder: '' } });
-  else if (holds[0]) {
-    actions.push({ label: 'Review', to: { page: 'section', id: addressOf(holds[0].card), section: holds[0].hold.section } });
-  }
-  const changed = commits[0]?.card ?? keeping[0] ?? uncommitted[0]?.card;
-  if (changed) actions.push({ label: `Open ${changed.title}`, to: { page: 'notebook', id: addressOf(changed), folder: '' } });
-  if (rights.length && actions.length < 2) actions.push({ label: 'Open Agents', to: { page: 'agents' } });
-  return { items, actions };
+  return items;
 }
 
 /**
  * A notebook's news: what AIs committed since you last opened it (`before`: null the first time,
- * undefined until the visit is known), what an AI changed that isn't committed, what waits for your
- * review under the notebook's `rule`, and what was sent back to you (since 0.13.0).
+ * undefined until the visit is known), and what an AI changed that isn't committed. Commits that wait
+ * for you, and yours that were sent back, are in the Inbox above it (since 0.13.1), with your words
+ * that someone saved over.
  */
-export function notebookNews(info: RepoInfo, notebook: string, before: number | null | undefined, now = Date.now(), clock: Clock = localClock, rule?: ReviewRule): News {
+export function notebookNews(info: RepoInfo, notebook: string, before: number | null | undefined, now = Date.now(), clock: Clock = localClock): NewsItem[] {
   const commits = before === undefined ? [] : info.commits.filter((commit) => commit.agent && (before === null || commit.at > before));
-  // What waits for review is told as the commit it is.
   const byAi = info.pending.filter((change) => change.section && change.by.includes('agent') && (!change.held || change.newer));
   const changed = [...new Set(byAi.map((change) => change.section))];
   const titles = new Map(info.sections.map((section) => [section.id, section.title]));
+  const at = (section: string): Route => ({ page: 'section', id: notebook, section });
   const items: NewsItem[] = [];
 
   if (commits.length) {
     const agents = [...new Set(commits.map((commit) => commitAi(commit.agent!, commit.author, info.person.name)))].join(', ');
-    const latest = commits.slice(0, 2).map((commit) => `#${commit.number} ${commit.message}`).join('; ');
-    items.push({ key: 'commits', agent: true, ring: true, text: `${agents} committed ${times(commits.length)}: ${latest}${commits.length > 2 ? '…' : ''}` });
+    const latest = commits.slice(0, 2).map((commit) => `#${commit.number} ${firstLine(commit.message)}`).join('; ');
+    items.push({ key: 'commits', agent: true, ring: true, text: `${agents} committed ${times(commits.length)}: ${latest}${commits.length > 2 ? '…' : ''}`, to: 'history' });
   }
   if (changed.length) {
     const names = changed.slice(0, 3).map((id) => titles.get(id) ?? id).join(', ');
-    items.push({ key: 'changed', agent: true, ring: true, text: `${listed(aisIn(byAi))} changed ${names}${changed.length > 3 ? '…' : ''}, not committed yet` });
+    items.push({ key: 'changed', agent: true, ring: true, text: `${listed(aisIn(byAi))} changed ${names}${changed.length > 3 ? '…' : ''}, not committed yet`, to: at(changed[0]!) });
   }
-  const waiting = waitingForYou(info, rule);
-  if (waiting.length > WAITING_NAMED) items.push({ key: 'held', agent: true, ring: true, text: waits(waiting.length) });
-  else {
-    for (const commit of waiting) {
-      const { who, asks: verb } = asks(commit.by, info.person.id);
-      items.push({ key: `waits:${commit.id}`, agent: commit.by.kind === 'agent', ring: true, text: `${who} ${verb} to commit “${firstLine(commit.message)}”` });
-    }
+  for (const hold of holdsNow(info, now)) {
+    items.push({ key: `hold:${hold.section}:${hold.block}`, agent: true, ring: true, text: holdText(hold.ais, titles.get(hold.section) ?? hold.section, hold.until, clock), to: at(hold.section) });
   }
-  const back = info.sentBack ?? [];
-  for (const { id, from, by, message, note } of back.slice(-WAITING_NAMED)) {
-    items.push({ key: `back:${id}`, agent: by.kind === 'agent', ring: true, text: `${from.name} sent back ${whoseCommit(by)} “${firstLine(message)}”${note ? `: “${firstLine(note)}”` : ''}` });
-  }
-  const holds = holdsNow(info, now);
-  for (const hold of holds) {
-    items.push({ key: `hold:${hold.section}:${hold.block}`, agent: true, ring: true, text: holdText(hold.ais, titles.get(hold.section) ?? hold.section, hold.until, clock) });
-  }
-  const kept = info.conflicts ?? [];
+  const kept = (info.conflicts ?? []).filter((conflict) => otherSaver(conflict) === undefined);
   if (kept.length) {
     const sections = [...new Set(kept.map((conflict) => conflict.section))];
     const where = listed(sections.slice(0, 3).map((id) => titles.get(id) ?? id));
     const ais = [...new Set(kept.flatMap((conflict) => (conflict.by.kind === 'agent' ? [conflict.by.name] : [])))];
-    // Another person's save met your words: it is your version that is kept (since 0.12.0).
-    const whose = kept.length === 1 ? (ais.length ? `${ais[0]}’s version` : otherSaver(kept[0]!) ? 'Your version' : 'Your other version') : keptText(kept.length);
-    items.push({ key: 'kept', agent: ais.length > 0, ring: true, text: `${kept.length === 1 ? `${whose} is kept for you` : whose} in ${where}${sections.length > 3 ? '…' : ''}` });
+    const whose = ais.length ? `${ais[0]}’s version` : 'Your other version';
+    items.push({ key: 'kept', agent: ais.length > 0, ring: true, text: `${kept.length === 1 ? `${whose} is kept for you` : keptText(kept.length)} in ${where}${sections.length > 3 ? '…' : ''}`, to: at(kept.at(-1)!.section) });
   }
-
-  const actions: News['actions'] = [];
-  if (waiting[0]) actions.push({ label: 'Review', to: { page: 'review', id: notebook, review: waiting[0].id } });
-  else if (back.length) actions.push({ label: 'See what came back', to: { page: 'review', id: notebook, review: back.at(-1)!.id } });
-  const section = holds[0]?.section || kept.at(-1)?.section || changed[0];
-  if (section) actions.push({ label: 'Review changes', to: { page: 'section', id: notebook, section } });
-  return { items, actions };
-}
-
-/** Up to this many commits that wait, or came back, are named one by one in the bell. */
-const WAITING_NAMED = 3;
-
-/** A commit sent back to you: yours, or your AI's by its name. */
-function whoseCommit(by: Maker): string {
-  return by.kind === 'agent' ? `${by.name}’s commit` : 'your commit';
+  return items;
 }
 
 /** The paragraphs held for AIs whose time isn't past (since 0.7.3). */
@@ -241,10 +173,6 @@ export function sortNotebooks(cards: NotebookCard[], order: NotebookOrder): Note
 
 function times(n: number): string {
   return n === 1 ? 'once' : `${n} times`;
-}
-
-function waits(n: number): string {
-  return n === 1 ? '1 commit waits for your review' : `${n} commits wait for your review`;
 }
 
 function keptText(n: number): string {

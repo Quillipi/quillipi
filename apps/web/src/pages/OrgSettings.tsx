@@ -60,7 +60,7 @@ import {
 } from '@inklog/core';
 import { Check, ChevronDown, Ellipsis, Eye, Hourglass, KeyRound, LogOut, PencilLine, Plus, ShieldCheck, Trash2, UserMinus } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Notice, Problem } from '../App';
+import { NoOrgHere, Notice, Problem } from '../App';
 import { api } from '../api';
 import { auditText } from '../audit';
 import { aloneLine, orgEraseLine, orgLosesLine, orgNotBackedUp, orgWaitsLine } from '../deleting';
@@ -116,7 +116,7 @@ export function OrgSettings({ slug }: { slug: string }) {
 
   const org = orgs.find((each) => each.slug === slug);
   if (error) return <Problem error={error} />;
-  if (!org) return loaded ? <Notice title="Nothing is here">This organization isn't one of yours, or its address changed.</Notice> : <Notice>Opening…</Notice>;
+  if (!org) return loaded ? <NoOrgHere slug={slug} /> : <Notice>Opening…</Notice>;
   if (org.role === 'guest') {
     return (
       <Notice title="Guests see only what is shared with them">

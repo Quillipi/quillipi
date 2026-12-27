@@ -49,7 +49,7 @@ import {
   type OrgPlan,
   type OrgRole,
   type OrgRules,
-  ROLE_WORDS,
+  aRole,
   TEAMS_GUESTS,
   TEAMS_MEMBERS,
   TEAMS_PRICE,
@@ -165,6 +165,9 @@ export interface OrgRows {
   invites: Record<string, SqlValue>[];
 }
 
+/** What the audit log is given to keep. */
+export type NewEntry = Omit<AuditEntry, 'id' | 'at'>;
+
 /** Someone who left an organization or was removed, kept 90 days, so their AIs are told why. */
 export interface Departure {
   at: number;
@@ -175,6 +178,8 @@ export class Orgs {
   constructor(
     private readonly sql: SqlDatabase,
     private readonly now: () => number,
+    /** Hears each entry of the audit log as it is written, for the letters it makes (library.ts, since 0.13.1). */
+    private readonly onEntry: (org: string, entry: NewEntry) => void = () => {},
   ) {
     sql.exec(`CREATE TABLE IF NOT EXISTS orgs (
       id TEXT PRIMARY KEY,
@@ -850,15 +855,6 @@ export class Orgs {
     });
   }
 
-  /** The people who joined or left the organization after `since`, from its audit log, newest first, for the bell. */
-  comings(id: string, since: number): AuditEntry[] {
-    return this.sql
-      .exec('SELECT id, at, entry FROM audit WHERE space = ? AND at > ? AND (entry LIKE ? OR entry LIKE ?) ORDER BY id DESC LIMIT 20', `org:${id}`, since, '%"what":"joined"%', '%"what":"left"%')
-      .toArray()
-      .map((row) => ({ ...(JSON.parse(String(row.entry)) as Omit<AuditEntry, 'id' | 'at'>), id: Number(row.id), at: Number(row.at) }))
-      .filter((entry) => entry.what === 'joined' || entry.what === 'left');
-  }
-
   private newLink(person: string, who: AuditWho, org: OrgRecord, before: InviteRecord | undefined, what: 'invite link made' | 'invite link reset'): InviteRecord {
     const now = this.now();
     const link: InviteRecord = { id: before?.id ?? this.newInviteId(), org: org.id, kind: 'link', role: 'member', made: now, by: person, ends: now + INVITE_DAYS * DAY_MS, version: (before?.version ?? 0) + 1, joined: 0 };
@@ -920,12 +916,13 @@ export class Orgs {
   // The audit log --------------------------------------------------------------------------
 
   /** Adds an entry to an organization's audit log, which keeps 90 days. Nothing else writes to it. */
-  log(org: string, who: AuditWho, entry: Omit<AuditEntry, 'id' | 'at' | 'who'>): void {
+  log(org: string, who: AuditWho, entry: Omit<NewEntry, 'who'>): void {
     const at = this.now();
     const space = `org:${org}`;
     this.sql.exec('INSERT INTO audit (space, at, entry) VALUES (?, ?, ?)', space, at, JSON.stringify({ who, ...entry }));
     this.sql.exec('DELETE FROM audit WHERE space = ? AND at < ?', space, at - AUDIT_DAYS * DAY_MS);
     this.sql.exec('DELETE FROM audit WHERE space = ? AND id <= (SELECT MAX(id) FROM audit WHERE space = ?) - ?', space, space, AUDIT_KEPT);
+    this.onEntry(org, { who, ...entry });
   }
 
   /** An organization's audit log, newest first: its Owners and Admins only. */
@@ -1013,11 +1010,6 @@ function insertRow(sql: SqlDatabase, table: 'orgs' | 'members' | 'invites', row:
 
 export function isRole(value: unknown): value is OrgRole {
   return value === 'owner' || value === 'admin' || value === 'member' || value === 'guest';
-}
-
-/** A role in a sentence: "a Member", "an Admin", "an Owner". */
-export function aRole(role: OrgRole): string {
-  return `${role === 'admin' || role === 'owner' ? 'an' : 'a'} ${ROLE_WORDS[role]}`;
 }
 
 function inviteOf(row: Record<string, unknown>): InviteRecord {

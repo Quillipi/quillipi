@@ -27,6 +27,7 @@ import { cn } from '../lib/cn';
 import { useLive } from '../live-context';
 import { creditOf, listed } from '../makers';
 import { madeByAgent, plural } from '../news';
+import { uncommittedIn } from '../review';
 import { href, navigate } from '../router';
 import { cardAt, placesToMove } from '../spaces';
 import { useApp, useLevel, useShelf, useWaitingForYou } from '../store';
@@ -313,7 +314,7 @@ function EditableLine({
 /** Like GitHub's latest-commit bar: the last commit on the left; uncommitted work, commits waiting for you, or for someone else's review, and the backup on the right. It opens the History panel. */
 function StatusBar({ info }: { info: RepoInfo }) {
   const latest = info.commits[0];
-  const uncommitted = info.pending.length;
+  const uncommitted = uncommittedIn(info).length;
   const mine = useWaitingForYou().length;
   const others = (info.waiting?.length ?? 0) - mine;
   return (
@@ -408,7 +409,8 @@ function Crumbs({ tree, folder, notebook, name }: { tree: TreeItem[]; folder: st
 function Contents({ items, folder, info, overview, notebook, colour, writes }: { items: TreeItem[]; folder: string; info: RepoInfo; overview?: NotebookOverview; notebook: string; colour: string; writes: boolean }) {
   const titles = new Map(info.sections.map((section) => [section.id, section.title]));
   const counts = new Map<string, number>();
-  for (const change of info.pending) counts.set(change.section, (counts.get(change.section) ?? 0) + 1);
+  for (const change of uncommittedIn(info)) counts.set(change.section, (counts.get(change.section) ?? 0) + 1);
+  const waits = new Set(info.pending.flatMap((change) => (change.held ? [change.section] : [])));
   const folders = items.filter((item) => typeof item !== 'string');
   const sections = items.filter((item) => typeof item === 'string');
 
@@ -480,6 +482,8 @@ function Contents({ items, folder, info, overview, notebook, colour, writes }: {
                   <span className="inline-flex items-center gap-1 text-brand">
                     <WetDot /> {wet} uncommitted
                   </span>
+                ) : waits.has(id) ? (
+                  'Waits for review'
                 ) : (
                   'Section'
                 )

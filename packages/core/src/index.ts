@@ -9,6 +9,7 @@ export * from './credit.js';
 export * from './deleting.js';
 export * from './diff.js';
 export * from './ids.js';
+export * from './inbox.js';
 export * from './inline.js';
 export * from './instructions.js';
 export * from './layout.js';

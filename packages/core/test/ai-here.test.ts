@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { AI_BUSY_MS, AI_HERE_MS, AI_QUIET_MS, type AiHere, aiChatId, aisNow, nextChange } from '../src/ai-here.js';
+import { AI_BUSY_MS, AI_HERE_MS, AI_QUIET_MS, type AiHere, aiChatId, aisNow, nextChange, stillAt, stoppedAt } from '../src/ai-here.js';
+import type { Block } from '../src/blocks.js';
 
 const claude = (extra: Partial<AiHere> = {}): AiHere => ({ id: 'ai-1', name: 'Claude', quiet: 0, ...extra });
 const reading = (...sections: string[]): AiHere => claude({ at: { sections, writing: false, ago: 0 } });
@@ -39,5 +40,38 @@ describe('AIs at work in a notebook (0.12.1)', () => {
     expect(aiChatId({ connection: 'c1aaaaaa', visit: 'v7k2q' })).toBe(id);
     expect(aiChatId({ connection: 'c1aaaaaa', visit: 'v7k2r' })).not.toBe(id);
     expect(aiChatId({ connection: 'c1aaaaaa' })).toBe(aiChatId({ connection: 'c1aaaaaa', visit: 'v0' }));
+  });
+});
+
+describe('where an AI stopped in a paragraph (0.13.1)', () => {
+  const p = (text: string): Block => ({ id: 'k3f9b2m4', type: 'p', text });
+  /** Words with | where the cursor is. */
+  const marked = (text: string, at: number | undefined) => (at === undefined ? undefined : `${text.slice(0, at)}|${text.slice(at)}`);
+  const stopped = (before: string | undefined, after: string) => marked(after, stoppedAt(before === undefined ? undefined : p(before), p(after)));
+  const still = (before: string, after: string) => marked(after, stillAt(before.replace('|', ''), after, before.indexOf('|')));
+
+  it('is after the last words it put in, or at the end when it put none in', () => {
+    expect(stopped(undefined, 'Gyms pay monthly.')).toBe('Gyms pay monthly.|');
+    expect(stopped('Gyms pay.', 'Gyms pay monthly.')).toBe('Gyms pay monthly|.');
+    expect(stopped('Price: 999 a month, or 9,990 a year.', 'Price: 899 a month, or 8,990 a year.')).toBe('Price: 899 a month, or 8|,990 a year.');
+    expect(stopped('Gyms pay monthly, for now.', 'Gyms pay monthly.')).toBe('Gyms pay monthly.|');
+  });
+
+  it('counts the words as they look, and has none in a drawing', () => {
+    const [before, after] = ['Gyms pay.', 'Gyms **pay [monthly](https://quillipi.app)**.'].map(p) as [Block, Block];
+    expect(stoppedAt(before, after)).toBe('Gyms pay monthly'.length);
+    expect(stoppedAt(undefined, { id: 'c1', type: 'canvas', text: '', attrs: { elements: [] } })).toBeUndefined();
+    expect(stoppedAt(undefined, { id: 'c2', type: 'code', text: '**a**' })).toBe(5);
+  });
+
+  it('stays there whatever others write around it', () => {
+    expect(still('Gyms pay monthly.|', 'Gyms pay monthly. Or yearly, says Karan.')).toBe('Gyms pay monthly.| Or yearly, says Karan.');
+    expect(still('Gyms pay monthly.|', 'All gyms pay monthly.')).toBe('All gyms pay monthly.|');
+    expect(still('Gyms pay monthly| for now.', 'Gyms pay monthly and yearly for now.')).toBe('Gyms pay monthly| and yearly for now.');
+    expect(still('Gyms pay| monthly.', 'Gyms pay monthly.')).toBe('Gyms pay| monthly.');
+    // Words written over the ones it stopped at are someone else's.
+    expect(still('Gyms pay monthly|.', 'Gyms pay by card.')).toBe('Gyms pay |by card.');
+    expect(still('Gyms pay monthy|.', 'Gyms pay monthly.')).toBe('Gyms pay monthly|.');
+    expect(still('Gyms pay monthly.|', '')).toBe('|');
   });
 });

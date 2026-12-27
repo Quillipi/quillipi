@@ -4,30 +4,22 @@
  * the right the bell and you. When the panel is hidden, a button at the bar's start brings it back.
  * Under it a page may put a Band: where you are, and the page's main actions.
  *
- * The bell is "since your last visit" (news.ts): a dot when an AI committed, a commit waits for
- * your review or came back to you, a version is kept for you or two AIs keep undoing each other, and
- * the list when pressed.
+ * The bell, in Bell.tsx, opens your Inbox and what happened since your last visit.
  */
-import { Bell as BellIcon, Download, PanelLeft, RefreshCw, SquarePlus } from 'lucide-react';
-import { Popover } from 'radix-ui';
-import { type ReactNode, useEffect, useState } from 'react';
+import { Download, PanelLeft, RefreshCw, SquarePlus } from 'lucide-react';
+import { type ReactNode, useState } from 'react';
 import { AddToHomeScreen } from '../dialogs/AddToHomeScreen';
 import { install, update, useInstall } from '../installable';
 import { cn } from '../lib/cn';
-import { homeNews, localClock, nextHoldEnd, notebookNews } from '../news';
-import { navigate, notebookOf, useRoute } from '../router';
 import { signOut } from '../sign-out';
-import { useApp, useReviewRule, useShelf } from '../store';
-import { Button } from '../ui/Button';
+import { useApp, useShelf } from '../store';
+import { Button, ROUND_BUTTON } from '../ui/Button';
 import { Dialog, DialogActions } from '../ui/Dialog';
-import { AgentMark, Face, WetDot } from '../ui/Marks';
+import { Face } from '../ui/Marks';
 import { type MenuItem, MenuButton } from '../ui/Menu';
 import { Tooltip } from '../ui/Tooltip';
+import { Bell } from './Bell';
 import { useFrame } from './Frame';
-
-/** A round button in a top bar, as Cloud Dock's. */
-export const ROUND_BUTTON =
-  'relative grid size-9 shrink-0 place-items-center rounded-full border border-border bg-background text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-muted aria-expanded:text-foreground aria-pressed:border-brand-tint aria-pressed:bg-brand-soft aria-pressed:text-brand touch:size-10';
 
 export function TopBar({ children, end, className }: { children?: ReactNode; end?: ReactNode; className?: string }) {
   return (
@@ -63,84 +55,6 @@ export function Band({ children, className, style }: { children: ReactNode; clas
     <div className={cn('flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-y border-border bg-surface px-5 py-2 max-md:px-3', className)} style={style}>
       {children}
     </div>
-  );
-}
-
-/** What happened while you were away: on Home across every notebook, inside a notebook in it. */
-export function Bell() {
-  const route = useRoute();
-  const notebook = notebookOf(route);
-  const cards = useShelf((state) => state.cards);
-  const lastVisit = useShelf((state) => state.lastVisit);
-  const rights = useShelf((state) => state.rights);
-  const people = useShelf((state) => state.people);
-  const me = useShelf((state) => state.me);
-  const info = useApp((state) => state.info);
-  const open = useApp((state) => state.notebook);
-  const before = useApp((state) => state.visitedBefore);
-  const rule = useReviewRule();
-  const [shown, setShown] = useState(false);
-  const [, setTick] = useState(0);
-  const now = Date.now();
-  const { items, actions } = notebook ? (info && open === notebook ? notebookNews(info, notebook, before, now, localClock, rule) : { items: [], actions: [] }) : homeNews(cards, lastVisit, now, localClock, rights, people, me);
-  const rings = items.some((item) => item.ring);
-  // A paragraph held for AIs stops being news when its hold ends, though nothing else changes then.
-  const ends = nextHoldEnd(notebook ? info?.holds : cards.flatMap((card) => card.summary?.holds ?? []), now);
-
-  useEffect(() => setShown(false), [route]);
-  useEffect(() => {
-    if (ends === undefined) return;
-    const timer = setTimeout(() => setTick((tick) => tick + 1), ends - Date.now() + 50);
-    return () => clearTimeout(timer);
-  }, [ends]);
-
-  return (
-    <Popover.Root open={shown} onOpenChange={setShown}>
-      <Tooltip label="Since your last visit">
-        <Popover.Trigger asChild>
-          <button type="button" className={ROUND_BUTTON} aria-label={items.length ? `Since your last visit: ${items.length} ${items.length === 1 ? 'thing' : 'things'}` : 'Since your last visit: nothing new'}>
-            <BellIcon className="size-[17px]" aria-hidden="true" />
-            {rings && <span className="absolute top-[7px] right-[8px] size-2 rounded-full bg-agent-mark ring-2 ring-background" aria-hidden="true" />}
-          </button>
-        </Popover.Trigger>
-      </Tooltip>
-      <Popover.Portal>
-        <Popover.Content align="end" sideOffset={8} collisionPadding={8} aria-label="Since your last visit" className="z-[60] w-[340px] max-w-[calc(100vw-16px)] animate-pop rounded-2xl bg-background p-4 shadow-pop outline-none">
-          <h2 className="text-[14.5px] font-semibold">Since your last visit</h2>
-          {items.length ? (
-            <ul className="mt-3 flex flex-col gap-2.5">
-              {items.map((item) => (
-                <li key={item.key} className="flex gap-2.5 text-[13.5px] leading-snug">
-                  <span className="mt-[3px] flex w-3.5 shrink-0 justify-center" aria-hidden="true">
-                    {item.agent ? <AgentMark label="" /> : <WetDot className="mt-1" />}
-                  </span>
-                  <span>{item.text}</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-2 text-[13.5px] text-muted-foreground">Nothing new. Everything is as you left it.</p>
-          )}
-          {actions.length > 0 && (
-            <div className="mt-4 flex flex-wrap gap-2">
-              {actions.map((action, index) => (
-                <Button
-                  key={action.label}
-                  size="sm"
-                  variant={index === 0 ? 'primary' : 'outline'}
-                  onClick={() => {
-                    setShown(false);
-                    navigate(action.to);
-                  }}
-                >
-                  {action.label}
-                </Button>
-              ))}
-            </div>
-          )}
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
   );
 }
 

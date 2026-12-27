@@ -3,6 +3,7 @@
  *
  *   /                            your Home: your own notebooks
  *   /agents                      Agents
+ *   /inbox                       the Inbox (since 0.13.1), a tab by its hash, as #reviews
  *   /n/<name>                    one of your own notebooks' overview
  *   /n/<name>/f/<a>/<b>          the overview of the folder a/b in it
  *   /n/<name>/s/<section>        a section, in the editor
@@ -21,6 +22,7 @@ import { useSyncExternalStore } from 'react';
 export type Route =
   | { page: 'home'; org?: string }
   | { page: 'agents' }
+  | { page: 'inbox' }
   | { page: 'settings'; org: string }
   /** A space's Recently deleted (since 0.10.3): an organization's, or your own. */
   | { page: 'deleted'; org?: string }
@@ -38,6 +40,7 @@ export function parseRoute(pathname: string): Route {
   const [first, ...more] = parts as string[];
   if (!first) return { page: 'home' };
   if (first === 'agents' && !more.length) return { page: 'agents' };
+  if (first === 'inbox' && !more.length) return { page: 'inbox' };
   if (first === 'deleted' && !more.length) return { page: 'deleted' };
   if (first === 'n') return notebookRoute(more);
   if (first !== 'o' || !more[0]) return { page: 'unknown' };
@@ -69,6 +72,8 @@ export function href(route: Route): string {
       return '/';
     case 'agents':
       return '/agents';
+    case 'inbox':
+      return '/inbox';
     case 'settings':
       return `/o/${encodeURIComponent(route.org)}/settings`;
     case 'deleted':

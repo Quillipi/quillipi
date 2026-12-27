@@ -34,7 +34,10 @@
  *   Owners and Admins.
  * - Deleting (since 0.10.3): what the Delete dialogs say, deleting a notebook or an organization with
  *   its name typed, Recently deleted and Restore, and retrying a notebook's backup to GitHub. A
- *   deleted notebook's calls answer 410, saying what happened, to those who could see it.
+ *   deleted notebook's calls answer 410, saying what happened, to those who could see it; and since
+ *   0.13.1 so does a deleted organization's own address, to those who were in it.
+ * - The Inbox (since 0.13.1): older letters than every open page has, letters marked read, and the
+ *   invites that wait, whose links only the Worker can sign.
  *
  * Since 0.9.1 many people sign in, so every request first asks the library, in one call, whether
  * its session still stands and what its person may reach (library.ts, session): someone who signed
@@ -66,6 +69,7 @@ import {
   estimateTokens,
   isAiMode,
   isGitHubLogin,
+  isInboxTab,
   isInviteRole,
   isLevel,
   isMembersGet,
@@ -160,38 +164,49 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
       const shelf = library(env);
       // Opening Home is a visit; its answer says when the one before was, for "since your last visit".
       // Get started, with its updates and first AI, is the owner's: it is about the Quillipi itself.
-      const [cards, orgs, lastVisit, directory, aiConnected, firstAi, waiting, ais, deleted] = await Promise.all([
+      const [cards, orgs, lastVisit, directory, aiConnected, firstAi, invites, inbox, ais, deleted] = await Promise.all([
         shelf.cardsFor(user),
         shelf.orgsOf(user),
         shelf.visit(user),
         shelf.directory(undefined, user),
         owner ? connected(env, user) : true,
         owner ? shelf.firstAi() : undefined,
-        shelf.waiting(user),
+        waitingInvites(env, user),
+        shelf.inbox(user),
         shelf.aisOf(user),
         shelf.deletedFor(user),
       ]);
       const turnOn = owner ? updates(env) : undefined;
-      // An AI of yours connected or a key made while you were away rings the bell (since 0.7.4), and
-      // so does someone joining or leaving an organization you run (since 0.9.1).
-      const [rights, people] = await Promise.all([shelf.rightsSince(lastVisit, user), shelf.peopleNews(user, lastVisit)]);
-      const invites = await Promise.all(waiting.map((view) => waitingInvite(env, view)));
       return json({
         me,
         cards,
         orgs,
         ...(lastVisit ? { lastVisit } : {}),
-        ...(rights.length ? { rights } : {}),
         ...(directory.default ? { default: directory.default } : {}),
         aiConnected,
         ...(firstAi ? { firstAi } : {}),
         ...(turnOn ? { updates: turnOn } : {}),
         ...(invites.length ? { invites } : {}),
-        ...(people.length ? { people } : {}),
+        inbox,
         ais,
         ...(deleted.length ? { deleted } : {}),
       } satisfies HomeData);
     }
+    // The Inbox (since 0.13.1): older letters than those every page has, in one tab or all; a letter
+    // read, or with none named all of them; and the invites, whose links only the Worker can sign.
+    case 'GET /api/inbox': {
+      const before = Number(url.searchParams.get('before') ?? '');
+      const tab = url.searchParams.get('tab');
+      return json(await library(env).lettersOf(user, { ...(Number.isSafeInteger(before) && before > 0 ? { before } : {}), ...(isInboxTab(tab) ? { tab } : {}) }));
+    }
+    case 'POST /api/inbox/read': {
+      const { id } = await body<{ id?: unknown }>(request);
+      if (id !== undefined && !Number.isSafeInteger(id)) throw new Error('Send the letter’s number, or none for all of them.');
+      await library(env).readLetters(user, id as number | undefined);
+      return json({ ok: true });
+    }
+    case 'GET /api/invites':
+      return json({ invites: await waitingInvites(env, user) });
     // Not a visit, so asking it again and again leaves "since your last visit" alone.
     case 'GET /api/updates': {
       const turnOn = owner ? updates(env) : undefined;
@@ -516,7 +531,7 @@ async function notebookCall(request: Request, path: string, env: Env, { opened, 
   if (!opened && gone) return json({ error: gone.how === 'left' ? `You left ${gone.org}, so its notebooks are out of reach.` : `You’re no longer in ${gone.org}: an Owner or Admin removed you.`, gone: true }, 403);
   // Deleted, for someone who could see it (since 0.10.3): what happened, and until when it can come back.
   if (!opened && deleted) return json({ error: deletedError(deleted), deleted }, 410);
-  if (!opened) return json({ error: `No notebook "${parsed.address}".` }, 404);
+  if (!opened) return json({ error: parsed.address.endsWith('/') ? 'Nothing is here.' : `No notebook "${parsed.address}".` }, 404);
   const url = new URL(request.url);
   url.pathname = `/api/n/${encodeURIComponent(opened.room)}${parsed.rest}`;
   // The room hears who it is, their level there and whose commits need review from the Worker alone (since 0.10.0 the level, and since 0.13.0 the rule).
@@ -567,7 +582,13 @@ async function orgInvite(env: Env, invite: InviteRecord & { shared?: SharedNoteb
   };
 }
 
-/** An invite waiting for the person signed in, as Home shows it: a Guest's with its notebooks, which the invite names to them (since 0.10.2). */
+/** The invites waiting for the person signed in, for Home and the Inbox. */
+async function waitingInvites(env: Env, user: string): Promise<WaitingInvite[]> {
+  const views: InviteView[] = await library(env).waiting(user);
+  return Promise.all(views.map((view) => waitingInvite(env, view)));
+}
+
+/** One of them: a Guest's with its notebooks, which the invite names to them (since 0.10.2). */
 async function waitingInvite(env: Env, { invite, org, by, notebooks }: InviteView): Promise<WaitingInvite> {
   return {
     id: invite.id,
@@ -635,11 +656,16 @@ async function findPerson(env: Env, login: string): Promise<Account> {
   return findAccount(login, env.GITHUB_API ? { api: env.GITHUB_API } : {});
 }
 
-/** A notebook's address and the rest of the path in a call to it: `/api/o/acme/n/roadmap/section` → acme/roadmap, /section. */
+/**
+ * A notebook's address and the rest of the path in a call to it: `/api/o/acme/n/roadmap/section` →
+ * acme/roadmap, /section. An organization's own address, `/api/o/acme`, names no notebook in it
+ * (`acme/`): the app asks there what became of an organization that is none of yours (since 0.13.1).
+ */
 export function notebookPath(path: string): { address: string; rest: string } | undefined {
   const parts = path.split('/');
   try {
     if (parts[2] === 'n' && parts[3]) return { address: decodeURIComponent(parts[3]), rest: rest(parts, 4) };
+    if (parts[2] === 'o' && parts[3] && parts.length === 4) return { address: `${decodeURIComponent(parts[3])}/`, rest: '' };
     if (parts[2] === 'o' && parts[3] && parts[4] === 'n' && parts[5]) return { address: `${decodeURIComponent(parts[3])}/${decodeURIComponent(parts[5])}`, rest: rest(parts, 6) };
   } catch {
     // a malformed escape names no notebook
