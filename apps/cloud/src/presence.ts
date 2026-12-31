@@ -67,6 +67,7 @@ export interface RoomPresenceOptions {
 export class RoomPresence {
   /** How many messages each page sent in the current second, by its name, while the room is awake. */
   private sent = new Map<string, { second: number; count: number }>();
+  private soon?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly options: RoomPresenceOptions) {}
 
@@ -87,6 +88,8 @@ export class RoomPresence {
       else next.section = message.section;
       if (moved) delete next.caret;
       socket.keep(next);
+      // Its place is kept whatever it sends; past the limit the others hear of it a second later (since 0.14.0), all at once.
+      if (!this.allowed(page.conn)) return this.broadcastSoon();
       this.broadcastPresence();
       if (moved && next.section !== undefined) this.sendCarets(socket, next);
       void this.reportPeople();
@@ -173,6 +176,14 @@ export class RoomPresence {
   private broadcastPresence(except?: string): void {
     const text = JSON.stringify({ type: 'presence', here: this.here(except) } satisfies LiveServerMessage);
     for (const { socket } of this.sockets(except)) safeSend(socket, text);
+  }
+
+  /** Where everyone is, once, a second from now: for a page that says so far more often than a person moves. */
+  private broadcastSoon(): void {
+    this.soon ??= setTimeout(() => {
+      this.soon = undefined;
+      this.broadcastPresence();
+    }, 1000);
   }
 
   /** The cursors already in a section, for a page that just opened it: other people's only. */

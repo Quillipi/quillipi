@@ -1,12 +1,13 @@
 # Quillipi
 
-**Project memory that you and your AI write together, with every change in Git.**
+**Project memory that you, your team and your AIs write together, with every change in Git.**
 
 [Website](https://quillipi.app) · [Deploy your own](#your-own-quillipi-in-about-5-minutes) · [How it works](docs/ARCHITECTURE.md)
 
 Every new chat, the AI has forgotten your project. A handoff file goes stale, and when the AI
-updates it, it quietly rewrites things and you can't see what changed. Quillipi keeps your
-project's notes as notebooks that you and AI agents such as Claude write together:
+updates it, it quietly rewrites things and you can't see what changed. In a team it is worse: every
+person's AI has a file of its own. Quillipi keeps your project's notes as notebooks that you, the
+people you work with and AI agents such as Claude write together:
 
 | How it works | What you get |
 | --- | --- |
@@ -14,10 +15,15 @@ project's notes as notebooks that you and AI agents such as Claude write togethe
 | Git history | Every AI change is a commit you can see and undo |
 | MCP tools | The AI reads the project at the start of every chat, with no pasting |
 | People and AI on the same notebook | You and your AI keep one source of truth |
+| Roles, review and an audit log | Your team shares it, each person with their own AI, and you say who may do what |
 
 Notebooks are plain Markdown files with Git history, kept in your own Cloudflare account and your
 own GitHub, so you can take them anywhere. Quillipi's code is public, and it runs on Cloudflare's
 free plan.
+
+**For you alone it is free.** Teams is free during early access, and later $29 a month per team; teams
+that join now keep that price for life, and nothing is charged without asking. Can't afford it?
+[Email me](mailto:hello@quillipi.app?subject=Quillipi%20Teams).
 
 ## Your own Quillipi, in about 5 minutes
 
@@ -80,13 +86,15 @@ beside the bell, does it at once. What you typed is saved first.
 
 ## Your team
 
-Make an organization from the space switcher at the top of the rail, then **Invite** people from
-its Home or its **Settings → People**: by GitHub username, or with its invite link, which makes
-Members. Each invite lasts 7 days, and Quillipi sends no email, so send them the link. They sign
-in with their own GitHub account and see the organization's notebooks, have notebooks of their
-own that nobody else sees, and connect their own AIs, which work as them. You choose each
-person's role, and removing someone stops them and their AIs at once. Teams is free during early
-access, for up to 10 people in each organization.
+On your Home, press **Your notebooks**, the one with two small arrows, then **Make an
+organization**, and **Invite** people from its Home or its **Settings → People**: by GitHub
+username, or with its invite link, which makes Members. Each invite lasts 7 days, and Quillipi sends
+no email, so send them the link. A GitHub account is all they need: they sign in with it, see the
+organization's notebooks, have notebooks of their own that Quillipi shows to nobody else, and
+connect their own AIs with **Connect your AI**, which work as them. Everything is kept in your
+Cloudflare and GitHub accounts, where you could read it, and Quillipi tells people so before they
+join. You choose each person's role. Removing someone stops them and their AIs at once, and ends the
+invites they sent. Early access covers 10 people in each organization, and 10 Guests.
 
 **Share**, at the top of every notebook (on a phone, in the list the open section's name opens), says
 who can see it and what each may do: **Can view**, **Can edit** (their own work), **Can review**
@@ -114,8 +122,8 @@ is live on every device, keeps 90 days, and shows nobody anything about a notebo
 outside your organization. They join as a Guest who sees only the notebooks shared with them, at
 most with **Can review**, and so do their AIs; they don't see your organization's people or other
 notebooks, and have no notebooks of their own here. Send them the invite's link from Share; it
-works only for their GitHub account, for 7 days. Each organization has room for 10 Guests during
-early access, apart from its 10 people, and **Settings → People** lists them with their notebooks.
+works only for their GitHub account, for 7 days. **Settings → People** lists them with their
+notebooks.
 
 **AIs in a team**: everyone's AIs work as their person, and go by their name with it, such as
 "Codex (Ravi Rao)", so two people's Claudes are never mixed up. In the organization's
@@ -139,6 +147,8 @@ merge word by word. On a drawing you see each person's pointer, and while someon
 shapes move as they move them, and it waits for you too. **Follow** on a face takes your view where
 they go. Scroll them out of sight, or click or write in the page, and it waits for you: a bar says
 where they are, and **Back** takes you there. Someone who may only view is shown, and holds nothing.
+It was tried with twenty people writing in one section at once: a word was on the others' pages after
+about a fifth of a second, and none was lost.
 
 **AIs live**: an AI at work in a notebook has a face too, in orange, in the tab bar and on the tree
 beside each section it is reading or writing in, in your own notebooks and on a laptop as well. In
@@ -147,8 +157,11 @@ seconds; the text itself is there from the start. **Follow** takes your view alo
 
 What this costs on Cloudflare's free plan, which allows 100,000 requests and 100,000 rows written to
 its storage a day: a minute of ordinary typing with someone watching is about 180 requests and 50
-rows, so about 9 hours of it a day at worst. Alone, only your saves go. A pointer over a drawing
-sends about 400 messages a minute while it moves with someone there. None of what is live is stored.
+rows, so about 9 hours of it a day at worst, everyone's typing taken together. Alone, only your saves
+go. A pointer over a drawing sends about 400 messages a minute while it moves with someone there. None
+of what is live is stored. Past the free plan's day, Cloudflare refuses more until midnight UTC, and
+your words wait on your device; for a team that writes all day, its paid plan, from $5 a month, has no
+such daily limit.
 
 **Deleting**: a notebook's Settings, its overview's ··· and its card's ··· on Home have
 **Delete…**, for people with Full access; an organization's Settings has **Delete this
@@ -266,6 +279,13 @@ credentials or an environment variable, never in a notebook or a chat.
   agent tool can change them, and a change you make is an uncommitted change like any other.
   They are kept under `## Instructions` in the notebook's `AGENTS.md`. The Agents page also holds
   instructions for every notebook, which an AI gets first.
+- **Without a mouse, or with a screen reader:** everything works from the keyboard. **Skip to the page**
+  is the first stop on every page; the arrow keys go along tabs, choices and the tree, where Shift+F10
+  opens a row's menu; in a drawing, Tab goes from shape to shape, the arrow keys move one, with Shift
+  they resize it, and Enter names it. A screen reader hears each page and editor by its name, a drawing in
+  words, and who comes in. Quillipi is built to WCAG 2.1 AA, and every screen was checked with axe-core
+  and by hand, but not yet by someone who uses a screen reader every day: if something is in your way,
+  please [tell me](https://github.com/quillipi/quillipi/issues).
 
 | Shortcut | Does |
 | --- | --- |
@@ -274,6 +294,7 @@ credentials or an environment variable, never in a notebook or a chat.
 | Ctrl+Alt+1, 2, 3 / Ctrl+Alt+0 | Title, heading, subheading / normal text |
 | Ctrl+Shift+8, 7, 9 | Bulleted list, numbered list, checklist |
 | Alt+Up, Alt+Down | Move the block up or down |
+| Alt+Shift+[, Alt+Shift+] | Move the open section's tab left or right |
 | `- `, `1. `, `[ ] `, `> `, `# ` at the start of a line | Start a list, checklist, quote or heading |
 | Ctrl+Enter | Open History at the commit message; press it again there to commit |
 

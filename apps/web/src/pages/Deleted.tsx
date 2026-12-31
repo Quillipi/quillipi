@@ -10,6 +10,7 @@ import { type DeletedItem, type Restored, leftText } from '@inklog/core';
 import { RotateCcw, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { NoOrgHere, Notice, Problem } from '../App';
+import { Said } from '../aloud';
 import { api } from '../api';
 import { backupNote, deletedIn, deletedIntro, rowWarning } from '../deleting';
 import { follow } from '../frame/Rail';
@@ -39,7 +40,7 @@ export function Deleted() {
 
   if (error) return <Problem error={error} />;
   if (route.page === 'deleted' && route.org && !orgs.some((org) => org.slug === route.org)) {
-    return loaded ? <NoOrgHere slug={route.org} /> : <Notice>Opening…</Notice>;
+    return loaded ? <NoOrgHere slug={route.org} /> : <Notice bar>Opening…</Notice>;
   }
   const notebooks = items.filter((item) => item.kind === 'notebook');
   const deletedOrgs = items.filter((item) => item.kind === 'org');
@@ -55,19 +56,19 @@ export function Deleted() {
           <span className="text-muted-foreground" aria-hidden="true">
             /
           </span>
-          <span aria-current="page">Recently deleted</span>
+          <h1 aria-current="page">Recently deleted</h1>
         </nav>
       </Band>
       <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[760px] flex-col gap-6 px-6 py-7 max-md:px-4 max-md:py-5">
           <p className="text-[14px] leading-relaxed text-muted-foreground">{deletedIntro(here)}</p>
           {back && (
-            <p className="rounded-2xl bg-added/8 px-4 py-3 text-[13.5px] text-foreground" role="status">
+            <Said as="p" className="rounded-2xl bg-added/8 px-4 py-3 text-[13.5px] text-foreground">
               <span className="font-medium">{back.title}</span> is back{back.renamed ? `, as ${back.renamed}, since another notebook took its name while it waited` : ''}.{' '}
               <a className="font-medium text-brand hover:underline" href={back.href} onClick={follow}>
                 Open it
               </a>
-            </p>
+            </Said>
           )}
           {!loaded ? (
             <p className="text-muted-foreground">Opening…</p>

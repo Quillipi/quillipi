@@ -104,7 +104,10 @@ describe('server', () => {
           return [line.slice(0, at).trim().toLowerCase(), line.slice(at + 1).trim()];
         }),
     );
-    expect(APP_HEADERS).toEqual(cloud);
+    // The cloud is always reached by https and says so; the laptop's program is at http://localhost, where that means nothing.
+    const { 'strict-transport-security': httpsOnly, ...shared } = cloud;
+    expect(httpsOnly).toBe('max-age=31536000');
+    expect(APP_HEADERS).toEqual(shared);
   });
 
   it('serves notebook images sandboxed, so an SVG opened on its own runs nothing', async () => {

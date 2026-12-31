@@ -1,6 +1,6 @@
 /**
  * A modal dialog, on Radix: focus stays inside it, the page behind it can't be used, Escape or a
- * press outside closes it, and focus goes back to where it was. On a phone it is a sheet that
+ * press outside closes it, and focus goes back to where it was (way-back.ts). On a phone it is a sheet that
  * rises from the bottom edge. One that shows something it can't show again, such as a new access
  * key, isn't `dismissable`: only its own buttons close it, so a stray press can't lose what it shows.
  * A field whose own list is open says so with `data-owns-escape` (Share's box, since 0.10.2): Escape
@@ -10,6 +10,7 @@ import { X } from 'lucide-react';
 import { Dialog as Radix } from 'radix-ui';
 import type { ReactNode } from 'react';
 import { cn } from '../lib/cn';
+import { useWayBack } from '../lib/way-back';
 
 export function Dialog({
   title,
@@ -26,6 +27,7 @@ export function Dialog({
   className?: string;
   dismissable?: boolean;
 }) {
+  const goBack = useWayBack();
   const stay = (event: Event) => event.preventDefault();
   // Radix hears Escape before the field does, so the field's own list is found by where focus is.
   const ownEscape = (event: KeyboardEvent) => {
@@ -37,6 +39,10 @@ export function Dialog({
         <Radix.Overlay className="fixed inset-0 z-50 animate-fade bg-[#14111b]/45 backdrop-blur-[2px]" />
         <Radix.Content
           aria-describedby={undefined}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            goBack();
+          }}
           {...(dismissable ? { onEscapeKeyDown: ownEscape } : { onEscapeKeyDown: stay, onPointerDownOutside: stay, onInteractOutside: stay })}
           className={cn(
             'fixed z-50 flex max-h-[calc(100dvh-32px)] w-[min(460px,calc(100vw-32px))] flex-col overflow-hidden rounded-[22px] bg-background shadow-pop outline-none',
@@ -80,4 +86,4 @@ export function Field({ label, hint, children }: { label: ReactNode; hint?: Reac
 }
 
 export const inputStyles =
-  'h-10 w-full rounded-xl border border-input bg-background px-3 text-[14px] outline-none transition-[border-color,box-shadow] placeholder:text-faint focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:h-11 touch:text-[16px]';
+  'h-10 w-full rounded-xl border border-field bg-background px-3 text-[14px] outline-none transition-[border-color,box-shadow] placeholder:text-faint focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:h-11 touch:text-[16px]';

@@ -63,7 +63,7 @@ export function BackupLine({ backup, className }: { backup: BackupState; classNa
   const busy = backup.state === 'pushing' || backup.state === 'making' || backup.state === 'importing';
   const Shape = BACKUP_ICON[backup.state];
   return (
-    <p className={cn('flex items-center gap-1.5 text-[12.5px] text-muted-foreground', trouble && 'text-removed', className)} role="status">
+    <p className={cn('flex items-center gap-1.5 text-[12.5px] text-muted-foreground', trouble && 'text-removed', className)}>
       <Shape className={cn('size-3.5 shrink-0', busy && 'animate-spin-slow')} aria-hidden="true" />
       <span className="min-w-0">{backup.state === 'backed-up' && backup.at ? `Backed up to GitHub, ${formatAgo(backup.at, Date.now())}` : backup.text}</span>
     </p>
@@ -110,7 +110,7 @@ export function Face({ name, agent = false, login, id, size = 26, ring, classNam
     );
   }
   return (
-    <span className={cn('grid shrink-0 place-items-center overflow-hidden rounded-full bg-linear-to-br from-[#b9a8f5] to-[#7c5cf5] font-semibold text-white ring-2 ring-background', className)} style={style} title={name} aria-hidden="true">
+    <span className={cn('grid shrink-0 place-items-center overflow-hidden rounded-full bg-linear-to-br from-[#8468ec] to-[#5f3ce0] font-semibold text-white ring-2 ring-background', className)} style={style} title={name} aria-hidden="true">
       {picture && !broken ? (
         <img className="size-full object-cover" src={picture} alt="" referrerPolicy="no-referrer" onError={() => setBroken(true)} />
       ) : (

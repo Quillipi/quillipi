@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { snapshot } from '../api';
 import { blocksToDoc } from '../editor/convert';
 import { Margin } from '../editor/Margin';
-import { editorExtensions } from '../editor/schema';
+import { editorExtensions, namedAs } from '../editor/schema';
 import { useApp } from '../store';
 
 /** A section as it was in a past commit, with that commit's changes in the margin. */
@@ -52,7 +52,7 @@ export function CommitView({ commit, section, onRestore }: { commit: string; sec
       ) : versions.at ? (
         <ReadOnlyVersion blocks={versions.at} before={versions.before} section={section} />
       ) : (
-        <p className="notice">This section didn't exist yet in #{summary.number}.</p>
+        <p className="notice">This section didn’t exist yet in #{summary.number}.</p>
       )}
     </>
   );
@@ -60,7 +60,7 @@ export function CommitView({ commit, section, onRestore }: { commit: string; sec
 
 function ReadOnlyVersion({ blocks, before, section }: { blocks: Block[]; before: Block[]; section: string }) {
   const extensions = useMemo(editorExtensions, []);
-  const editor = useEditor({ extensions, content: blocksToDoc(blocks), editable: false }, [blocks]);
+  const editor = useEditor({ extensions, content: blocksToDoc(blocks), editable: false, editorProps: namedAs(() => 'As it was then') }, [blocks]);
   if (!editor) return null;
   return (
     <div className="workspace past">

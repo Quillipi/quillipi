@@ -54,7 +54,7 @@ export function SendBack({ waiting, onClose, onSent }: { waiting: WaitingCommit;
                 if (!busy) void send();
               }
             }}
-            className="block w-full resize-y rounded-xl border border-input bg-background px-3 py-2.5 text-[14px] leading-snug outline-none transition-[border-color,box-shadow] placeholder:text-faint focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:text-[16px]"
+            className="block w-full resize-y rounded-xl border border-field bg-background px-3 py-2.5 text-[14px] leading-snug outline-none transition-[border-color,box-shadow] placeholder:text-faint focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:text-[16px]"
           />
         </Field>
         <p className="mt-1.5 text-[12.5px] leading-snug text-muted-foreground">{noteReadBy(waiting.by, me)}</p>

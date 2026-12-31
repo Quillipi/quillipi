@@ -35,10 +35,19 @@ updates it at once.
 - Access ends at once. Every request asks whether its person may still come in: someone removed,
   or who left their last organization, is refused from their next request, and their open pages
   and their AIs' calls stop with it. Sign out everywhere ends every session of a person's at once.
+  An open page's live connection is asked about again as it opens, and one that was closed is
+  nobody's from then on, whatever is still sent on it (since 0.14.0).
+- Someone who was removed stays out (since 0.14.0): the invites they sent end with them, and so does
+  the invite link they may have kept, and for 90 days no link lets them back in, only an invite to
+  their own GitHub account.
 - Each notebook checks what its person may do on every call, not only the app: someone who may
   only view it can't save, commit or change it however they ask, their AIs only read, and a level
   taken away reaches their open pages at once. A notebook someone can't see answers as if it
-  didn't exist.
+  didn't exist, and nobody hears from an error, an address that is taken or a name an AI may not
+  have who else is in this Quillipi (since 0.14.0).
+- These rules are tested whole: every call of the app and every tool for AIs is made as every role,
+  signed out and by a stranger, with every change to the code, and a call without such a test fails
+  the build (since 0.14.0).
 - A Guest, invited by GitHub username to one notebook from outside its organization, sees only
   the notebooks shared with them, at most with Can review, and never the organization's people or
   its other notebooks; their AIs the same. Only someone with Full access who may invite people
@@ -102,7 +111,12 @@ updates it at once.
 - Strangers can start only a limited number of sign-ins, per visitor and per day, so they can't
   use up the Cloudflare account's daily storage writes; someone signed in is never limited.
 - What a notebook holds is shown as content, never run as page code: its text and drawings are
-  checked and escaped, its files are served sandboxed, and the app runs only its own scripts.
+  checked and escaped, its files are served sandboxed, and the app runs only its own scripts. Every
+  save is checked before it goes in, as words are while they are typed (each block's ID, type and
+  fields, 5 MB at most; since 0.14.0), so nobody can write what would stop a notebook for the others.
+- On a computer several people use, words a page couldn't save are given back only to whoever wrote
+  them, by GitHub number, and once someone signs out or someone else signs in, every page of
+  Quillipi open in that browser loads again (since 0.14.0).
 - Agents edit through tools that can't change anyone's AI instructions, and a large deletion or cut
   waits for a person's approval, read in full on its own page. What an agent writes stays in the
   blocks it names: a line break can't start a block of its own in a section's file.
@@ -110,3 +124,24 @@ updates it at once.
   on long input, so a crafted line can't keep Quillipi busy.
 - Every copy runs a release file checked against its pinned SHA-256 fingerprint, the exact file
   that passed the tests and ran first on this repository's own Quillipi.
+
+## What it doesn't protect you from
+
+Good to know before you invite others:
+
+- **The owner can read everything.** Whoever owns a Quillipi owns the Cloudflare account and the
+  GitHub organization it is all kept in, other people's own notebooks included. Quillipi shows those
+  to nobody else, and tells people where they are kept before they join.
+- **Someone you let in can use up the day.** Cloudflare's free plan allows 100,000 requests a day for
+  the whole Quillipi. A program that keeps asking, run by someone you invited, can spend them, and
+  Quillipi then answers nobody until midnight UTC. Nothing is lost. Remove them, or move to
+  Cloudflare's paid plan.
+- **A picture from a web address** in a notebook is loaded from that site by everyone who opens the
+  section, so the site sees their IP address. Pictures you add to the notebook aren't.
+- **Commits carry names.** Each has its writer's name and email address in the notebook's repository on
+  GitHub: GitHub's no-reply address, unless the owner set another for themselves.
+- **An organization's keys go on working** when the person who made them leaves, as the bots that use
+  them must. Removing someone names the keys they made; delete those they may still have.
+- **Someone who left** by themselves, rather than being removed, can come back with an invite link
+  that still works, and the invites they sent still work too. Reset the link and cancel the invites if
+  that isn't what you want.

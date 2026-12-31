@@ -1,6 +1,7 @@
 import { formatAgo } from '@inklog/core';
 import { useEffect, useState } from 'react';
 import { type AgentView as AgentViewData, api } from '../api';
+import { copy } from '../lib/copy';
 import { useApp } from '../store';
 
 /** What an AI agent sees: the map of every section, this section as `read` returns it, and the tools. */
@@ -20,12 +21,12 @@ export function AgentView({ section }: { section: string }) {
   return (
     <section className="agent-view" aria-label="AI view">
       <RemoteAccess />
-      <p className="muted">This is the text an AI agent gets from Quillipi's tools. It is generated from your files, so it is always current.</p>
-      <h3>map · about {tokens(data.map)} tokens</h3>
+      <p className="muted">This is the text an AI agent gets from Quillipi’s tools. It is generated from your files, so it is always current.</p>
+      <h2>map · about {tokens(data.map)} tokens</h2>
       <pre>{data.map}</pre>
-      <h3>read("{section}") · about {tokens(data.read)} tokens</h3>
+      <h2>read("{section}") · about {tokens(data.read)} tokens</h2>
       <pre>{data.read}</pre>
-      <h3>Tools</h3>
+      <h2>Tools</h2>
       <dl className="tool-list">
         {data.tools.map((tool) => (
           <div key={tool.name}>
@@ -51,19 +52,19 @@ function RemoteAccess() {
       </p>
     );
   }
-  const copy = async () => {
-    await navigator.clipboard.writeText(remote.url);
+  const copyAddress = async () => {
+    await copy(remote.url);
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
   const now = Date.now();
   return (
     <div className="remote-access">
-      <h3>Remote access</h3>
+      <h2>Remote access</h2>
       <p>In Claude, add this address under Settings, Connectors, Add custom connector:</p>
       <div className="copy-row">
         <code>{remote.url}</code>
-        <button type="button" onClick={() => void copy()}>
+        <button type="button" onClick={() => void copyAddress()}>
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>

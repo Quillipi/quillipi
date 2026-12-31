@@ -47,7 +47,7 @@ export function SectionChanges({ section, folder, notebook }: { section: ReviewS
         )}
         <span className="flex-1" />
         {section.open && (
-          <a href={href({ page: 'section', id: notebook, section: section.id })} onClick={open} className="rounded-sm text-[12.5px] font-medium text-brand outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring touch:py-2">
+          <a href={href({ page: 'section', id: notebook, section: section.id })} onClick={open} className="rounded-sm text-[12.5px] font-medium text-brand outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring touch:-my-1 touch:py-3">
             Open the section
           </a>
         )}

@@ -1,7 +1,7 @@
 /** The tree's moves and the tabs' order (step 3.4b), which need no browser. */
 import type { TreeItem } from '@inklog/core';
 import { describe, expect, it } from 'vitest';
-import { dropOp, findSections, folderOfSection, foldersTo, itemsOf, moveTab, moveTargets, parentOf } from '../src/tree/model';
+import { dropOp, findSections, folderName, folderOfSection, foldersTo, itemsOf, moveTab, moveTargets, parentOf } from '../src/tree/model';
 
 // about, research/ (pricing, competitors, research/deep/ (notes)), plan, operations/ (empty)
 const tree: TreeItem[] = [
@@ -22,6 +22,14 @@ describe('finding things in the tree', () => {
     expect(parentOf('research')).toBe('');
     expect(itemsOf(tree, 'research/deep')).toEqual(['notes']);
     expect(itemsOf(tree, 'research/nope')).toBeUndefined();
+  });
+
+  it('names a folder as it was given, not as its path spells it', () => {
+    expect(folderName(tree, 'research')).toBe('Research');
+    expect(folderName(tree, 'research/deep')).toBe('Deep dives');
+    // One that is gone, or not loaded yet.
+    expect(folderName(tree, 'research/nope')).toBe('nope');
+    expect(folderName([], 'research/deep')).toBe('research/deep');
   });
 
   it('finds sections whose title has every word typed', () => {

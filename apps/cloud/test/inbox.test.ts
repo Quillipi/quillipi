@@ -4,7 +4,7 @@
  * loss; new and read; how long letters are kept; and what open pages hear. Tested on the library, on
  * rooms that tell it, and through the Worker as a browser uses it.
  */
-import { INBOX_DAYS, INBOX_MORE, INBOX_NEWEST, type Letter, type LetterText, type LetterWhat, type Person } from '@inklog/core';
+import { CLOSE_SIGNED_OUT, INBOX_DAYS, INBOX_MORE, INBOX_NEWEST, type Letter, type LetterText, type LetterWhat, type Person } from '@inklog/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ROOM_STORAGE, type SqlDatabase } from '../src/durable-store.js';
 import { withPerson } from '../src/editor-door.js';
@@ -233,7 +233,7 @@ describe('who gets a letter', () => {
     const awake = shelf(sql).library;
     awake.route('acme/roadmap', false, claude);
     expect(awake.inbox(OWNER).letters).toHaveLength(1);
-    library.makeOrgKey(RAVI.id, org.id, { name: 'n8n', mode: 'review', notebooks: null }, 'a'.repeat(64), []);
+    library.makeOrgKey(RAVI.id, org.id, { name: 'n8n', mode: 'review', notebooks: null }, 'a'.repeat(64));
     expect(library.inbox(OWNER).letters[0]).toMatchObject({ what: 'org key made', by: { id: RAVI.id }, about: { kind: 'ai', name: 'n8n' }, mode: 'review' });
     expect(library.inbox(RAVI.id).letters.map(({ what }) => what)).toEqual(['org ai']);
     // What the key's bot does there is no AI coming in, since they heard of the key.
@@ -318,7 +318,7 @@ describe('reading letters', () => {
     const { library, roadmap } = await acmeWithPeople();
     const total = INBOX_NEWEST + INBOX_MORE + 5;
     for (let n = 1; n <= total; n++) library.reviewed(roadmap.id, OWNER, { id: 'r00001', how: 'approved', message: `Commit ${n}`, by: 'Priya Shah', asker: PRIYA.id, number: n });
-    library.makeKey(PRIYA.id, 'n8n', 'read', 'a'.repeat(64), []);
+    library.makeKey(PRIYA.id, 'n8n', 'read', 'a'.repeat(64));
     const now = library.inbox(PRIYA.id);
     expect([now.letters.length, now.unread, now.older]).toEqual([INBOX_NEWEST, total + 1, true]);
     const more = library.lettersOf(PRIYA.id, { before: now.letters.at(-1)!.id });
@@ -403,25 +403,76 @@ describe('what open pages hear', () => {
 });
 
 describe('the library’s live connection', () => {
-  it('tells a page its person’s Inbox and whether invites wait, as it opens', async () => {
+  interface Socket {
+    tags: string[];
+    attachment: unknown;
+    sent: { type: string }[];
+    closed?: number;
+  }
+
+  /** The library as Cloudflare runs it, with live connections that keep what it attaches to them. */
+  function libraryObject() {
     const sql = nodeSql();
-    const sent: { type: string }[] = [];
+    const sockets: Socket[] = [];
+    const handles = new Map<unknown, Socket>();
+    const handleOf = (socket: Socket) => [...handles].find(([, each]) => each === socket)![0];
     vi.stubGlobal('WebSocketPair', function WebSocketPair() {
-      return { 0: {}, 1: { serializeAttachment: () => {}, send: (text: string) => void sent.push(JSON.parse(text)) } };
+      const socket: Socket = { tags: [], attachment: null, sent: [] };
+      const handle = {
+        serializeAttachment: (value: unknown) => void (socket.attachment = value),
+        deserializeAttachment: () => socket.attachment,
+        send: (text: string) => void socket.sent.push(JSON.parse(text)),
+        close: (code: number) => void (socket.closed = code),
+      };
+      handles.set(handle, socket);
+      return { 0: {}, 1: handle };
     });
     const ctx = {
       storage: { sql: { exec: (query: string, ...bindings: never[]) => sql.exec(query, ...bindings) }, transactionSync: (body: () => unknown) => sql.transaction(body), getAlarm: async () => null, setAlarm: async () => {} },
-      acceptWebSocket: () => {},
-      getWebSockets: () => [],
+      acceptWebSocket: (handle: unknown, tags: string[]) => void sockets.push(Object.assign(handles.get(handle)!, { tags })),
+      getWebSockets: (tag?: string) => sockets.filter((socket) => !tag || socket.tags.includes(tag)).map(handleOf),
     };
-    const object = new LibraryObject(ctx as never, SETTINGS as never);
-    object.makeKey(OWNER, 'n8n', 'read', 'a'.repeat(64), []);
-    const opened = new Request(new URL('/api/ws', ORIGIN), { headers: { upgrade: 'websocket' } });
-    // Node can't answer 101, as Cloudflare does.
-    await object.fetch(withPerson(opened, { id: OWNER, name: 'The Octocat', email: 'k@example.com' })).catch(() => undefined);
-    expect(sent.map(({ type }) => type)).toEqual(['cards', 'orgs', 'inbox', 'invites']);
-    expect(sent.slice(2)).toEqual([{ type: 'inbox', inbox: object.inbox(OWNER) }, { type: 'invites', none: true }]);
+    const rooms = { idFromName: (name: string) => name, get: () => ({ closeFor: async () => {}, accessFor: async () => {} }) };
+    const object = new LibraryObject(ctx as never, { ...SETTINGS, NOTEBOOK: rooms } as never);
+    /** Opens someone's Home, whose browser signed in at `issued`: the socket, or the answer when it was refused. */
+    const open = async (person: { id: string; name: string }, issued = Date.now()) => {
+      const before = sockets.length;
+      const request = new Request(new URL('/api/library/ws', ORIGIN), { headers: { upgrade: 'websocket' } });
+      // Node can't answer 101, as Cloudflare does.
+      const answer = await object.fetch(withPerson(request, { person: { ...person, email: `${person.id}@example.com` }, issued })).catch(() => undefined);
+      return { socket: sockets[before], status: answer?.status };
+    };
+    return { object, open };
+  }
+  const KARAN = { id: OWNER, name: 'The Octocat' };
+
+  it('tells a page its person’s Inbox and whether invites wait, as it opens', async () => {
+    const { object, open } = libraryObject();
+    object.makeKey(OWNER, 'n8n', 'read', 'a'.repeat(64));
+    await new Promise((resolve) => setTimeout(resolve, 0)); // the pages open then have been told of it
+    const { socket } = await open(KARAN);
+    expect(socket!.sent.map(({ type }) => type)).toEqual(['cards', 'orgs', 'inbox', 'invites']);
+    expect(socket!.sent.slice(2)).toEqual([{ type: 'inbox', inbox: object.inbox(OWNER) }, { type: 'invites', none: true }]);
     expect(object.inbox(OWNER)).toMatchObject({ unread: 1, letters: [{ what: 'key made' }] });
+  });
+
+  it('is only for who may come in now, whatever the Worker heard before, and is nobody’s once it was closed (0.14.0)', async () => {
+    const { object, open } = libraryObject();
+    const org = object.makeOrg(OWNER, { name: 'Acme', slug: 'acme' });
+    const isHere = () => object.orgPeople(OWNER, org.id).people.map((person) => person.here ?? false);
+    expect(isHere()).toEqual([false]);
+    const { socket } = await open(KARAN);
+    expect(isHere()).toEqual([true]);
+    expect(await open({ id: '4242', name: 'Mallory' })).toEqual({ status: 403 });
+
+    await object.signOutEverywhere(OWNER);
+    expect(socket).toMatchObject({ closed: CLOSE_SIGNED_OUT, attachment: null });
+    // One that was on its way with the sign-in from before is refused.
+    expect(await open(KARAN, Date.now() - 1000)).toEqual({ status: 403 });
+    // And the one that was closed hears nothing more, though a program may keep it open.
+    const heard = socket!.sent.length;
+    object.changeOrg(OWNER, org.id, { name: 'Acme Works' });
+    expect(socket!.sent).toHaveLength(heard);
   });
 });
 

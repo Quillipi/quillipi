@@ -1,5 +1,5 @@
 import { HERE_KEPT_MS, HERE_RENEW_MS, type Level, type LiveClientMessage, type LiveServerMessage, type NotebookHere, type NotebookSummary, type Person, personColours } from '@inklog/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Library, type Rooms } from '../src/library.js';
 import { type Page, type PageSocket, RoomPresence, pageName } from '../src/presence.js';
 import { nodeSql } from './node-sql.js';
@@ -177,11 +177,31 @@ describe('cursors, live words and typing', () => {
 
   it('passes on at most 20 messages a second from one page', () => {
     const { notebook, karan, priya } = three();
+    notebook.now.value += 1000;
     for (let n = 0; n < 30; n++) notebook.say(karan, { type: 'caret', section: 'pricing', caret: caret('b1', n) });
     expect(of(priya.got, 'caret')).toHaveLength(20);
     notebook.now.value += 1000;
     notebook.say(karan, { type: 'caret', section: 'pricing', caret: caret('b1', 99) });
     expect(of(priya.got, 'caret')).toHaveLength(21);
+  });
+
+  it('keeps where a page is however often it says so, and tells the others at most 20 times a second and once after (0.14.0)', () => {
+    vi.useFakeTimers();
+    try {
+      const { notebook, karan, priya } = three();
+      notebook.now.value += 1000;
+      priya.got.length = 0;
+      // Before 0.14.0 each of these went to everyone: 1,000 a second from one page were 20,000 messages in a room of 20.
+      for (let n = 0; n < 500; n++) notebook.say(karan, { type: 'here', section: n % 2 ? 'pricing' : 'plan', active: true });
+      expect(of(priya.got, 'presence')).toHaveLength(20);
+      expect(karan.page()).toMatchObject({ section: 'pricing' });
+      vi.advanceTimersByTime(1000);
+      const told = of(priya.got, 'presence') as { here: { id: string; section?: string }[] }[];
+      expect(told).toHaveLength(21);
+      expect(told.at(-1)!.here.find((entry) => entry.id === karan.page()!.id)).toMatchObject({ section: 'pricing' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

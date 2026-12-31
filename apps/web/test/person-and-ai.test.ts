@@ -80,6 +80,18 @@ describe('showing a change from elsewhere', () => {
     showBlocks(editor as never, target, { fromElsewhere: false });
     expect(docToBlocks(editor.state.doc)).toEqual(target);
   });
+
+  it('reads and makes only the paragraph that changed, however long the section (0.14.0)', () => {
+    const editor = standIn(Array.from({ length: 200 }, (_, n) => p(`para${String(n).padStart(4, '0')}`, `Paragraph **${n}**.`)));
+    const before = docToBlocks(editor.state.doc);
+    const made = vi.spyOn(schema, 'nodeFromJSON');
+    showBlocks(editor as never, before.with(7, { ...before[7]!, text: 'Someone types here.' }), { fromElsewhere: true });
+    expect(made).toHaveBeenCalledTimes(2); // the paragraph, and the text in it
+    made.mockRestore();
+    const after = docToBlocks(editor.state.doc);
+    expect(after.flatMap((block, n) => (block === before[n] ? [] : [n]))).toEqual([7]);
+    expect(after[7]!.text).toBe('Someone types here.');
+  });
 });
 
 /** The engine behind a live connection that can hold its replies, and the open section's sync. */

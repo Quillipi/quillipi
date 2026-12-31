@@ -84,6 +84,8 @@ export function Agents() {
     }, setError);
 
   useEffect(load, []);
+  // One of your AIs connected while the page was open: the lists take it in (since 0.14.0).
+  useEffect(() => useShelf.subscribe((state, before) => void (before.ais !== undefined && state.ais !== before.ais && load())), []);
   // The default notebook comes with Home's data.
   useEffect(() => {
     loadHome().catch(setError);
@@ -146,7 +148,7 @@ export function Agents() {
               </span>
             </>
           )}
-          <span aria-current="page">Agents</span>
+          <h1 aria-current="page">Agents</h1>
         </nav>
       </Band>
       <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto">
@@ -159,6 +161,7 @@ export function Agents() {
             onRename={setRenaming}
             onDisconnect={setDisconnecting}
             onDelete={setDeleting}
+            onNewKey={() => setMaking(true)}
           />
         ) : (
           <div className="mx-auto flex max-w-[860px] flex-col gap-5 px-6 py-7 max-md:px-4 max-md:py-5">
@@ -265,7 +268,7 @@ export function Agents() {
                     const id = event.target.value;
                     void api.setDefault(id).then(() => useShelf.setState({ default: id }), (problem: Error) => setFailure(problem.message));
                   }}
-                  className="h-10 w-full max-w-sm cursor-pointer rounded-xl border border-input bg-background px-3 text-[14px] outline-none transition-[border-color,box-shadow] focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:h-11 touch:text-[16px]"
+                  className="h-10 w-full max-w-sm cursor-pointer rounded-xl border border-field bg-background px-3 text-[14px] outline-none transition-[border-color,box-shadow] focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:h-11 touch:text-[16px]"
                 >
                   {notebooks.map((card) => (
                     <option key={card.id} value={card.id}>
@@ -374,6 +377,7 @@ function InOrg({
   onRename,
   onDisconnect,
   onDelete,
+  onNewKey,
 }: {
   org: Org;
   yours: (YourRow & { found: ReturnType<typeof aiInOrg> })[] | undefined;
@@ -382,6 +386,7 @@ function InOrg({
   onRename(renamed: Renamed): void;
   onDisconnect(connection: AgentConnection): void;
   onDelete(accessKey: AccessKey): void;
+  onNewKey(): void;
 }) {
   const [instructions, setInstructions] = useState<OrgInstructions>();
   const [problem, setProblem] = useState<string>();
@@ -406,34 +411,39 @@ function InOrg({
 
   return (
     <div className="mx-auto flex max-w-[860px] flex-col gap-5 px-6 py-7 max-md:px-4 max-md:py-5">
-      <Card
-        title={`Your AIs in ${org.name}`}
-        text={`What each may do in ${org.name}’s notebooks. Its chip is its own mode, the same everywhere; ${org.name}’s rules and a notebook’s own can only lower it.`}
-      >
-        {!yours ? (
-          <p className="text-muted-foreground">Loading…</p>
-        ) : yours.length ? (
-          <ul aria-label={`Your AIs in ${org.name}`} className="-mx-2 flex flex-col">
-            {yours.map((ai) => (
-              <InOrgRow
-                key={ai.id}
-                ai={ai}
-                lines={aiInOrgLines(ai, ai.found, org)}
-                onRights={() => onRights({ id: ai.id, name: ai.name, mode: ai.mode, ...(ai.key ? { key: true } : {}), ...(ai.notebooks ? { notebooks: [...ai.notebooks] } : {}) })}
-                onRename={() => onRename({ id: ai.id, name: ai.name, ...(ai.connection?.original ? { original: ai.connection.original } : {}) })}
-                onRemove={() => (ai.connection ? onDisconnect(ai.connection) : ai.accessKey && onDelete(ai.accessKey))}
-              />
-            ))}
-          </ul>
-        ) : (
-          <p className="text-[13.5px] text-muted-foreground">None of your AIs is connected. Connect one on this page for {own ? 'Your notebooks' : 'all your AIs'}: it then works in {org.name}’s notebooks too, as its rules let it.</p>
-        )}
-        {failure && (
-          <p className="mt-2 text-[13px] text-removed" role="alert">
-            {failure}
-          </p>
-        )}
-      </Card>
+      {yours?.length === 0 ? (
+        // Someone who just joined comes here to connect their first AI, so its steps are here too, not only for Your notebooks (since 0.14.0).
+        <Card title="Connect your AI" text={`Pick the app you use. It then reads and writes ${org.name}’s notebooks from any chat or terminal, as far as ${org.name}’s rules let it, and every change it makes carries its name.`}>
+          <ConnectAi onNewKey={onNewKey} />
+        </Card>
+      ) : (
+        <Card
+          title={`Your AIs in ${org.name}`}
+          text={`What each may do in ${org.name}’s notebooks. Its chip is its own mode, the same everywhere; ${org.name}’s rules and a notebook’s own can only lower it.`}
+        >
+          {!yours ? (
+            <p className="text-muted-foreground">Loading…</p>
+          ) : (
+            <ul aria-label={`Your AIs in ${org.name}`} className="-mx-2 flex flex-col">
+              {yours.map((ai) => (
+                <InOrgRow
+                  key={ai.id}
+                  ai={ai}
+                  lines={aiInOrgLines(ai, ai.found, org)}
+                  onRights={() => onRights({ id: ai.id, name: ai.name, mode: ai.mode, ...(ai.key ? { key: true } : {}), ...(ai.notebooks ? { notebooks: [...ai.notebooks] } : {}) })}
+                  onRename={() => onRename({ id: ai.id, name: ai.name, ...(ai.connection?.original ? { original: ai.connection.original } : {}) })}
+                  onRemove={() => (ai.connection ? onDisconnect(ai.connection) : ai.accessKey && onDelete(ai.accessKey))}
+                />
+              ))}
+            </ul>
+          )}
+          {failure && (
+            <p className="mt-2 text-[13px] text-removed" role="alert">
+              {failure}
+            </p>
+          )}
+        </Card>
+      )}
 
       <Card
         title={`${org.name}’s rules for AIs`}
@@ -491,7 +501,9 @@ function InOrg({
       </Card>
 
       <p className="flex items-center gap-4 rounded-2xl border border-dashed border-input px-4 py-3 text-[13px] leading-snug text-muted-foreground max-sm:flex-col max-sm:items-start max-sm:gap-2.5">
-        <span className="min-w-0 flex-1">Connecting an AI, your own instructions, access keys and the notebook AIs use when a chat names none are on this page for {own ? 'Your notebooks' : 'all your AIs'}.</span>
+        <span className="min-w-0 flex-1">
+          {yours?.length === 0 ? 'Your' : 'Connecting another AI, your'} own instructions, access keys and the notebook AIs use when a chat names none are on this page for {own ? 'Your notebooks' : 'all your AIs'}.
+        </span>
         <Button
           size="sm"
           onClick={() => {
@@ -534,7 +546,7 @@ function InOrgRow({ ai, lines, onRights, onRename, onRemove }: { ai: YourRow; li
         )}
       </span>
       <ModeChip mode={ai.mode} name={ai.name} onClick={onRights} />
-      <span className="w-[92px] shrink-0 text-right text-[12.5px] whitespace-nowrap text-muted-foreground max-md:hidden">
+      <span className="w-[118px] shrink-0 text-right text-[12.5px] whitespace-nowrap text-muted-foreground max-md:hidden">
         {ai.used === undefined ? (ai.key ? 'Never used' : 'Not used yet') : <>Used <Ago at={ai.used} /></>}
       </span>
       <MenuButton
@@ -547,7 +559,7 @@ function InOrgRow({ ai, lines, onRights, onRename, onRemove }: { ai: YourRow; li
             ? { label: 'Delete…', hint: 'It stops at once', icon: <Trash2 />, danger: true, onSelect: onRemove }
             : { label: 'Disconnect…', hint: 'Sign it out; it can sign in again', icon: <Unplug />, danger: true, onSelect: onRemove },
         ]}
-        className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent touch:size-10"
+        className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent touch:size-11"
       >
         <Ellipsis className="size-4" aria-hidden="true" />
       </MenuButton>
@@ -595,7 +607,7 @@ function AiRow({ connection, notebooks, onRights, onRename, onDisconnect }: { co
         </span>
       </span>
       <ModeChip mode={mode} name={app} onClick={onRights} />
-      <span className={cn('w-[92px] shrink-0 text-right text-[12.5px] whitespace-nowrap max-md:hidden', signedIn ? 'text-muted-foreground' : 'font-medium text-faint')}>
+      <span className={cn('w-[118px] shrink-0 text-right text-[12.5px] whitespace-nowrap max-md:hidden', signedIn ? 'text-muted-foreground' : 'font-medium text-faint')}>
         {signedIn ? <When connection={connection} start /> : 'Signed out'}
       </span>
       <MenuButton
@@ -606,7 +618,7 @@ function AiRow({ connection, notebooks, onRights, onRename, onDisconnect }: { co
           { label: 'Rename…', hint: 'The name its changes and commits carry', icon: <PencilLine />, onSelect: onRename },
           ...(signedIn ? [{ label: 'Disconnect…', hint: 'Sign it out; it can sign in again', icon: <Unplug />, danger: true, onSelect: onDisconnect }] : []),
         ]}
-        className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent touch:size-10"
+        className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent touch:size-11"
       >
         <Ellipsis className="size-4" aria-hidden="true" />
       </MenuButton>

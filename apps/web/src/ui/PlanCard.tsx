@@ -18,7 +18,7 @@ export function PlanCard({ plan, tile, name, children }: { plan?: OrgPlan; tile:
         {tile}
         <div className="min-w-0">
           <p className="truncate text-[13px] text-white/60">{name}</p>
-          <h3 className="text-[17px] font-semibold tracking-[-0.015em]">Teams</h3>
+          <h2 className="text-[17px] font-semibold tracking-[-0.015em]">Teams</h2>
         </div>
         {early && <span className="ml-auto rounded-full bg-[#8a6cff]/25 px-2.5 py-1 text-[11.5px] font-semibold tracking-wide text-[#d6ccff] uppercase">Early access</span>}
       </div>

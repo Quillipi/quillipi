@@ -31,7 +31,9 @@ packages/core     Pure TypeScript, no I/O.
   after-save.ts     how the editor keeps a section in step: changes from elsewhere, the answer to
                     a save, and pins (pure, so it is tested alone)
   partial.ts        the staged version of a section for partial commits
-  canvas.ts         drawings: model, agent edits, SVG rendering
+  read-blocks.ts    blocks from outside, checked: a page's saves and its live words, by one rule
+                    (since 0.14.0)
+  canvas.ts         drawings: model, agent edits, SVG rendering, and a drawing in words
   patch.ts          agent edits, addressed by block ID and version hash, merged with what changed
                     since the agent read a block
   ai.ts             the text agents read: map, read, search, related blocks
@@ -114,6 +116,11 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
   review.ts         which waiting commits you may answer, whether yours would wait, the words for
                     them, and how each change shows to its reviewer (since 0.13.0)
   audit.ts          an organization's audit log in sentences
+  aloud.tsx         what the app says to a screen reader, and each page's name (since 0.14.0)
+  page-name.ts      what a page is called, from its address (since 0.14.0)
+  who.ts            who is signed in to this browser, told to its other tabs (since 0.14.0)
+  lib/              small helpers: the keys of a row of choices (choose.ts), where the keyboard goes
+                    when something closes (way-back.ts), copying (copy.ts), media queries (media.ts)
   deleting.ts       what each space's Recently deleted lists, and the Delete dialogs' sentences
                     (since 0.10.3)
   index.css         the look: colours and type as tokens for Tailwind, and a few base rules
@@ -131,8 +138,9 @@ apps/web          The app and the editor: React and TipTap, served by apps/inklo
                     header rules Cloudflare applies to the app's files (_headers)
   ui/               the primitives, on Radix: Button, Menu, Dialog, Tooltip; the marks; the
                     notebook's tile and folder (NotebookFolder); a space's tile (SpaceTile), the
-                    Teams plan's card (PlanCard) and the parts of a Settings page (Settings, since
-                    0.10.0: tabs, cards and switches)
+                    colours to choose from (Colours, since 0.14.0), the Teams plan's card (PlanCard)
+                    and the parts of a Settings page (Settings, since 0.10.0: tabs, cards and
+                    switches)
   dialogs/          New notebook, naming, moving and deleting, the AI instructions editor, New
                     key, what an AI may do (Rights), Make an organization (MakeOrg), Move to…
                     (MoveNotebook), an organization's address as it is typed (address.tsx),
@@ -576,8 +584,8 @@ line back ──► SectionSync.catchUp: a save at once over the live connection
   everything the page shows. A draft holds the text the engine last confirmed (`order`, and in
   `base` only the blocks that differ from the page, since the rest are the page's), the page, the
   pins and when it was written, as `{format: 1, at, draft}` under
-  `inklog:draft:<notebook>:<section>:<window>` (IDs encoded, so `:` only separates). It is written
-  again only when it changed. Drafts go after 30 days; when storage is full, those make room, and
+  `inklog:draft:<notebook>:<section>:<window>:<person>` (IDs encoded, so `:` only separates; the person
+  since 0.14.0, by GitHub number, and none on a laptop). It is written again only when it changed. Drafts go after 30 days; when storage is full, those make room, and
   otherwise the words stay only in the page, as before. Without storage nothing is kept and
   nothing fails.
 - **Per window.** Each window has an ID in session storage, which a page loaded again in the same
@@ -829,7 +837,7 @@ AIs      notebook: "acme/roadmap" ──► library.route(name, …, caller) ─
 - **Organizations** (`apps/cloud/src/orgs.ts`, in the library's database): `orgs` (permanent ID,
   address, name, colour, its maker, its plan as JSON), `members` (organization, person, role,
   joined), `old_slugs` (an address an organization gave up, its own for 90 days) and `audit` (every
-  organization's log, by space, 90 days and at most 5,000 entries each). Making one makes its maker
+  organization's log, by space, 90 days and at most 100,000 entries each, 5,000 before 0.14.0). Making one makes its maker
   its Owner and starts the Teams plan on early access (`TEAMS_PRICE` $29, 10 members, 10 guests),
   which the code asks about, never a payment provider (TD16). Only Owners and Admins change it; only
   Owners delete it, with its name typed, and in T2a only when it holds no notebooks, archived ones
@@ -1013,7 +1021,7 @@ a change        library ──► rooms.access(room, person, level) ──► op
   the level to the room in `quillipi-level` with `quillipi-person` (`withPerson`); a request with no
   valid level is treated as Can view (`levelFrom`). The laptop sends none, and its one person may
   do everything.
-- **The room checks every call** (`EditorApi`, `NEEDS`): reading needs Can view, writing Can edit,
+- **The room checks every call** (`EditorApi`, `EDITOR_CALLS`): reading needs Can view, writing Can edit,
   the notebook's title, line, colour and AI instructions Full access. Above the level it answers
   403 with `denied` and the sentence; a live save is answered with an error that says `denied`,
   and typing is ignored. A refused call changes nothing. The engine keeps its own guard on ticking:
@@ -1281,7 +1289,9 @@ Priya's Claude ─► patch acme/roadmap ─► door: library.route ─► aiIn:
   Instructions** (`GET`/`POST /api/orgs/<id>/instructions`), both read-only for Members and absent
   for Guests; a notebook's **Settings → AIs** (`POST /api/notebooks/<room>/ai`, Full access);
   **Agents** by space (`pages/Agents.tsx`, `InOrg`, with `aiInOrg` in `rights.ts` doing the door's
-  sums from the cards), whose space chip stays on Agents (`lookAgain`). Each choice shows at once
+  sums from the cards), whose space chip stays on Agents (`lookAgain`); until you have an AI, it
+  begins with the steps to connect one (since 0.14.0), and a letter that one connected counts it on
+  the pages you have open (`setInbox` in `store.ts`). Each choice shows at once
   and is saved after the one before it (`useChosen`), so quick clicks never undo each other. The
   audit log has 'ai rules', 'notebook ai rule' and 'org instructions'.
 - **Storage**: the library moves to 6, since 0.10.3 knows no rules for AIs and would let AIs write
@@ -1415,14 +1425,15 @@ Karan's page: Priya's words over his own (showLive), never in his saves or draft
   runs out.
 - **Kept versions between people** (`kept.ts`): another person's save that met your words keeps
   yours with their name ("Your version, kept for you", "Ravi Rao’s edit replaced it").
-- **Limits**: the room passes on at most 20 messages a second from a page; more are dropped. A page
+- **Limits**: the room passes on at most 20 messages a second from a page; more are dropped, but for
+  where a page is (`here`), which the others then hear once, a second later (since 0.14.0). A page
   that may only view sends no words, and the room passes on none from it.
 - **The cost**, measured under `wrangler dev` on 2026-12-24 over a minute at an ordinary pace (175
   keys, with the stops between words and to think that Karan's own typing has) with someone
   watching: 0.12.0 wrote 788 rows and made 325 requests; 0.12.1 writes 50 rows and makes 183 (140
   `live`, 23 `typing`, 13 `save`, 5 alarms and 2 reports to the library). The free plan allows 100,000
   of each a day, so the rows came first in 0.12.0, after about 2 hours; now the requests do, after
-  about 9 at worst. How the free plan's daily limit counts a WebSocket message isn't in Cloudflare's
+  about 9 at worst, everyone's typing taken together (twenty people: Ready for teams, below). How the free plan's daily limit counts a WebSocket message isn't in Cloudflare's
   docs: 20 messages are billed as one request on the paid plan, and the dashboard shows each one.
   Messages out are free, and the room is awake while people type, as it was for their saves.
 - **The laptop** is for one person: its server ignores `here`, so its pages never see anyone and
@@ -1639,6 +1650,108 @@ the page /inbox ◄─ GET /api/inbox?before=&tab=   50 older ones at a time
   (`PageLetters`), and starts over when it missed some, as after a night asleep.
 - **The laptop** is for one person: its bell is What's new, with what waits for them and the news of its
   one notebook.
+
+### Ready for teams (since 0.14.0)
+
+Step T7 of Design: Teams, the last before launch. Before the shop lets other companies in, someone tries
+every door as every kind of visitor, twenty people work at one table, and someone who can't see the signs
+finds their way around. What each of them stumbled over was put right.
+
+```
+a page's save, or live words ── readBlock (core/read-blocks.ts), one rule ──► the engine · the other pages
+a live connection opens ── askAgain ──► library.levelNow(person, when they signed in, room)
+                                        ├─ as the Worker said ─► it stays
+                                        ├─ another level ─────► every connection of theirs here gets it
+                                        └─ none, or signed out everywhere ─► closed, saying why
+a live connection closes ── its attachment goes: it is nobody's, whatever is still sent on it
+someone is removed ── the invites they sent and the link end ── for 90 days no link lets them in
+this browser's tabs ── inklog:me (local storage) ── someone else's, or nobody's ──► they load again
+```
+
+- **One rule for what comes in** (`readBlocks`, `readBlock`). Live words were checked closely, but a save
+  only for being a list of blocks. A table whose cells weren't words went in, and then nobody could read,
+  save or commit in the notebook until its room slept, when the words written since were gone. Now both
+  are read by the same rule: a known type, an ID (or none, and the engine gives one), and only a block's own
+  fields, each of its kind, with a drawing's elements as a file's are read. What it tidies goes back in the
+  save's answer (`blocks`). A save over 5 MB is refused in words. What is pasted from another page passes the
+  same rule (`copiedAttribute`), so a page can't make something its save would be refused for.
+- **A failed write is one section's** (`Engine.flush`, `writeFile`): every other section and the state are
+  saved, the failure is told, and the section is tried again at the next flush (`unwritten`). Before, one
+  that failed kept what came after it from being saved.
+- **A commit takes along only pictures that are in the notebook** (`assetsOf`, `isPicture`): one named by a
+  web address, or by a path outside it, stopped every commit.
+- **Live connections** (`NotebookObject.askAgain`, `endConnection`; the header `quillipi-session`). The
+  Worker asks the library who someone is before it passes their WebSocket on, and a change made between the
+  two reached only the connections already open. So the room asks once more when it has the connection; if
+  the library can't be asked, it closes, and the page opens another. Home's connection is asked about the
+  same way. A connection that Quillipi closed keeps no person: a page answers a close, but a program made
+  to look like one may go on sending.
+- **Staying out** (`Orgs.remove`, `accept`, `endInvite`). Taking someone out ends the invites they sent, by
+  name, and the invite link, unless they were a Guest, who never sees it; `departures` then has every link
+  refuse them for 90 days. An Admin made a Member keeps only the invites a Member may send, and a new Guest
+  none. The Remove dialog names what goes, and the organization's keys they made, which stay: a bot
+  shouldn't stop with whoever set it up.
+- **Names within an organization** (`peopleNames(whose)`, `notInOrg`, `slugCheck`): a refusal names only
+  people the asker can see, and so does the list of names an AI may not take, whose refusals would tell
+  that someone is here. Whether an address is free is told only to who could use the answer.
+- **Everyone's words are their own on a shared computer**: a draft's key ends with its person, so it comes
+  back only for them (`Drafts.toTakeBack`), and `who.ts` has a browser's other tabs load again when someone
+  signs out or someone else signs in; before, they went on saving as whoever had left. A draft from before
+  0.14.0 names nobody and comes back as it did.
+- **Who can read what** (`whereKept`): the accounts everything is kept in are the owner's, who can read
+  there what Quillipi shows to nobody else. An invite's page, a person's own empty Home and Share say so.
+- **The audit log** comes 200 entries at a time (`AuditPage.older`) and keeps 100,000 for each organization,
+  so nobody hides what they did behind a day of small changes; the 90 days stay.
+- **Every call as everyone** (`apps/cloud/test/every-call.test.ts`): the app's calls, the room's, the live
+  connection's messages and the AI's tools are listed from the code, each made as every role, with each
+  level, signed out and by a stranger, and a call that isn't in the list fails the test.
+  `ways-in.test.ts` has the ways in found in the review, each tried again.
+- **Twenty people in one section**, an organization's 10 members and 10 Guests, each with a live
+  connection of their own that did what the app's page does, typing for a minute without a stop, under
+  `wrangler dev` on two cores (2026-12-30): another's words showed after 159 ms for half of them, 299 ms for
+  95 in 100 and 847 ms at worst, a page sending at most every 300 ms; a save was answered in 18, 89 and at
+  worst 204 ms; no word was lost, and every copy was the same in the end. So it was with five pairs writing
+  in one paragraph each. That minute was 66 messages a second and 601 rows written (2.5 for a save, about 30
+  a minute for each person who types).
+- **A page with nineteen others typing** was busy 98.6 % of the time, 87.7 % of it in its own code, since each
+  word that came in had it read every paragraph of the section again. `docToBlocks` now keeps a paragraph's
+  block with its ProseMirror node (`blockOf`, a WeakMap: a node never changes, a changed paragraph is a new
+  one), and `showBlocks` makes nodes only for the blocks that changed. Its own code then took 30.8 %.
+- **Storage**: none raised. 0.13.1 opens what 0.14.0 kept, drafts on a device too: it takes the person at
+  the end of a draft's key for part of its window's name, one that is gone.
+
+### For whoever uses it (since 0.14.0)
+
+Quillipi is built to WCAG 2.1 AA, and beyond it to targets of 44 pixels for a finger. What carries that:
+
+- **Names.** Each page has one, from its address (`pageName`): the browser's tab shows it, its first
+  heading is it, and `usePageName` has it read out when you come from another. An editor is a `textbox` with
+  its section's title, or a `document` where nothing can be written (`namedAs`). A drawing is a picture in
+  words (`canvasWords`: `Box “A page”. Arrow from “A page” to “The room”: saves`), a box in a checklist goes by
+  its text, and each colour to choose from by its name (`ui/Colours.tsx`).
+- **One place that reads out** (`aloud.tsx`): `say(words)` puts them into the one live region, which is on
+  the page from the start, since one that comes together with its words is often not read. `Said` is a line
+  on the page, such as Saved, that is read out when it comes or changes.
+- **The tree and the tabs** say what they are. A row of the tree is a `div` with its ··· menu in it, since a
+  button can't hold another; the role `tree` is on the list alone, whose heading and buttons stand beside
+  it. The tab bar has × and + between its tabs, so an empty `tablist` owns the tabs by `aria-owns`.
+- **The keyboard.** A row of tabs or choices is one Tab stop, and the arrow keys go along it
+  (`lib/choose.ts`). What opens over the page takes the keyboard, the page behind is `inert`, and closing
+  gives it back to what opened it, or to the page once that is gone (`lib/way-back.ts`), without scrolling
+  the view. In the drawing editor every shape is a button over the drawing (`.canvas-key`).
+- **Colours** (`index.css`): every colour for words is at least 4.5:1 on the page, on the raised grounds and
+  on a row that is pointed at, and `--field`, the edge of a box to type in, 3:1. `accessibility.test.tsx`
+  reads them from the file. An organization's tile darkens its colour until white can be read on it
+  (`tileGround`), and people's colours were chosen so (Live together).
+- **A finger** needs 44 pixels: a control drawn smaller has a hit area that reaches past it (the `tap`
+  utility), or is drawn larger where the pointer is coarse (`touch:`).
+- **Less motion**, when the system asks for it: the style sheet stops every animation and transition, the
+  tree's springs follow it, and scrolling jumps (`stillness`).
+- **How it was checked** (2026-12-30): axe-core 4.13 on 216 screens, menus and dialogs open, as an Owner,
+  Members, a Guest who may only view and signed out, at 1440 and 390 pixels wide; every word's contrast
+  measured against what is drawn behind it; every control reached with Tab, seen while it has the keyboard
+  and pressed with a finger's reach; 320 pixels wide and with WCAG's wider spacing, nothing cut off. Not yet
+  by someone who works with a screen reader every day.
 
 ### The editor's addresses
 
@@ -2529,9 +2642,13 @@ more AIs, is where it is going. What is in place for that, and what comes next:
   drawings live (T5b).
 - **In place since 0.13.0**: review (T6a): whose commits need review in a notebook, waiting commits
   sealed as they were asked, a page for each, answers with notes, and who reviewed what.
-- **Next**, in Design: Teams (the InkLog notebook): the Inbox (T6b); then ready for teams (T7).
-  Workers KV's free plan allows 1,000 writes a day, which a team's sign-ins would reach (Risks
-  there).
+- **In place since 0.13.1**: the Inbox (T6b): what waits for each person, and letters about what others
+  did that concerns them.
+- **In place since 0.14.0**: ready for teams (T7): a security review, every call tried as everyone, twenty
+  people in one section, and the app for whoever uses it (Ready for teams).
+- **Next**, in Design: Teams (the InkLog notebook), after the launch: threads on what is written (T8) and
+  live editing on a shared document type (T9). Workers KV's free plan allows 1,000 writes a day, which a
+  team's sign-ins would reach (Risks there).
 
 ## Editor
 
@@ -2943,6 +3060,18 @@ are remembered per notebook in local storage.
   while others write after it; `flags.test.ts` where a name goes. A rehearsal under `wrangler dev` took
   what 0.13.0 kept to 0.13.1, back and forward again, with five people and their AIs, and checked it on
   the screens at 1440 and 390 pixels wide, with changes coming in while a page was open.
+- Ready for teams (0.14.0): `apps/cloud/test/every-call.test.ts` has every call of the app and of the room,
+  every live message and every tool, made as an Owner, an Admin, a Member and a Guest at each level, someone
+  only invited, a stranger and signed out, with what may be answered worked out from the rules and nothing
+  written by a call that was refused. `ways-in.test.ts` has the review's findings: an old link, invites of
+  someone removed, access that changes as a page opens, a closed connection that goes on sending, names from
+  another organization. `packages/core/test/read-blocks.test.ts` and `packages/engine/test/malformed-saves.test.ts`
+  have what a save may hold, a section that can't be written, and pictures from elsewhere.
+  `apps/web/test/person-and-ai.test.ts` counts the paragraphs read for one that changed; `drafts.test.ts`
+  and `who.test.ts` have a computer that several people use; `accessibility.test.tsx` the colours, the tree's
+  markup, pages' names, and the keyboard's way along choices and back from a dialog; `canvas.test.ts` a
+  drawing in words. A rehearsal under `wrangler dev` had twenty people typing in one section, with real
+  windows of Chrome among them, and every screen gone through as For whoever uses it says.
 - By hand for 0.3.0: the release built twice is the same file; a copy made from `deploy/`, with
   Wrangler from its own lockfile, builds from it and uploads exactly what a deploy from source
   does, and runs under `wrangler dev`; `deploy.mjs` and `publish.mjs` ran against stand-ins for

@@ -93,7 +93,7 @@ describe('sharing a notebook with someone outside its organization', () => {
       { room: pricing.id, address: 'acme/pricing', title: 'Pricing', level: 'view' },
       { room: roadmap.id, address: 'acme/roadmap', title: 'Roadmap', level: 'review' },
     ]);
-    expect(library.auditLog(OWNER, org.id).slice(0, 3)).toEqual([
+    expect(library.auditLog(OWNER, org.id).entries.slice(0, 3)).toEqual([
       expect.objectContaining({ what: 'guest invited', name: 'Roadmap', about: { id: SANA.id, name: 'sana', login: 'sana' }, now: 'review', who: expect.objectContaining({ id: OWNER }) }),
       expect.objectContaining({ what: 'guest invited', name: 'Pricing', now: 'view', who: expect.objectContaining({ id: RAVI.id }) }),
       expect.objectContaining({ what: 'guest invited', name: 'Roadmap', about: { id: SANA.id, name: 'Sana Iyer', login: 'sana' }, now: 'edit' }),
@@ -145,7 +145,7 @@ describe('sharing a notebook with someone outside its organization', () => {
     library.shareInvite(OWNER, pricing.id, invite!.id, null);
     expect(library.waiting(SANA.id)).toEqual([]);
     expect(library.standing(SANA.id)).toBe('none');
-    expect(library.auditLog(OWNER, org.id).slice(0, 2)).toEqual([
+    expect(library.auditLog(OWNER, org.id).entries.slice(0, 2)).toEqual([
       expect.objectContaining({ what: 'invite cancelled', about: expect.objectContaining({ id: SANA.id }) }),
       expect.objectContaining({ what: 'notebook unshared', name: 'Pricing', was: 'edit' }),
     ]);
@@ -160,7 +160,7 @@ describe('a Guest, once they join', () => {
     const joined = joinAsGuest(library, SANA);
     expect(joined).toMatchObject({ slug: 'acme', role: 'guest', members: 3, guests: 1, opens: 'acme/roadmap' });
     expect(changes).toContainEqual({ type: 'member', org: org.id, person: SANA.id, how: 'joined' });
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ what: 'joined', now: 'guest', how: 'invite', by: 'The Octocat' });
+    expect(library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ what: 'joined', now: 'guest', how: 'invite', by: 'The Octocat' });
     expect(levelOf(library, SANA.id, roadmap.id)).toBe('edit');
     expect(levelOf(library, SANA.id, pricing.id)).toBeUndefined();
     expect(library.cardsFor(SANA.id).map((card) => card.address)).toEqual(['acme/roadmap']);
@@ -213,7 +213,7 @@ describe('a Guest, once they join', () => {
     await library.move(OWNER, roadmap.id, { kind: 'person', id: OWNER });
     expect(library.orgs.role(SANA.id, org.id)).toBeUndefined();
     expect(library.standing(SANA.id)).toBe('none');
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ what: 'guest out', about: { id: SANA.id, name: 'Sana Iyer', login: 'sana' }, who: expect.objectContaining({ id: OWNER }) });
+    expect(library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ what: 'guest out', about: { id: SANA.id, name: 'Sana Iyer', login: 'sana' }, who: expect.objectContaining({ id: OWNER }) });
     expect(changes).toContainEqual({ type: 'member', org: org.id, person: SANA.id, how: 'removed' });
     // Acme was her only organization here: Home and every notebook of hers close, saying why.
     expect(changes).toContainEqual({ type: 'closed', person: SANA.id, code: CLOSE_NO_ACCESS, reason: 'No notebook in Acme is shared with you any more, and it was your last organization here.' });
@@ -225,7 +225,7 @@ describe('a Guest, once they join', () => {
     await library.grant(RAVI.id, pricing.id, LEE.id, null);
     expect(library.orgs.role(LEE.id, org.id)).toBeUndefined();
     expect(closed).toContainEqual({ room: pricing.id, person: LEE.id, code: CLOSE_NO_ACCESS, reason: 'No notebook in Acme is shared with you any more.' });
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ what: 'guest out', about: { id: LEE.id }, who: expect.objectContaining({ id: RAVI.id }) });
+    expect(library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ what: 'guest out', about: { id: LEE.id }, who: expect.objectContaining({ id: RAVI.id }) });
   });
 });
 
@@ -272,7 +272,7 @@ describe('Guests in People, and roles both ways', () => {
     expect(levelOf(library, PRIYA.id, pricing.id)).toBe('review');
     expect(levelOf(library, PRIYA.id, roadmap.id)).toBeUndefined();
     expect(levels).toEqual(expect.arrayContaining([{ room: roadmap.id, person: PRIYA.id, level: undefined, reason: 'Your role in Acme changed, so you can’t open this notebook any more.' }]));
-    expect(library.auditLog(OWNER, org.id).slice(0, 2)).toEqual([
+    expect(library.auditLog(OWNER, org.id).entries.slice(0, 2)).toEqual([
       expect.objectContaining({ what: 'notebook shared', name: 'Pricing', about: expect.objectContaining({ id: PRIYA.id }), was: 'full', now: 'review' }),
       expect.objectContaining({ what: 'role changed', about: expect.objectContaining({ id: PRIYA.id }), was: 'member', now: 'guest' }),
     ]);
@@ -348,7 +348,7 @@ describe('through the Worker', () => {
     let html = await (await browser.open(link)).text();
     expect(html).toContain('<strong>The Octocat</strong> invited you as a <strong>Guest</strong>: you see only the notebooks shared with you in Acme, and so do your AIs.');
     expect(html).toContain('This invite is for the GitHub account <strong>@sana</strong>.');
-    expect(html).toContain('Everything here is kept in The Octocat’s Cloudflare and GitHub.');
+    expect(html).toContain('Everything here is kept in the Cloudflare and GitHub accounts of The Octocat, who can read it there.');
     expect(html).not.toContain('Your own notebooks here stay yours');
     expect(html).not.toContain('Roadmap');
     // Signed in as @sana: the notebook, and what she can do there.

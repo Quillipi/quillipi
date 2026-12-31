@@ -1,9 +1,9 @@
 /**
  * Canvases read from a file or an editor, and drawn into a page: nothing in an element may become
- * markup (security audit of 2026-11-20).
+ * markup (security audit of 2026-11-20). And in words, for whoever can't see the drawing (0.14.0).
  */
 import { describe, expect, it } from 'vitest';
-import { type CanvasElement, canvasElements, renderCanvasSvg } from '../src/canvas.js';
+import { type CanvasElement, canvasElements, canvasWords, renderCanvasSvg } from '../src/canvas.js';
 
 const BOX = { id: 'k1', kind: 'box', label: 'Upload', x: 20, y: 20, w: 112, h: 44 };
 const DIAMOND = { id: 'k2', kind: 'diamond', label: 'Match?', x: 180, y: 20, w: 108, h: 64 };
@@ -75,5 +75,13 @@ describe('drawing a canvas', () => {
     const screen = { ink: 'var(--ink)', muted: 'var(--muted)', line: 'var(--canvas-line)', fill: 'var(--paper)', accent: 'var(--accent)' };
     const drawn = renderCanvasSvg(elements, { aspect: 1.6, palette: screen, selected: new Set(['k1']) });
     for (const colour of Object.values(screen)) expect(drawn).toContain(`"${colour}"`);
+  });
+});
+
+describe('a canvas in words', () => {
+  it('says each shape by its kind and label, and each arrow by what it joins', () => {
+    const elements = canvasElements([BOX, DIAMOND, { ...DIAMOND, id: 'k5', label: '' }, ARROW, { ...ARROW, id: 'k6', to: 'k5', label: '' }, IMAGE]);
+    expect(canvasWords(elements)).toBe('Box “Upload”. Decision “Match?”. Decision with no label. Arrow from “Upload” to “Match?”: then. Arrow from “Upload” to a shape with no label. Image “Screen”');
+    expect(canvasWords([])).toBe('Nothing drawn yet');
   });
 });

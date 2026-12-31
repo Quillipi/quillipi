@@ -11,7 +11,8 @@
  * The page reaches the screen's edges (`viewport-fit=cover` in index.html), so the frame keeps
  * clear of a phone's notch and home bar, as an installed app must.
  */
-import { type ReactNode, createContext, useContext, useEffect, useState } from 'react';
+import { type ReactNode, createContext, useContext, useEffect, useRef, useState } from 'react';
+import { Aloud } from '../aloud';
 import { DeleteNotebook } from '../dialogs/DeleteNotebook';
 import { Invite } from '../dialogs/Invite';
 import { MakeOrg } from '../dialogs/MakeOrg';
@@ -19,6 +20,7 @@ import { MoveNotebook } from '../dialogs/MoveNotebook';
 import { NameDialog } from '../dialogs/NameDialog';
 import { NewNotebook } from '../dialogs/NewNotebook';
 import { cn } from '../lib/cn';
+import { PAGE, goTo } from '../lib/way-back';
 import { notebookOf, useRoute } from '../router';
 import { useApp, useShelf } from '../store';
 import { TooltipProvider } from '../ui/Tooltip';
@@ -47,6 +49,8 @@ export function Frame({ children }: { children: ReactNode }) {
   const deleting = useShelf((state) => state.deleting);
   const naming = useApp((state) => state.naming);
   const [narrow, setNarrow] = useState(() => matchMedia(NARROW).matches);
+  const page = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLElement>(null);
   const [panelOpen, setPanelOpen] = useState(() => !matchMedia(NARROW).matches && localStorage.getItem(PANEL_KEY) !== 'closed');
 
   useEffect(() => {
@@ -58,6 +62,16 @@ export function Frame({ children }: { children: ReactNode }) {
     query.addEventListener('change', changed);
     return () => query.removeEventListener('change', changed);
   }, []);
+
+  // Over the page, the panel has the keyboard while it is open, and the page after it (since 0.14.0).
+  const over = narrow && panelOpen;
+  const wasOver = useRef(false);
+  useEffect(() => {
+    const inPanel = document.activeElement === document.body || panel.current?.contains(document.activeElement);
+    if (over) goTo(panel.current);
+    else if (wasOver.current && inPanel) goTo(page.current);
+    wasOver.current = over;
+  }, [over]);
 
   // Over the page, the panel has done its job once you have gone somewhere.
   useEffect(() => {
@@ -88,6 +102,9 @@ export function Frame({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('keydown', keys);
   }, []);
 
+  /** Past the places, the panel and the tabs, for someone with only a keyboard (since 0.14.0): to the text of the section that is open, or to the page. */
+  const skip = () => (document.querySelector<HTMLElement>('.document [contenteditable=true]') ?? page.current)?.focus();
+
   const togglePanel = () => {
     const next = !panelOpen;
     setPanelOpen(next);
@@ -98,13 +115,18 @@ export function Frame({ children }: { children: ReactNode }) {
     <FrameContext.Provider value={{ panelOpen, togglePanel }}>
       <TooltipProvider delayDuration={350} skipDelayDuration={200}>
         <div className="flex h-dvh overflow-hidden bg-desk pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] max-md:flex-col-reverse max-md:bg-background md:pb-[env(safe-area-inset-bottom)]">
+          <button type="button" onClick={skip} className="absolute top-3 left-3 z-[80] -translate-y-24 rounded-xl bg-brand px-4 py-2.5 text-[14px] font-medium text-white outline-none focus-visible:translate-y-0 focus-visible:shadow-pop focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2">
+            Skip to the page
+          </button>
           <Rail />
           <div className="relative flex min-h-0 min-w-0 flex-1 bg-frame md:my-2 md:mr-2 md:rounded-[26px] md:p-2 md:shadow-[0_24px_60px_-28px_rgb(20_17_27/70%)]">
             <aside
+              ref={panel}
+              tabIndex={-1}
               aria-label={inNotebook ? 'Notebook' : 'Home'}
               inert={!panelOpen}
               className={cn(
-                'dark z-30 flex w-[292px] shrink-0 flex-col bg-frame transition-[margin,transform,opacity] duration-200 ease-out',
+                'dark z-30 flex w-[292px] shrink-0 flex-col bg-frame outline-none transition-[margin,transform,opacity] duration-200 ease-out',
                 // Beside the page on a wide screen; over it on a narrower one.
                 'max-xl:absolute max-xl:inset-y-0 max-xl:left-0 max-xl:w-[min(320px,88vw)] max-xl:rounded-r-[26px] max-xl:p-2 max-xl:shadow-[24px_0_60px_-20px_rgb(0_0_0/55%)] md:max-xl:rounded-l-[26px]',
                 panelOpen ? 'translate-x-0 opacity-100' : 'pointer-events-none opacity-0 max-xl:-translate-x-full xl:-ml-[292px]',
@@ -112,8 +134,10 @@ export function Frame({ children }: { children: ReactNode }) {
             >
               {inNotebook ? <NotebookPanel onHide={togglePanel} /> : <HomePanel onHide={togglePanel} />}
             </aside>
-            {narrow && panelOpen && <div className="absolute inset-0 z-20 animate-fade bg-[#14111b]/50 md:rounded-[26px]" aria-hidden="true" onClick={() => setPanelOpen(false)} />}
-            <div className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background md:rounded-[20px]">{children}</div>
+            {over && <div className="absolute inset-0 z-20 animate-fade bg-[#14111b]/50 md:rounded-[26px]" aria-hidden="true" onClick={() => setPanelOpen(false)} />}
+            <div ref={page} id={PAGE} tabIndex={-1} inert={over} className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background outline-none md:rounded-[20px]">
+              {children}
+            </div>
           </div>
           {creating && <NewNotebook onClose={() => useShelf.getState().setCreating(false)} />}
           {makingOrg && <MakeOrg onClose={() => useShelf.getState().setMakingOrg(false)} />}
@@ -121,6 +145,7 @@ export function Frame({ children }: { children: ReactNode }) {
           {moving && <MoveNotebook card={moving} onClose={() => useShelf.getState().setMoving(undefined)} />}
           {deleting && <DeleteNotebook card={deleting} onClose={() => useShelf.getState().setDeleting(undefined)} />}
           {naming && <NameDialog request={naming} onClose={() => useApp.getState().setNaming(undefined)} />}
+          <Aloud />
         </div>
       </TooltipProvider>
     </FrameContext.Provider>

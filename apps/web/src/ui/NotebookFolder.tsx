@@ -78,7 +78,7 @@ export function NotebookFolder({
           )}
           style={{ zIndex: 2 - index }}
         >
-          <span className="block truncate text-[10.5px] leading-tight font-medium text-[#6c6980]">{name}</span>
+          <span className="block truncate text-[10.5px] leading-tight font-medium text-[#6a677d]">{name}</span>
           <span className="mt-1 block h-1 w-4/5 rounded-full bg-[#eceaf2]" />
         </motion.div>
       ))}

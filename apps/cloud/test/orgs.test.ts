@@ -50,7 +50,7 @@ describe('making an organization', () => {
     expect(org.plan).toMatchObject({ name: 'teams', state: 'early-access', price: TEAMS_PRICE, currency: 'USD', members: 10, guests: 10 });
     expect(library.orgsOf(OWNER)).toEqual([org]);
     expect(changes).toEqual([{ type: 'org', id: org.id }]);
-    expect(library.auditLog(OWNER, org.id)).toEqual([
+    expect(library.auditLog(OWNER, org.id).entries).toEqual([
       { id: expect.any(Number), at: Date.UTC(2026, 11, 12), who: { kind: 'person', id: OWNER, name: 'The Octocat' }, what: 'org made', name: 'Acme Labs', now: 'Teams, free during early access' },
     ]);
     // Its colour comes from its address when none is chosen.
@@ -59,15 +59,15 @@ describe('making an organization', () => {
 
   it('checks the address as it is typed: well formed, free, and a free one suggested when it is taken', () => {
     const { library } = shelf();
-    expect(library.slugCheck('acme')).toEqual({ free: true });
+    expect(library.slugCheck(OWNER, 'acme')).toEqual({ free: true });
     library.makeOrg(OWNER, acme);
-    expect(library.slugCheck('ACME ')).toEqual({ free: false, problem: 'acme is taken.', suggestion: 'acme-2' });
+    expect(library.slugCheck(OWNER, 'ACME ')).toEqual({ free: false, problem: 'acme is taken.', suggestion: 'acme-2' });
     library.makeOrg(OWNER, { name: 'Acme two', slug: 'acme-2' });
-    expect(library.slugCheck('acme').suggestion).toBe('acme-3');
-    expect(library.slugCheck('')).toEqual({ free: false, problem: 'Give it an address.' });
-    expect(library.slugCheck('Acme Labs').problem).toBe('An address has only lowercase letters, digits and hyphens.');
-    expect(library.slugCheck('-acme').problem).toBe('An address can’t start or end with a hyphen, or have two together.');
-    expect(library.slugCheck('a'.repeat(40)).problem).toBe('An address can be at most 39 characters.');
+    expect(library.slugCheck(OWNER, 'acme').suggestion).toBe('acme-3');
+    expect(library.slugCheck(OWNER, '')).toEqual({ free: false, problem: 'Give it an address.' });
+    expect(library.slugCheck(OWNER, 'Acme Labs').problem).toBe('An address has only lowercase letters, digits and hyphens.');
+    expect(library.slugCheck(OWNER, '-acme').problem).toBe('An address can’t start or end with a hyphen, or have two together.');
+    expect(library.slugCheck(OWNER, 'a'.repeat(40)).problem).toBe('An address can be at most 39 characters.');
     expect(() => library.makeOrg(OWNER, acme)).toThrow('acme is taken. Try acme-3.');
     expect(() => library.makeOrg(OWNER, { name: '  ', slug: 'blank' })).toThrow('Give the organization a name.');
     expect(() => library.makeOrg(OWNER, { name: 'x'.repeat(61), slug: 'long' })).toThrow('A name can be at most 60 characters.');
@@ -84,7 +84,7 @@ describe('making an organization', () => {
     // Home hears the organization, and its notebook again, at its new address.
     expect(changes).toEqual([{ type: 'org', id: org.id }, { type: 'card', card: expect.objectContaining({ id: 'acme-roadmap' }) }]);
     expect(library.cardsFor(OWNER).find((card) => card.id === 'acme-roadmap')?.address).toBe('acme-inc/roadmap');
-    expect(library.auditLog(OWNER, org.id).map((entry) => [entry.what, entry.was, entry.now])).toEqual([
+    expect(library.auditLog(OWNER, org.id).entries.map((entry) => [entry.what, entry.was, entry.now])).toEqual([
       ['org colour', '#0f8b8d', '#c4413b'],
       ['org address', 'acme', 'acme-inc'],
       ['org renamed', 'Acme', 'Acme Inc'],
@@ -92,18 +92,18 @@ describe('making an organization', () => {
       ['org made', undefined, 'Teams, free during early access'],
     ]);
     // The old address is still its own: nobody else can take it, and it reaches the notebook, saying where it is now.
-    expect(library.slugCheck('acme')).toMatchObject({ free: false });
+    expect(library.slugCheck(OWNER, 'acme')).toMatchObject({ free: false });
     expect(library.route('acme/roadmap')).toMatchObject({ id: 'acme-roadmap', name: 'acme-inc/roadmap', renamed: 'acme/roadmap' });
     expect(library.openFor(OWNER, 'acme/roadmap')).toMatchObject({ room: 'acme-roadmap' });
     // It can take it back, and nothing changes when nothing does.
     expect(library.changeOrg(OWNER, org.id, { slug: 'acme' }).slug).toBe('acme');
-    expect(library.auditLog(OWNER, org.id)).toHaveLength(6);
+    expect(library.auditLog(OWNER, org.id).entries).toHaveLength(6);
     library.changeOrg(OWNER, org.id, { name: 'Acme Inc' });
-    expect(library.auditLog(OWNER, org.id)).toHaveLength(6);
+    expect(library.auditLog(OWNER, org.id).entries).toHaveLength(6);
     // After 90 days an address it gave up is free for anyone.
     library.changeOrg(OWNER, org.id, { slug: 'acme-co' });
     clock.now += 91 * DAY;
-    expect(library.slugCheck('acme')).toEqual({ free: true });
+    expect(library.slugCheck(OWNER, 'acme')).toEqual({ free: true });
     expect(() => library.route('acme/roadmap')).toThrow('No notebook "acme/roadmap".');
   });
 
@@ -111,10 +111,10 @@ describe('making an organization', () => {
     const { library, join } = shelf();
     const org = library.makeOrg(OWNER, acme);
     expect(() => library.changeOrg(PRIYA, org.id, { name: 'Mine' })).toThrow('No such organization.');
-    expect(() => library.auditLog(PRIYA, org.id)).toThrow('No such organization.');
+    expect(() => library.auditLog(PRIYA, org.id).entries).toThrow('No such organization.');
     join(org.id, PRIYA);
     expect(() => library.changeOrg(PRIYA, org.id, { name: 'Mine' })).toThrow('Only Owners and Admins of Acme can change that.');
-    expect(() => library.auditLog(PRIYA, org.id)).toThrow('Only Owners and Admins of Acme can change that.');
+    expect(() => library.auditLog(PRIYA, org.id).entries).toThrow('Only Owners and Admins of Acme can change that.');
     expect(library.orgsOf(PRIYA)).toEqual([expect.objectContaining({ id: org.id, role: 'member', members: 2 })]);
   });
 });
@@ -145,7 +145,7 @@ describe('notebooks in organizations', () => {
     expect(library.route('beta-roadmap')).toMatchObject({ id: 'beta-roadmap', name: 'beta/roadmap', renamed: 'beta-roadmap' });
     expect(library.directory().notebooks.map((notebook) => notebook.name).sort()).toEqual(['acme/roadmap', 'beta/roadmap', 'roadmap']);
     // The audit log names who made it: a person, or an AI with the person it works for.
-    expect(library.auditLog(OWNER, beta.id)[0]).toMatchObject({ what: 'notebook made', name: 'Roadmap', who: { kind: 'ai', name: 'Claude via claude.ai', person: OWNER } });
+    expect(library.auditLog(OWNER, beta.id).entries[0]).toMatchObject({ what: 'notebook made', name: 'Roadmap', who: { kind: 'ai', name: 'Claude via claude.ai', person: OWNER } });
     // A second one of the same name in a space gets the next free name; a room taken by another space's notebook is skipped.
     await library.create({ title: 'Acme roadmap', by: 'The Octocat', person: OWNER });
     const second = await library.create({ title: 'Roadmap', by: 'The Octocat', person: OWNER, space: { kind: 'org', id: org.id } });
@@ -234,7 +234,7 @@ describe('moving a notebook', () => {
     const moved = await library.move(OWNER, 'pricing', { kind: 'org', id: org.id });
     expect(moved).toMatchObject({ id: 'pricing', name: 'pricing', address: 'acme/pricing', space: { kind: 'org', id: org.id }, members: 'edit', access: { level: 'full', people: 0 } });
     expect(changes).toEqual([{ type: 'card', card: expect.objectContaining({ id: 'pricing' }) }]);
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ what: 'notebook moved in', name: 'Pricing', was: 'The Octocat’s notebooks', who: { kind: 'person', id: OWNER } });
+    expect(library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ what: 'notebook moved in', name: 'Pricing', was: 'The Octocat’s notebooks', who: { kind: 'person', id: OWNER } });
     // Links and AIs from before still reach it by its room, and an AI is told its address.
     expect(library.openFor(OWNER, 'pricing')).toMatchObject({ room: 'pricing' });
     expect(library.route('pricing')).toMatchObject({ id: 'pricing', name: 'acme/pricing', renamed: 'pricing' });
@@ -245,7 +245,7 @@ describe('moving a notebook', () => {
     const back = await library.move(OWNER, 'pricing', { kind: 'person', id: OWNER });
     expect(back).toMatchObject({ id: 'pricing', name: 'pricing-2', address: 'pricing-2' });
     expect(back).not.toHaveProperty('members');
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ what: 'notebook moved out', name: 'Pricing', now: 'The Octocat’s notebooks' });
+    expect(library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ what: 'notebook moved out', name: 'Pricing', now: 'The Octocat’s notebooks' });
     await expect(library.move(OWNER, 'pricing', { kind: 'person', id: OWNER })).rejects.toThrow('Pricing is already there.');
     expect(pricing.id).toBe('pricing');
   });
@@ -286,8 +286,8 @@ describe('deleting an organization', () => {
     expect(library.cardsFor(OWNER)).toEqual([]);
     for (const table of ['orgs', 'members', 'invites', 'cards', 'grants']) expect(sql.exec(`SELECT COUNT(*) AS n FROM ${table}`).toArray()[0]?.n).toBe(0);
     // Its address is held while it waits, and the one it gave up stays its own; its audit log waits with it.
-    expect(library.slugCheck('acme-co').free).toBe(false);
-    expect(library.slugCheck('acme').free).toBe(false);
+    expect(library.slugCheck(OWNER, 'acme-co').free).toBe(false);
+    expect(library.slugCheck(OWNER, 'acme').free).toBe(false);
     expect(Number(sql.exec("SELECT COUNT(*) AS n FROM audit WHERE space = ?", `org:${org.id}`).toArray()[0]?.n)).toBeGreaterThan(0);
   });
 });

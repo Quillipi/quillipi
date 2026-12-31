@@ -10,7 +10,8 @@
  */
 import { type BackupState, type NotebookCard, canInOrg, formatAgo } from '@inklog/core';
 import { Archive, ArrowRight, ChevronRight, ChevronsLeft, FileText, House, Plus, Search as SearchIcon, Trash2 } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { say } from '../aloud';
 import { deletedIn } from '../deleting';
 import { cn } from '../lib/cn';
 import { aiCalled } from '../makers';
@@ -107,7 +108,7 @@ export function HomePanel({ onHide }: { onHide(): void }) {
             <a key={`${card.id}/${edit.id}`} className={PANEL_ROW} href={href({ page: 'section', id: addressOf(card), section: edit.id })} onClick={follow}>
               <FileText className="size-4 shrink-0" aria-hidden="true" />
               <span className="min-w-0 flex-1 truncate">{edit.title}</span>
-              <span className="max-w-[40%] truncate text-[12px] opacity-60">{card.title}</span>
+              <span className="max-w-[40%] truncate text-[12px] opacity-80">{card.title}</span>
             </a>
           ))}
           {!words && archived.length > 0 && (
@@ -115,7 +116,7 @@ export function HomePanel({ onHide }: { onHide(): void }) {
               <button type="button" className={PANEL_ROW} aria-expanded={showArchived} onClick={() => setShowArchived(!showArchived)}>
                 <Archive className="size-4 shrink-0" aria-hidden="true" />
                 <span className="flex-1 truncate">Archived</span>
-                <span className="text-[12px] opacity-60">{archived.length}</span>
+                <span className="text-[12px] opacity-80">{archived.length}</span>
                 <ChevronRight className={cn('size-3.5 opacity-60 transition-transform', showArchived && 'rotate-90')} aria-hidden="true" />
               </button>
               {showArchived && archived.map((card) => <NotebookRow key={card.id} card={card} />)}
@@ -125,7 +126,7 @@ export function HomePanel({ onHide }: { onHide(): void }) {
             <a className={PANEL_ROW} href={href({ page: 'deleted', ...(here.kind === 'org' ? { org: here.org.slug } : {}) })} aria-current={route.page === 'deleted' ? 'page' : undefined} onClick={follow}>
               <Trash2 className="size-4 shrink-0" aria-hidden="true" />
               <span className="flex-1 truncate">Recently deleted</span>
-              <span className="text-[12px] opacity-60">{deleted.length}</span>
+              <span className="text-[12px] opacity-80">{deleted.length}</span>
               <ChevronRight className="size-3.5 opacity-60" aria-hidden="true" />
             </a>
           )}
@@ -152,14 +153,18 @@ function NotebookRow({ card }: { card: NotebookCard }) {
   );
 }
 
-/** At the foot: when an AI last worked in any notebook, or how to connect one; both lead to Agents. */
+/** At the foot: when an AI last worked in any notebook, that yours is connected, or how to connect one; all lead to Agents. */
 function HomeStatus({ cards }: { cards: NotebookCard[] }) {
   const me = useShelf((state) => state.me);
+  const ais = useShelf((state) => state.ais);
   const last = cards.flatMap((card) => (card.summary?.lastAgent ? [{ card, ...card.summary.lastAgent }] : [])).sort((a, b) => b.at - a.at)[0];
   if (!cards.length) return null;
   // Someone else's AI with its person's name (since 0.11.0).
   return last ? (
     <StatusCard art="/3d/sparkles_3d.png" title={aiCalled(last.agent, last.of, me?.id)} text={`Worked in ${last.card.title} ${formatAgo(last.at, Date.now())}.`} action={{ label: 'Agents', href: '/agents' }} />
+  ) : ais ? (
+    // Connected, and not asked for anything yet (since 0.14.0).
+    <StatusCard art="/3d/sparkles_3d.png" title={ais === 1 ? 'Your AI is connected' : 'Your AIs are connected'} text="Ask in any chat to read or write a notebook. Every change an AI makes is marked and committed with its name." action={{ label: 'Agents', href: '/agents' }} />
   ) : (
     <StatusCard art="/3d/sparkles_3d.png" title="Connect an AI" text="Let your AI read and write your notebooks. Every change it makes is marked and committed with its name." action={{ label: 'Set up', href: '/agents' }} />
   );
@@ -198,6 +203,13 @@ const BACKUP_TITLE: Record<BackupState['state'], string> = {
 
 function BackupCard({ backup }: { backup: BackupState }) {
   const ok = backup.state === 'backed-up' || backup.state === 'pushing' || backup.state === 'making' || backup.state === 'importing';
+  // Trouble is read out once, and its end; not each new time in the card, as before 0.14.0.
+  const failed = useRef(false);
+  useEffect(() => {
+    if (!ok) say(`${BACKUP_TITLE[backup.state]}. ${backupDetail(backup.text, BACKUP_TITLE[backup.state])}`);
+    else if (failed.current) say('Backed up to GitHub again.');
+    failed.current = !ok;
+  }, [ok]);
   return (
     <StatusCard
       art={ok ? '/3d/cloud_3d.png' : '/3d/cloud_with_lightning_3d.png'}
@@ -211,7 +223,7 @@ function BackupCard({ backup }: { backup: BackupState }) {
 /** A card with a 3D picture at the panel's foot, like the offer at the foot of Cloud Dock's panel. */
 function StatusCard({ art, title, text, action, trouble = false }: { art: string; title: string; text: string; action?: { label: string; href: string }; trouble?: boolean }) {
   return (
-    <section aria-label={title} role="status" className="relative mt-3 shrink-0 rounded-[18px] border border-white/8 bg-linear-to-b from-[#2b2244] to-[#1b1628] px-4 pt-9 pb-4 max-md:hidden">
+    <section aria-label={title} className="relative mt-3 shrink-0 rounded-[18px] border border-white/8 bg-linear-to-b from-[#2b2244] to-[#1b1628] px-4 pt-9 pb-4 max-md:hidden">
       <span className={cn('pointer-events-none absolute inset-x-6 top-0 h-16 rounded-full blur-2xl', trouble ? 'bg-[#ff5d7a]/25' : 'bg-[#8a6cff]/30')} aria-hidden="true" />
       <img className="absolute -top-5 left-3 size-[60px] drop-shadow-[0_10px_14px_rgb(0_0_0/45%)] select-none" src={art} alt="" width={60} height={60} draggable={false} />
       <h3 className="relative text-[14.5px] leading-snug font-semibold text-white">{title}</h3>
@@ -252,7 +264,7 @@ function PanelHeader({ onHide, children }: { onHide(): void; children: ReactNode
   );
 }
 
-const HEADING_BUTTON = 'grid size-6 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring touch:size-10';
+const HEADING_BUTTON = 'grid size-6 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring touch:size-11';
 
 export function PanelHeading({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
   return (

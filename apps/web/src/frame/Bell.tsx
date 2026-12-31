@@ -63,15 +63,15 @@ export function Bell() {
         </Tooltip>
         <Popover.Portal>
           <Popover.Content align="end" sideOffset={8} collisionPadding={8} aria-label={title} className="z-[60] flex max-h-[min(720px,var(--radix-popover-content-available-height))] w-[400px] max-w-[calc(100vw-16px)] animate-pop flex-col rounded-2xl bg-background shadow-pop outline-none">
-            <header className="flex min-h-12 items-center gap-3 px-4 pt-2">
+            <div className="flex min-h-12 items-center gap-3 px-4 pt-2">
               <h2 className="flex-1 text-[15px] font-semibold tracking-[-0.01em]">{title}</h2>
               <MarkAllRead unread={unread} />
-            </header>
+            </div>
             <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">{contents}</div>
             {cloud && (
-              <footer className="border-t border-border p-1.5">
+              <div className="border-t border-border p-1.5">
                 <OpenInbox />
-              </footer>
+              </div>
             )}
           </Popover.Content>
         </Popover.Portal>

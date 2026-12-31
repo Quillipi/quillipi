@@ -36,13 +36,15 @@
  * Since 0.13.0 (step T6a) Needs review lists the commits that wait for you, across the space's
  * notebooks, each opening its review page; before, it listed sections with changes held for you.
  */
-import { LEVEL_WORDS, type NotebookCard, type Org, type OrgPerson, type RecentEdit, type SectionMark, type WaitingInvite, canInOrg, firstLine } from '@inklog/core';
+import { LEVEL_WORDS, type NotebookCard, type Org, type OrgPerson, type RecentEdit, type SectionMark, type WaitingInvite, canInOrg, firstLine, whereKept } from '@inklog/core';
 import { Archive, ArrowUpDown, Check, ChevronDown, ChevronRight, Ellipsis, FileText, LogOut, Mail, Plus, Search, Sparkles, Trash2, UserPlus, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { NoOrgHere, Notice, Problem } from '../App';
+import { Said } from '../aloud';
 import { api } from '../api';
 import { follow } from '../frame/Rail';
 import { Band, TopBar } from '../frame/TopBar';
+import { chooseByKeys, tabStop } from '../lib/choose';
 import { cn } from '../lib/cn';
 import { stillness } from '../lib/motion';
 import { aiCalled, commitAi, listed } from '../makers';
@@ -87,10 +89,10 @@ export function Home() {
     if (away) navigate({ page: 'home', org: orgs[0]!.slug }, { replace: true });
   }, [away]);
   if (error) return <Problem error={error} />;
-  if (away) return <Notice>Opening…</Notice>;
+  if (away) return <Notice bar>Opening…</Notice>;
   // An organization's Home once you are known to be in it.
   if (route.page === 'home' && route.org && !orgs.some((org) => org.slug === route.org)) {
-    return loaded ? <NoOrgHere slug={route.org} /> : <Notice>Opening…</Notice>;
+    return loaded ? <NoOrgHere slug={route.org} /> : <Notice bar>Opening…</Notice>;
   }
   const live = cards.filter((card) => !card.archived && inSpace(card, here));
   // Get started is about the Quillipi itself, so it is on its owner's own Home.
@@ -144,7 +146,7 @@ function SpaceBand({ here }: { here: Here }) {
           <span className="text-muted-foreground" aria-hidden="true">
             /
           </span>
-          <span aria-current="page">Home</span>
+          <h1 aria-current="page">Home</h1>
         </nav>
         <span className="flex-1" />
         {!guest && (
@@ -162,12 +164,12 @@ function SpaceBand({ here }: { here: Here }) {
       <span className="absolute inset-y-0 left-0 w-1" style={{ background: org.colour }} aria-hidden="true" />
       <nav aria-label="Where you are" className="flex min-w-0 items-center gap-1.5 text-[14px] font-medium">
         <SpaceChip here={here} />
-        <span className="text-muted-foreground" aria-hidden="true">
+        <span className="text-foreground/75" aria-hidden="true">
           /
         </span>
-        <span aria-current="page">Home</span>
+        <h1 aria-current="page">Home</h1>
       </nav>
-      <span className="truncate text-[12.5px] text-muted-foreground max-sm:hidden">{orgLine(org)}</span>
+      <span className="truncate text-[12.5px] text-foreground/75 max-sm:hidden">{orgLine(org)}</span>
       <span className="flex-1" />
       <BandFaces org={org} />
       {canInOrg(org.role, 'invite', org.rules) && (
@@ -220,10 +222,10 @@ function JustDeleted() {
   return (
     <section ref={line} aria-label="Deleted just now" className="flex scroll-mt-4 items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3 max-sm:flex-wrap">
       <Trash2 className="size-[18px] shrink-0 text-muted-foreground" aria-hidden="true" />
-      <p className="min-w-0 flex-1 text-[13.5px] leading-snug" role="status">
+      <Said as="p" className="min-w-0 flex-1 text-[13.5px] leading-snug">
         <span className="font-medium">{item.title}</span> was deleted{item.kind === 'org' ? ', with its notebooks' : ''}. It waits in {item.kind === 'org' ? 'your ' : ''}Recently deleted for 30 days.
         {error && <span className="mt-1 block text-removed">{error}</span>}
-      </p>
+      </Said>
       <Button onClick={() => void undo()} disabled={busy} className="max-sm:ml-[30px]">
         {busy ? 'Restoring…' : 'Undo'}
       </Button>
@@ -244,14 +246,14 @@ function GuestBand({ org }: { org: Org }) {
       <span className="absolute inset-y-0 left-0 w-1" style={{ background: org.colour }} aria-hidden="true" />
       <nav aria-label="Where you are" className="flex min-w-0 items-center gap-1.5 text-[14px] font-medium">
         <SpaceChip here={{ kind: 'org', org }} />
-        <span className="text-muted-foreground" aria-hidden="true">
+        <span className="text-foreground/75" aria-hidden="true">
           /
         </span>
-        <span aria-current="page">Home</span>
+        <h1 aria-current="page">Home</h1>
       </nav>
-      <span className="truncate text-[12.5px] text-muted-foreground max-sm:hidden">{orgLine(org, shared)}</span>
+      <span className="truncate text-[12.5px] text-foreground/75 max-sm:hidden">{orgLine(org, shared)}</span>
       {/* On a phone the line is shorter, so a Guest still sees that they are one. */}
-      <span className="truncate text-[12.5px] text-muted-foreground sm:hidden">{orgLine(org)}</span>
+      <span className="truncate text-[12.5px] text-foreground/75 sm:hidden">{orgLine(org)}</span>
       <span className="flex-1" />
       <MenuButton
         label={`More for ${org.name}`}
@@ -372,9 +374,9 @@ function ConnectCard({ org }: { org: Org }) {
         <X className="size-4" aria-hidden="true" />
       </button>
       {joined && (
-        <p className="mb-2 flex items-center gap-1.5 text-[13px] font-semibold text-added" role="status">
+        <Said as="p" className="mb-2 flex items-center gap-1.5 text-[13px] font-semibold text-added">
           <Check className="size-4" strokeWidth={2.6} aria-hidden="true" /> You joined {org.name}
-        </p>
+        </Said>
       )}
       {ais ? (
         <p className="pr-10 text-[14px] leading-relaxed">
@@ -405,7 +407,7 @@ function EmptyYours() {
     <section aria-label="Your own notebooks" className="grid place-items-center rounded-[24px] border border-dashed border-border px-6 py-12 text-center">
       <h2 className="text-[18px] font-semibold tracking-[-0.015em]">Notebooks of your own</h2>
       <p className="mt-1.5 max-w-md text-[14px] leading-relaxed text-muted-foreground">
-        Notebooks you make here are yours alone: nobody else in this Quillipi sees them. Everything here is kept in {me?.ownerName ?? 'its owner'}’s Cloudflare and GitHub.
+        Notebooks you make here are yours alone: Quillipi shows them to nobody else. {whereKept(me?.ownerName)}
       </p>
       <div className="mt-5 flex flex-wrap justify-center gap-2">
         {orgs.map((org) => (
@@ -475,17 +477,19 @@ function EmptyOrg({ here }: { here: Extract<Here, { kind: 'org' }> }) {
  * A top bar's left side, as Cloud Dock's storage meter: a 3D picture (or, since 0.10.3, an icon), a
  * title with a figure, and a line or a meter under it.
  */
-export function Context({ art, icon, title, figure, children, hint }: { art?: string; icon?: ReactNode; title: string; figure?: ReactNode; children?: ReactNode; hint?: string }) {
+export function Context({ art, icon, title, short, figure, children, hint, heading = false }: { art?: string; icon?: ReactNode; title: string; /** The title on a phone, where the bar has no room for more, nor for the figure. */ short?: string; figure?: ReactNode; children?: ReactNode; hint?: string; /** The title is the page's name, where nothing else on it is. */ heading?: boolean }) {
+  const Title = heading ? 'h1' : 'span';
   return (
     <div className="flex min-w-0 items-center gap-3" title={hint}>
       <span className="grid size-10 shrink-0 place-items-center rounded-full bg-surface ring-1 ring-border" aria-hidden="true">
         {art ? <img src={art} alt="" width={26} height={26} className="size-[26px] select-none" draggable={false} /> : icon}
       </span>
       <div className="min-w-0">
-        <p className="flex items-baseline gap-2.5 truncate text-[15px] leading-tight font-semibold tracking-[-0.01em]">
-          {title}
-          {figure && <span className="truncate text-[13px] font-normal text-muted-foreground [&_strong]:font-semibold [&_strong]:text-foreground">{figure}</span>}
-        </p>
+        <div className="flex items-baseline gap-2.5 text-[15px] leading-tight font-semibold tracking-[-0.01em]">
+          {short && <span className="truncate sm:hidden">{short}</span>}
+          <Title className={cn('max-w-full shrink-0 truncate', short && 'max-sm:hidden')}>{title}</Title>
+          {figure && <span className={cn('min-w-0 truncate text-[13px] font-normal text-muted-foreground [&_strong]:font-semibold [&_strong]:text-foreground', short && 'max-sm:hidden')}>{figure}</span>}
+        </div>
         {children}
       </div>
     </div>
@@ -498,10 +502,12 @@ function Backups({ cards }: { cards: NotebookCard[] }) {
   if (!total) return null;
   const notSafe = cards.filter((card) => card.summary && !['backed-up', 'pushing'].includes(card.summary.backup.state)).map((card) => card.title);
   const title = trouble ? 'Not all backed up' : safe === total ? 'Backed up to GitHub' : 'Backing up to GitHub';
+  const short = trouble ? 'Not all backed up' : safe === total ? 'Backed up' : 'Backing up';
   return (
     <Context
       art={trouble ? '/3d/cloud_with_lightning_3d.png' : '/3d/cloud_3d.png'}
       title={title}
+      short={short}
       hint={notSafe.length ? `Not backed up yet: ${notSafe.join(', ')}` : 'Every notebook is on GitHub, with its whole history'}
       figure={
         <>
@@ -510,7 +516,7 @@ function Backups({ cards }: { cards: NotebookCard[] }) {
       }
     >
       <span
-        className="mt-1.5 block h-1.5 w-[min(240px,44vw)] overflow-hidden rounded-full bg-secondary"
+        className="mt-1.5 block h-1.5 w-60 max-w-full overflow-hidden rounded-full bg-secondary"
         role="meter"
         aria-label="Notebooks backed up"
         aria-valuemin={0}
@@ -710,7 +716,7 @@ function NotebookCardFolder({ card, deep, here }: { card: NotebookCard; deep: bo
           label={`More for ${card.title}`}
           align="end"
           className={cn(
-            'grid size-7 place-items-center rounded-lg opacity-0 outline-none transition-opacity group-hover/folder:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:opacity-100 touch:size-9 touch:opacity-100',
+            'grid size-7 place-items-center rounded-lg opacity-0 outline-none transition-opacity group-hover/folder:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:opacity-100 touch:size-11 touch:opacity-100',
             deep ? 'text-white/70 hover:bg-white/12 hover:text-white' : 'text-muted-foreground hover:bg-black/[0.06] hover:text-foreground',
           )}
           items={[
@@ -800,7 +806,7 @@ function Sections({ cards }: { cards: NotebookCard[] }) {
   return (
     <section id="sections" aria-label="Sections" className="scroll-mt-4">
       <div className="mb-3 flex flex-wrap items-center gap-3">
-        <div className="no-scrollbar flex max-w-full gap-0.5 overflow-x-auto rounded-xl bg-secondary p-1" role="tablist" aria-label="Sections">
+        <div className="no-scrollbar flex max-w-full gap-0.5 overflow-x-auto rounded-xl bg-secondary p-1" role="tablist" aria-label="Sections" onKeyDown={chooseByKeys}>
           {TABS.map(({ tab: value, label }) => (
             <button
               key={value}
@@ -809,8 +815,9 @@ function Sections({ cards }: { cards: NotebookCard[] }) {
               id={`tab-${value}`}
               aria-selected={tab === value}
               aria-controls="sections-panel"
+              tabIndex={tabStop(tab === value)}
               onClick={() => setTab(value)}
-              className="group flex h-8 shrink-0 items-center gap-1.5 rounded-[9px] px-3 text-[13px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-tile touch:h-10"
+              className="group flex h-8 shrink-0 items-center gap-1.5 rounded-[9px] px-3 text-[13px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-tile touch:h-11"
             >
               <span className="hidden size-4 place-items-center rounded-full bg-brand text-white group-aria-selected:grid" aria-hidden="true">
                 <Check className="size-2.5" strokeWidth={3.5} />
@@ -821,7 +828,7 @@ function Sections({ cards }: { cards: NotebookCard[] }) {
           ))}
         </div>
         <span className="flex-1" />
-        <label className="flex h-10 w-[260px] items-center gap-2 rounded-xl border border-input bg-background px-3 text-muted-foreground transition-[border-color,box-shadow] focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand/15 max-md:w-full">
+        <label className="flex h-10 w-[260px] touch:h-11 items-center gap-2 rounded-xl border border-field bg-background px-3 text-muted-foreground transition-[border-color,box-shadow] focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand/15 max-md:w-full">
           <Search className="size-4 shrink-0" aria-hidden="true" />
           <input
             ref={find}

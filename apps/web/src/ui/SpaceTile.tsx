@@ -3,7 +3,7 @@
  * for your own notebooks, falling back to your initials on Quillipi's violet. Rounded squares, as the
  * rail's places, so a space never looks like a person's round face.
  */
-import { type Org, orgInitials } from '@inklog/core';
+import { type Org, orgInitials, tileGround } from '@inklog/core';
 import { useState } from 'react';
 import { cn } from '../lib/cn';
 import { avatarUrl, initialsOf } from '../spaces';
@@ -18,7 +18,7 @@ export function OrgTile({ org, size = 32, className }: { org: Pick<Org, 'name' |
         height: size,
         borderRadius: Math.round(size * 0.3),
         fontSize: Math.round(size * 0.4),
-        background: `linear-gradient(145deg, color-mix(in srgb, ${org.colour} 78%, white), ${org.colour})`,
+        background: tileGround(org.colour),
       }}
       aria-hidden="true"
     >
@@ -34,7 +34,7 @@ export function PersonTile({ size = 32, className }: { size?: number; className?
   const picture = avatarUrl(me, size * 2);
   return (
     <span
-      className={cn('grid shrink-0 place-items-center overflow-hidden bg-linear-to-br from-[#b9a8f5] to-[#7c5cf5] font-semibold text-white shadow-[inset_0_1px_0_rgb(255_255_255/28%),0_1px_2px_rgb(27_24_38/18%)] select-none', className)}
+      className={cn('grid shrink-0 place-items-center overflow-hidden bg-linear-to-br from-[#8468ec] to-[#5f3ce0] font-semibold text-white shadow-[inset_0_1px_0_rgb(255_255_255/28%),0_1px_2px_rgb(27_24_38/18%)] select-none', className)}
       style={{ width: size, height: size, borderRadius: Math.round(size * 0.3), fontSize: Math.round(size * 0.38) }}
       aria-hidden="true"
     >

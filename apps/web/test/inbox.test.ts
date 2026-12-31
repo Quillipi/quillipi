@@ -199,6 +199,30 @@ describe('reading letters', () => {
   });
 });
 
+describe('a letter that an AI of yours connected', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('counts it at once, for Connect your AI, and only once (0.14.0)', async () => {
+    // The store asks the window's width as it loads.
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: 390 }));
+    const { useShelf } = await import('../src/store');
+    const letter = (id: number, what: LetterWhat): Letter => ({ id, at: NOW, what, by: { kind: 'ai', name: 'Claude' } });
+    const come = (...letters: Letter[]) => {
+      useShelf.getState().setInbox({ letters, unread: letters.length });
+      return useShelf.getState().ais;
+    };
+    // What came with the page was counted by the library itself.
+    useShelf.setState({ inbox: undefined, ais: 0 });
+    expect(come(letter(3, 'ai connected'))).toBe(0);
+    expect(come(letter(4, 'ai connected'), letter(3, 'ai connected'))).toBe(1);
+    expect(come(letter(4, 'ai connected'), letter(3, 'ai connected'))).toBe(1);
+    expect(come(letter(6, 'role changed'), letter(5, 'key made'), letter(4, 'ai connected'))).toBe(2);
+    // The first letter of all, for someone who just joined.
+    useShelf.setState({ inbox: { letters: [], unread: 0 }, ais: 0 });
+    expect(come(letter(1, 'ai connected'))).toBe(1);
+  });
+});
+
 describe('opening a section at a paragraph', () => {
   afterEach(() => vi.unstubAllGlobals());
 

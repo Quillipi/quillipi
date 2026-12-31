@@ -115,7 +115,7 @@ function frameOf({ x, y, w, h }: Record<string, unknown>): Frame | undefined {
 }
 
 /** A file inside the notebook, such as `assets/9f2c41d0.png`: no address, no way out of the folder. */
-function isNotebookPath(path: string): boolean {
+export function isNotebookPath(path: string): boolean {
   const parts = path.split('/');
   return path.length <= 300 && !/[\u0000-\u001f\u007f\\:?#]/.test(path) && !path.startsWith('/') && parts.every((part) => part !== '' && part !== '.' && part !== '..');
 }
@@ -135,6 +135,24 @@ export function canvasLines(elements: readonly CanvasElement[]): string[] {
     if (element.kind === 'image') return `${element.id}: image "${element.label}" ${element.src}`;
     return `${element.id}: ${element.kind} "${element.label}"`;
   });
+}
+
+const KIND_WORDS: Record<FramedElement['kind'], string> = { box: 'Box', ellipse: 'Ellipse', diamond: 'Decision', text: 'Text', image: 'Image' };
+
+/** An element as a person would say it, such as `Box “The room”` or `Arrow from “A page” to “The room”: saves` (since 0.14.0). */
+export function elementWords(element: CanvasElement, elements: readonly CanvasElement[]): string {
+  const called = (label: string) => (label ? `“${label}”` : 'with no label');
+  if (element.kind !== 'arrow') return `${KIND_WORDS[element.kind]} ${called(element.label)}`;
+  const end = (id: string) => {
+    const shape = elements.find((candidate) => candidate.id === id);
+    return shape?.label ? called(shape.label) : 'a shape with no label';
+  };
+  return `Arrow from ${end(element.from)} to ${end(element.to)}${element.label ? `: ${element.label}` : ''}`;
+}
+
+/** A whole drawing in words, for someone who can't see it (since 0.14.0). */
+export function canvasWords(elements: readonly CanvasElement[]): string {
+  return elements.length ? elements.map((element) => elementWords(element, elements)).join('. ') : 'Nothing drawn yet';
 }
 
 /** Human-readable changes between two versions of a canvas, such as `added box "Upload"`. */

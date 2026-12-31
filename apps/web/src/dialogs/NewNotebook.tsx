@@ -8,8 +8,7 @@
  *
  * Or a notebook whose repo is already in the notebooks' GitHub organization can be added.
  */
-import { MAX_ABOUT, MAX_NOTEBOOK_TITLE, NOTEBOOK_COLOURS, colourFor, notebookId, notebookTitle } from '@inklog/core';
-import { Check } from 'lucide-react';
+import { MAX_ABOUT, MAX_NOTEBOOK_TITLE, colourFor, notebookId, notebookTitle } from '@inklog/core';
 import { useState } from 'react';
 import { api } from '../api';
 import { useHere } from '../frame/SpaceSwitcher';
@@ -17,6 +16,7 @@ import { navigate } from '../router';
 import { type Here, addressOf, inSpace, spaceName, spacesToMakeIn } from '../spaces';
 import { useShelf } from '../store';
 import { Button } from '../ui/Button';
+import { Colours } from '../ui/Colours';
 import { Dialog, DialogActions, Field, inputStyles } from '../ui/Dialog';
 import { NotebookFolder } from '../ui/NotebookFolder';
 import { NotebookTile } from '../ui/NotebookTile';
@@ -113,17 +113,7 @@ export function NewNotebook({ onClose }: { onClose(): void }) {
               <Field label="What is it for?" hint="Optional">
                 <input value={about} maxLength={MAX_ABOUT} placeholder="One line" onChange={(event) => setAbout(event.target.value)} className={inputStyles} />
               </Field>
-              <fieldset>
-                <legend className="mb-2 text-[13px] font-medium">Colour</legend>
-                <div className="flex flex-wrap gap-2">
-                  {NOTEBOOK_COLOURS.map((option) => (
-                    <label key={option} title={option} className="relative grid size-8 cursor-pointer place-items-center rounded-full ring-offset-2 transition-transform hover:scale-110 has-checked:ring-2 has-checked:ring-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring touch:size-10" style={{ background: option }}>
-                      <input type="radio" name="colour" value={option} checked={colour === option} onChange={() => setChosen(option)} aria-label={`Colour ${option}`} className="peer sr-only" />
-                      <Check className="size-4 text-white opacity-0 peer-checked:opacity-100" strokeWidth={3} aria-hidden="true" />
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
+              <Colours value={colour} onChange={setChosen} />
             </div>
             <div className="rounded-2xl bg-surface p-4 pt-5 ring-1 ring-border max-sm:hidden" aria-hidden="true" title={spaceName(where)}>
               <NotebookFolder tone="deep" icon={<NotebookTile colour={colour} size={38} />} title={notebookTitle(title) || 'New notebook'} meta={about.trim() || 'As Home will show it'} sheets={['Start here', 'About']} />

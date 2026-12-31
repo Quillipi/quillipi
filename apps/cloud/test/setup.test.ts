@@ -131,7 +131,7 @@ describe('a fresh Quillipi', () => {
     const html = await page.text();
     expect(html).toContain('<h1>Set up your Quillipi</h1>');
     expect(html).toContain('For the GitHub account <strong>OctoCat</strong> · about 3 minutes');
-    expect(html).toContain('That is the GitHub username given when this Quillipi was deployed (<code>GITHUB_USER_LOGIN</code>). Only that account can finish the setup and use this Quillipi.');
+    expect(html).toContain('That is the GitHub username given when this Quillipi was deployed (<code>GITHUB_USER_LOGIN</code>). Only that account can finish the setup, and this Quillipi is then theirs: they invite everyone else.');
     // Step 1 is done (its address), step 2 is open, 3 and 4 wait.
     expect(html.match(/<li class="(\w+)"/g)).toEqual(['<li class="done"', '<li class="current"', '<li class="waiting"', '<li class="waiting"']);
     expect(html).toContain('<code>quillipi.octocat.workers.dev</code>');

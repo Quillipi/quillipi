@@ -3,6 +3,7 @@
  * items included, which keeps it one to one with the file format. Ordered lists are numbered
  * with CSS counters (see styles.css).
  */
+import { type BlockAttrs, readBlock } from '@inklog/core';
 import { type Editor, Extension, Node, mergeAttributes, textblockTypeInputRule } from '@tiptap/core';
 import Code from '@tiptap/extension-code';
 import Highlight from '@tiptap/extension-highlight';
@@ -106,11 +107,14 @@ const TaskItem = Node.create({
       const dom = document.createElement('div');
       dom.className = 'item';
       dom.dataset.type = 'task';
+      // The label around it makes room for a finger (editor.css).
+      const tick = document.createElement('label');
+      tick.className = 'item-tick';
+      tick.contentEditable = 'false';
+      tick.addEventListener('mousedown', (event) => event.preventDefault()); // keep the cursor where it is
       const box = document.createElement('input');
       box.type = 'checkbox';
-      box.contentEditable = 'false';
-      box.setAttribute('aria-label', 'Done');
-      box.addEventListener('mousedown', (event) => event.preventDefault()); // keep the cursor where it is
+      tick.append(box);
       box.addEventListener('change', () => {
         const pos = getPos();
         if (!editor.isEditable || typeof pos !== 'number') return void (box.checked = !box.checked);
@@ -118,10 +122,11 @@ const TaskItem = Node.create({
       });
       const text = document.createElement('div');
       text.className = 'item-text';
-      dom.append(box, text);
+      dom.append(tick, text);
 
       const show = (current: PMNode) => {
         box.checked = current.attrs.checked;
+        box.setAttribute('aria-label', current.textContent.trim() || 'To do');
         dom.dataset.checked = String(current.attrs.checked);
         if (current.attrs.id) dom.dataset.blockId = current.attrs.id;
       };
@@ -164,13 +169,29 @@ const Callout = Node.create({
 function dataAttribute(name: string, fallback: unknown, json = false) {
   return {
     default: fallback,
-    parseHTML: (element: HTMLElement) => {
-      const value = element.getAttribute(`data-${name}`);
-      if (value === null) return fallback;
-      return json ? JSON.parse(value) : name === 'width' ? Number(value) : value;
-    },
+    parseHTML: (element: HTMLElement) => copiedAttribute(name, element.getAttribute(`data-${name}`), fallback),
     renderHTML: (attributes: Record<string, unknown>) => ({ [`data-${name}`]: json ? JSON.stringify(attributes[name]) : String(attributes[name] ?? '') }),
   };
+}
+
+/**
+ * A figure's attribute as it was copied, which may have been in any page: one Quillipi wouldn't keep
+ * is the fallback's (since 0.14.0), as a save with it would be refused.
+ */
+export function copiedAttribute(name: string, value: string | null, fallback: unknown): unknown {
+  if (value === null) return fallback;
+  if (name === 'src' || name === 'caption' || name === 'title') return value;
+  const field = name === 'wrap' ? value : fromJson(value);
+  const read = readBlock({ id: '', type: 'canvas', text: '', attrs: { [name]: field } }, () => true);
+  return read?.attrs?.[name as keyof BlockAttrs] ?? fallback;
+}
+
+function fromJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
 const Image = Node.create({
@@ -207,6 +228,15 @@ const Canvas = Node.create({
 /** When pasting `<li><p>text</p></li>`, the text goes straight into the item. */
 function firstParagraph(element: HTMLElement): HTMLElement {
   return element.querySelector<HTMLElement>(':scope > p') ?? element;
+}
+
+/**
+ * What an editor tells a screen reader it is (since 0.14.0), by its section's title: a box to write in,
+ * of many lines; or, where nothing can be written, a document, so that its headings and links are read
+ * as a page's are. Asked again with every change to the page, as both may change while it is open.
+ */
+export function namedAs(title: () => string, writes: () => boolean = () => false) {
+  return { attributes: (): Record<string, string> => ({ 'aria-label': title(), ...(writes() ? { role: 'textbox', 'aria-multiline': 'true' } : { role: 'document' }) }) };
 }
 
 export function editorExtensions() {

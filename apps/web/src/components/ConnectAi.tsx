@@ -13,7 +13,7 @@ import { Button, ButtonLink } from '../ui/Button';
 
 /** A tab in a track like Home's; New key's examples use it. */
 export const TAB =
-  'flex h-8 shrink-0 items-center rounded-[9px] px-3 text-[13px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-tile touch:h-10';
+  'flex h-8 shrink-0 items-center rounded-[9px] px-3 text-[13px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-tile touch:h-11';
 
 /** Plain icons by kind of app: no maker's logo is drawn. */
 const ICONS: Record<ConnectApp['id'], typeof MessageSquare> = {
@@ -29,7 +29,7 @@ const ICONS: Record<ConnectApp['id'], typeof MessageSquare> = {
 };
 
 const CHIP =
-  'inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-background px-3 text-[13px] font-medium text-foreground/80 outline-none transition-[background-color,border-color,color] hover:border-input hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=checked]:border-brand/45 data-[state=checked]:bg-brand-soft data-[state=checked]:text-brand touch:h-10 [&_svg]:size-3.5 [&_svg]:shrink-0';
+  'inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-background px-3 text-[13px] font-medium text-foreground/80 outline-none transition-[background-color,border-color,color] hover:border-input hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=checked]:border-brand/45 data-[state=checked]:bg-brand-soft data-[state=checked]:text-brand touch:h-11 [&_svg]:size-3.5 [&_svg]:shrink-0';
 
 /**
  * `connected` ticks the apps already connected (connect.ts, connectedApps); `onNewKey` opens New key

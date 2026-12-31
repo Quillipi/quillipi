@@ -28,9 +28,11 @@ import {
   ROLE_WORDS,
   lower,
   mayShareWithGuests,
+  whereKept,
 } from '@inklog/core';
 import { ChevronDown, Lock, Mail, Settings, Users } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useState } from 'react';
+import { Said } from '../aloud';
 import { api } from '../api';
 import { GUEST_LEVEL_CHOICES, LEVEL_CHOICES, MEMBERS_CHOICES, addable, guestUsername, matching, shareText } from '../levels';
 import { cn } from '../lib/cn';
@@ -196,12 +198,12 @@ export function AccessPanel({ card, onSettings }: { card: NotebookCard; onSettin
         />
       )}
       {sent && (
-        <p className="flex items-start gap-2 rounded-xl bg-brand-soft px-3 py-2.5 text-[13px] leading-snug" role="status">
+        <Said as="p" className="flex items-start gap-2 rounded-xl bg-brand-soft px-3 py-2.5 text-[13px] leading-snug">
           <Mail className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden="true" />
           <span>
             Invited <strong className="font-semibold">@{sent}</strong> as a Guest. Quillipi sends no email: copy their link below and send it to them. It works only for that GitHub account, for 7 days.
           </span>
-        </p>
+        </Said>
       )}
       <PrivateApp app={access.githubApp} />
 
@@ -395,7 +397,7 @@ function AddBox({
               setOpen(false);
             }
           }}
-          className="h-10 w-full rounded-xl border border-input bg-background px-3 text-[14px] outline-none placeholder:text-muted-foreground focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:h-11 touch:text-[16px]"
+          className="h-10 w-full rounded-xl border border-field bg-background px-3 text-[14px] outline-none placeholder:text-muted-foreground focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:h-11 touch:text-[16px]"
         />
         {shown && (
           <ul id={`${id}-list`} role="listbox" aria-label={`People in ${org}, or a GitHub username`} className="absolute inset-x-0 top-[calc(100%+6px)] z-10 max-h-64 overflow-y-auto rounded-xl border border-border bg-background p-1 shadow-pop">
@@ -453,6 +455,7 @@ function OnlyYou({ card }: { card: NotebookCard }) {
         <Lock className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden="true" />
         <p className="text-[13.5px] leading-relaxed">
           <strong className="font-semibold">Only you can see this notebook</strong>, and your own AIs. To work on it with others, move it into an organization; its people then see it as you choose.
+          {me?.owner === false && ` ${whereKept(me.ownerName)}`}
         </p>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">

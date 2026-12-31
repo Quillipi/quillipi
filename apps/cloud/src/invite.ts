@@ -102,7 +102,7 @@ export async function invitePages(request: Request, env: Served, now = Date.now(
       action,
       owner: env.OWNER_NAME ?? env.GITHUB_USER_LOGIN ?? 'its owner',
       ...(you ? { you: { id: you.user, login: you.login } } : {}),
-      ...(view.invite.kind === 'person' && view.invite.login ? { for: view.invite.login } : {}),
+      ...(view.invite.kind === 'person' && view.invite.person ? { for: { id: view.invite.person, login: view.invite.login ?? 'someone else' } } : {}),
       github: githubWeb(env),
     }),
   );

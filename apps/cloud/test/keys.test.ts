@@ -40,7 +40,7 @@ function library(clock = { now: Date.UTC(2026, 11, 1) }, sql = nodeSql()): { lib
 describe('access keys in the library', () => {
   it('are connections the owner named, kept only by their fingerprint, and listed apart from the apps', () => {
     const { library: shelf, clock } = library();
-    const key = shelf.makeKey(OWNER, 'n8n', 'edit', SECRET, ['The Octocat', 'OctoCat']);
+    const key = shelf.makeKey(OWNER, 'n8n', 'edit', SECRET);
     expect(key).toEqual({ id: expect.stringMatching(/^[a-z2-9]{8}$/), name: 'n8n', mode: 'edit', made: clock.now });
     expect(shelf.connection(OWNER, key.id)).toMatchObject({ client: `key:${key.id}`, app: 'n8n', label: 'n8n', via: 'key', mode: 'edit', live: true });
     expect(shelf.keys(OWNER)).toEqual([key]);
@@ -51,14 +51,14 @@ describe('access keys in the library', () => {
     // Its calls are made as its connection, by its name.
     expect(shelf.actorFor({ person: OWNER, client: `key:${key.id}`, app: 'n8n' })).toEqual({ kind: 'agent', agent: 'n8n', connection: key.id, person: { id: OWNER, login: 'OctoCat', name: 'The Octocat', email: '583231+OctoCat@users.noreply.github.com' } });
     // Only a fingerprint is taken: the key itself never reaches the library.
-    expect(() => shelf.makeKey(OWNER, 'Leaky', 'edit', 'qpk_not-a-fingerprint', [])).toThrow('kept as its SHA-256');
+    expect(() => shelf.makeKey(OWNER, 'Leaky', 'edit', 'qpk_not-a-fingerprint')).toThrow('kept as its SHA-256');
   });
 
   it('are named by Rename’s rules: tidied, never empty or long, never a person’s name or another AI’s', () => {
     const { library: shelf } = library();
     shelf.actorFor({ person: OWNER, client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' });
     const people = ['The Octocat', 'OctoCat'];
-    const make = (name: string, secret: string) => () => shelf.makeKey(OWNER, name, 'edit', secret, people);
+    const make = (name: string, secret: string) => () => shelf.makeKey(OWNER, name, 'edit', secret);
     expect(make('   ', SECRET)).toThrow('Give it a name.');
     expect(make('x'.repeat(61), SECRET)).toThrow('at most 60 characters');
     expect(make('octocat', SECRET)).toThrow('is a person’s name');
@@ -66,7 +66,7 @@ describe('access keys in the library', () => {
     expect(make('  Support \n bot ', SECRET)()).toMatchObject({ name: 'Support bot' });
     expect(make('SUPPORT BOT', OTHER_SECRET)).toThrow('Another AI is already called “Support bot”.');
     // An app that signs in later with a key's name gets " (2)", and can never take the key's connection over.
-    const cursorKey = shelf.makeKey(OWNER, 'Cursor', 'edit', OTHER_SECRET, people);
+    const cursorKey = shelf.makeKey(OWNER, 'Cursor', 'edit', OTHER_SECRET);
     const cursor = shelf.signedIn({ person: OWNER, client: 'cursor-1', app: 'Cursor' }, 'computer', ['cursor-1']);
     expect(cursor).toMatchObject({ label: 'Cursor (2)' });
     expect(cursor.id).not.toBe(cursorKey.id);
@@ -75,16 +75,16 @@ describe('access keys in the library', () => {
 
   it(`are at most ${MAX_ACCESS_KEYS} at once, until one is deleted`, () => {
     const { library: shelf } = library();
-    const keys = Array.from({ length: MAX_ACCESS_KEYS }, (_, n) => shelf.makeKey(OWNER, `Script ${n + 1}`, n % 2 === 0 ? 'read' : 'edit', n.toString(16).padStart(64, '0'), []));
-    expect(() => shelf.makeKey(OWNER, 'One more', 'edit', SECRET, [])).toThrow(`You can have at most ${MAX_ACCESS_KEYS} access keys.`);
+    const keys = Array.from({ length: MAX_ACCESS_KEYS }, (_, n) => shelf.makeKey(OWNER, `Script ${n + 1}`, n % 2 === 0 ? 'read' : 'edit', n.toString(16).padStart(64, '0')));
+    expect(() => shelf.makeKey(OWNER, 'One more', 'edit', SECRET)).toThrow(`You can have at most ${MAX_ACCESS_KEYS} access keys.`);
     shelf.deleteKey(OWNER, keys[0]!.id);
-    expect(shelf.makeKey(OWNER, 'One more', 'edit', SECRET, [])).toMatchObject({ name: 'One more' });
+    expect(shelf.makeKey(OWNER, 'One more', 'edit', SECRET)).toMatchObject({ name: 'One more' });
     expect(shelf.keys(OWNER)).toHaveLength(MAX_ACCESS_KEYS);
   });
 
   it('stop at once when deleted, keep their connection for its work, and free their name for a new key', () => {
     const { library: shelf } = library();
-    const key = shelf.makeKey(OWNER, 'n8n', 'edit', SECRET, []);
+    const key = shelf.makeKey(OWNER, 'n8n', 'edit', SECRET);
     shelf.deleteKey(OWNER, key.id);
     expect(shelf.keyCaller(SECRET)).toBeUndefined();
     expect(shelf.keys(OWNER)).toEqual([]);
@@ -92,9 +92,9 @@ describe('access keys in the library', () => {
     // A call the door let in just before the delete is refused when it reaches the library.
     expect(() => shelf.actorFor({ person: OWNER, client: `key:${key.id}`, app: 'n8n' })).toThrow('This access key was deleted.');
     expect(() => shelf.deleteKey(OWNER, key.id)).toThrow('That key is already deleted.');
-    expect(() => shelf.renameConnection(OWNER, key.id, 'Revived', [])).toThrow('That key was deleted.');
+    expect(() => shelf.renameConnection(OWNER, key.id, 'Revived')).toThrow('That key was deleted.');
     // A new key with the same name is a new connection, so the old key's work stays the old key's.
-    const next = shelf.makeKey(OWNER, 'n8n', 'edit', OTHER_SECRET, []);
+    const next = shelf.makeKey(OWNER, 'n8n', 'edit', OTHER_SECRET);
     expect(next.id).not.toBe(key.id);
     // Never another person's key, nor an app's connection.
     expect(() => shelf.deleteKey('9001', next.id)).toThrow('That key is already deleted.');
@@ -104,7 +104,7 @@ describe('access keys in the library', () => {
 
   it('are marked used at most once a minute, and the first use says an AI connected', () => {
     const { library: shelf, clock } = library();
-    const key = shelf.makeKey(OWNER, 'n8n', 'read', SECRET, []);
+    const key = shelf.makeKey(OWNER, 'n8n', 'read', SECRET);
     expect(shelf.aiConnected()).toBe(false);
     shelf.keyCaller(SECRET);
     expect(shelf.aiConnected()).toBe(true);
@@ -120,8 +120,8 @@ describe('access keys in the library', () => {
 
   it('are never forgotten while they can be used; a deleted one is, after 100 days unused', () => {
     const { library: shelf, clock } = library();
-    const kept = shelf.makeKey(OWNER, 'Quarterly report', 'read', SECRET, []);
-    const gone = shelf.makeKey(OWNER, 'Old script', 'edit', OTHER_SECRET, []);
+    const kept = shelf.makeKey(OWNER, 'Quarterly report', 'read', SECRET);
+    const gone = shelf.makeKey(OWNER, 'Old script', 'edit', OTHER_SECRET);
     shelf.deleteKey(OWNER, gone.id);
     clock.now += 101 * DAY;
     // Forgetting runs when a new connection is made.
@@ -142,7 +142,7 @@ describe('access keys in the library', () => {
     sql.exec("INSERT INTO connections (id, person, client, app, label, via, made) VALUES ('chatgpt2', ?, 'https://chatgpt.com/oauth/client.json', 'ChatGPT', 'ChatGPT', 'web', 1)", OWNER);
     const { library: shelf } = library(undefined, sql);
     expect(shelf.agents(OWNER, [{ client: 'https://chatgpt.com/oauth/client.json', app: 'ChatGPT' }])).toEqual([expect.objectContaining({ id: 'chatgpt2', app: 'ChatGPT', signedIn: true })]);
-    const key = shelf.makeKey(OWNER, 'n8n', 'read', SECRET, []);
+    const key = shelf.makeKey(OWNER, 'n8n', 'read', SECRET);
     // Keys alone left it at 2, so 0.6.2 could still open it; 0.9.1 raised it to 3 when people could
     // join, 0.10.0 to 4 with who may do what in each notebook, 0.10.2 to 5 with Guests, and 0.11.0 to 6 with the rules for AIs.
     expect(sql.exec("SELECT value FROM settings WHERE key = 'storage'").toArray()).toEqual([{ value: '7' }]);
@@ -189,7 +189,7 @@ describe('an access key at the door', () => {
     expect(secret).toMatch(KEY_SHAPE);
     expect(key).toEqual({ id: expect.stringMatching(/^[a-z2-9]{8}$/), name: 'n8n', mode: 'edit', made: expect.any(Number) });
     // The library got the key's fingerprint only.
-    expect(asked).toHaveBeenCalledWith(OWNER, 'n8n', 'edit', await fingerprint(secret), ['The Octocat', 'OctoCat', 'The Octocat', 'OctoCat']);
+    expect(asked).toHaveBeenCalledWith(OWNER, 'n8n', 'edit', await fingerprint(secret));
 
     const kv = { gets: c.kv.gets, puts: c.kv.puts, lists: c.kv.lists };
     const n8n = await keyClient(c, secret);

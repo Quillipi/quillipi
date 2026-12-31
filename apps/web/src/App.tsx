@@ -6,15 +6,20 @@ import { Check, Copy } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { daysLeft } from '@inklog/core';
 import { AnswerError, type Closed, Deleted, InviteNeeded, LibraryLive, Live, NoAccess, SetupNeeded, SignInNeeded, api, setNotebook, untilAnswered, whenMoved, whichHost } from './api';
+import { usePageName } from './aloud';
 import { TabBar } from './components/Tabs';
 import { moveDrafts, unsavedWords } from './editor/drafts';
 import { Frame } from './frame/Frame';
 import { FollowBar, FollowingHere, HereAloud } from './components/People';
 import { resetHere, useHere } from './here';
-import { HistoryPanel } from './frame/HistoryPanel';
+import { HISTORY_OVER, HistoryPanel } from './frame/HistoryPanel';
+import { TopBar } from './frame/TopBar';
 import { startServiceWorker } from './installable';
 import { signOut } from './sign-out';
+import { copy } from './lib/copy';
+import { useMatches } from './lib/media';
 import { LiveContext } from './live-context';
+import { pageName } from './page-name';
 import { Agents } from './pages/Agents';
 import { Deleted as RecentlyDeleted } from './pages/Deleted';
 import { Home } from './pages/Home';
@@ -29,6 +34,7 @@ import { rememberSpace, spansSpaces } from './spaces';
 import { rememberNotebook, useApp, useShelf } from './store';
 import { Button } from './ui/Button';
 import { Ago } from './ui/Marks';
+import { watchWho } from './who';
 
 export function App() {
   const [error, setError] = useState<Error>();
@@ -37,6 +43,7 @@ export function App() {
 
   useEffect(() => {
     let library: LibraryLive | undefined;
+    let stopWatching: (() => void) | undefined;
     whichHost().then((found) => {
       if (found.kind === 'laptop') {
         // The laptop serves one notebook, so its pages are the start.
@@ -45,6 +52,7 @@ export function App() {
         return;
       }
       useShelf.setState({ host: 'cloud', me: found.me });
+      if (found.me.id) stopWatching = watchWho(found.me.id);
       void startServiceWorker();
       const shelf = useShelf.getState();
       library = new LibraryLive((message) => {
@@ -67,7 +75,10 @@ export function App() {
         // Quillipi closed it on purpose (since 0.9.1): you signed out everywhere, or may not come in any more.
       }, shelf.setClosed);
     }, setError);
-    return () => library?.close();
+    return () => {
+      library?.close();
+      stopWatching?.();
+    };
     // Once per page load: the host doesn't change.
   }, []);
 
@@ -89,6 +100,10 @@ function Page() {
   const host = useShelf((state) => state.host);
   const id = notebookOf(route);
   const slug = orgOf(route);
+  const info = useApp((state) => (state.notebook === id ? state.info : undefined));
+  const orgs = useShelf((state) => state.orgs);
+  const { name, within } = pageName(route, { info, orgs });
+  usePageName(name, within);
   // The space you are in is remembered for pages that span every space, such as Agents.
   useEffect(() => {
     if (!spansSpaces(route) && route.page !== 'unknown') rememberSpace(slug);
@@ -229,7 +244,7 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
 
   if (closed) return <ClosedNotice closed={closed} notebook={id} full={false} />;
   if (error) return <Problem error={error} notebook={id} />;
-  if (!info || !live || open !== id) return <Notice>Opening…</Notice>;
+  if (!info || !live || open !== id) return <Notice bar>Opening…</Notice>;
   return (
     <LiveContext.Provider value={live}>
       <NotebookDesk>{children}</NotebookDesk>
@@ -244,25 +259,38 @@ function OpenNotebook({ id, children }: { id: string; children: ReactNode }) {
  * and beside that the History panel.
  */
 function NotebookDesk({ children }: { children: ReactNode }) {
+  // Where History lies over the page, the page waits behind it (since 0.14.0).
+  const over = useMatches(HISTORY_OVER);
+  const history = useApp((state) => state.historyOpen);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <TabBar />
       <FollowBar />
       <div className="relative flex min-h-0 flex-1">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col" inert={over && history}>
+          {children}
+        </div>
         <HistoryPanel />
       </div>
     </div>
   );
 }
 
-/** A few words in place of a page: while it opens, or when it can't. */
-export function Notice({ title, children, full = false }: { title?: string; children: ReactNode; full?: boolean }) {
+/**
+ * A few words in place of a page: while it opens, or when it can't. In place of the whole app
+ * (`full`), before the frame is drawn; in place of a page of its own (`bar`), under the top bar, so
+ * the bell and you are there as on any other (since 0.14.0); or else inside an open notebook, whose
+ * own bar is above it.
+ */
+export function Notice({ title, children, full = false, bar = false }: { title?: string; children: ReactNode; full?: boolean; bar?: boolean }) {
   return (
-    <main className={full ? 'grid h-dvh place-items-center bg-desk p-6' : 'grid min-h-0 flex-1 place-items-center p-6'}>
-      <div className="max-w-md text-center">
-        {title && <h1 className="mb-2 text-[20px] font-semibold tracking-[-0.02em]">{title}</h1>}
-        <div className="flex flex-col gap-2 text-[14px] leading-relaxed text-muted-foreground [&_a]:font-medium [&_a]:text-brand [&_a]:hover:underline">{children}</div>
+    <main className={full ? 'grid h-dvh place-items-center bg-desk p-6' : 'flex min-h-0 flex-1 flex-col'}>
+      {bar && <TopBar />}
+      <div className={full ? undefined : 'grid min-h-0 flex-1 place-items-center overflow-y-auto p-6'}>
+        <div className="max-w-md text-center">
+          {title && <h1 className="mb-2 text-[20px] font-semibold tracking-[-0.02em]">{title}</h1>}
+          <div className="flex flex-col gap-2 text-[14px] leading-relaxed text-muted-foreground [&_a]:font-medium [&_a]:text-brand [&_a]:hover:underline">{children}</div>
+        </div>
       </div>
     </main>
   );
@@ -270,8 +298,8 @@ export function Notice({ title, children, full = false }: { title?: string; chil
 
 function NotFound() {
   return (
-    <Notice title="Nothing is here">
-      <p>This address doesn't lead to a notebook or a page of Quillipi.</p>
+    <Notice title="Nothing is here" bar>
+      <p>This address doesn’t lead to a notebook or a page of Quillipi.</p>
       <p>
         <a href="/">Go to the start</a>
       </p>
@@ -296,7 +324,7 @@ function parseCurrent() {
 function ClosedNotice({ closed, notebook, full, out = false }: { closed: Closed; notebook?: string; full: boolean; out?: boolean }) {
   if (closed.signedOut) {
     return (
-      <Notice title="You’re signed out" full={full}>
+      <Notice title="You’re signed out" full={full} bar={!full}>
         <p>{closed.reason}</p>
         <p>
           <a href={`/signin?next=${encodeURIComponent(location.pathname)}`}>Sign in again</a>
@@ -305,12 +333,12 @@ function ClosedNotice({ closed, notebook, full, out = false }: { closed: Closed;
     );
   }
   return (
-    <Notice title="You can’t open this any more" full={full}>
+    <Notice title="You can’t open this any more" full={full} bar={!full}>
       <p>{closed.reason}</p>
       {notebook && <Unsaved notebook={notebook} />}
       <p>
         {out ? (
-          <button type="button" className="font-medium text-brand hover:underline" onClick={() => signOut()}>
+          <button type="button" className="font-medium text-brand hover:underline" onClick={() => void signOut()}>
             Sign out
           </button>
         ) : (
@@ -337,7 +365,7 @@ export function Unsaved({ notebook }: { notebook: string }) {
   const [copied, setCopied] = useState<string>();
   let found: { section: string; text: string }[] = [];
   try {
-    found = unsavedWords(localStorage, notebook);
+    found = unsavedWords(localStorage, notebook, useShelf.getState().me?.id);
   } catch {
     // a browser that keeps nothing kept none
   }
@@ -353,7 +381,7 @@ export function Unsaved({ notebook }: { notebook: string }) {
               size="sm"
               variant="outline"
               onClick={() =>
-                void navigator.clipboard.writeText(text).then(
+                void copy(text).then(
                   () => setCopied(section),
                   () => setCopied(undefined),
                 )
@@ -376,7 +404,7 @@ export function Problem({ error, full = false, notebook }: { error: Error; full?
   // Out of an organization, or of this Quillipi (since 0.9.1): why, and where to go.
   if (error instanceof NoAccess) {
     return (
-      <Notice title="You can’t open this any more" full={full}>
+      <Notice title="You can’t open this any more" full={full} bar={!full}>
         <p>{error.message}</p>
         {notebook && <Unsaved notebook={notebook} />}
         <p>{error.signedOut ? <a href="/signin">Sign in with another account</a> : <HomeLink />}</p>
@@ -385,7 +413,7 @@ export function Problem({ error, full = false, notebook }: { error: Error; full?
   }
   if (error instanceof AnswerError) {
     return (
-      <Notice title="Quillipi couldn't open this" full={full}>
+      <Notice title="Quillipi couldn’t open this" full={full} bar={!full}>
         <p>{error.message}</p>
       </Notice>
     );
@@ -408,7 +436,7 @@ function DeletedHere({ error, full }: { error: Deleted; full: boolean }) {
   // A notebook of an organization you are still in waits in its Recently deleted; anything else in your own.
   const there = href({ page: 'deleted', ...(kind === 'notebook' && org ? { org: org.slug } : {}) });
   return (
-    <Notice title={kind === 'org' ? `${orgName ?? title} was deleted` : `${title} was deleted`} full={full}>
+    <Notice title={kind === 'org' ? `${orgName ?? title} was deleted` : `${title} was deleted`} full={full} bar={!full}>
       <p>
         {by} deleted {kind === 'org' ? `${orgName ?? title}, with its notebooks,` : 'it'} <Ago at={at} />.{' '}
         {restore ? `You can restore it from Recently deleted ${time}.` : kind === 'org' ? `Its Owners can restore it ${time}.` : `People with Full access to it can restore it ${time}.`}
@@ -431,11 +459,11 @@ export function NoOrgHere({ slug }: { slug: string }) {
   useEffect(() => {
     api.whyNoOrg(slug).catch(setWhy);
   }, [slug]);
-  if (!why) return <Notice>Opening…</Notice>;
+  if (!why) return <Notice bar>Opening…</Notice>;
   const nothing = why instanceof AnswerError && !(why instanceof Deleted) && !(why instanceof NoAccess);
   if (!nothing) return <Problem error={why} />;
   return (
-    <Notice title="Nothing is here">
+    <Notice title="Nothing is here" bar>
       <p>This organization isn’t one of yours, or its address changed.</p>
       <p>
         <HomeLink />
@@ -473,7 +501,7 @@ function Unreachable({ full }: { full: boolean }) {
   }, []);
 
   return (
-    <Notice title={online ? "Quillipi isn't reachable" : "You're offline"} full={full}>
+    <Notice title={online ? 'Quillipi isn’t reachable' : 'You’re offline'} full={full} bar={!full}>
       <p>{online ? 'Check your connection, or that Quillipi is still running. It tries again by itself.' : 'Quillipi opens again by itself when this device is connected.'}</p>
       <p className="mt-2">
         <Button variant="outline" onClick={() => location.reload()}>

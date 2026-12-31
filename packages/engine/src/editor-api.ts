@@ -21,8 +21,10 @@ import {
   can,
   estimateTokens,
   mayAnswer,
+  readBlocks,
   renderRead,
   reviewNote,
+  sameBlocks,
   whyNot,
 } from '@inklog/core';
 import { ORGANIZE_OPS, mapText, organizeOps, toolList } from './agent.js';
@@ -72,9 +74,10 @@ export type Update = (viewer: Person, level?: Level) => ServerMessage;
 /**
  * What each of the editor's calls needs (since 0.10.0, Design: Teams TD6): reading, writing, other
  * people's work, or the notebook's settings. Committing, ticking, approving and undoing need more
- * when the work is someone else's, which those calls check as they answer.
+ * when the work is someone else's, which those calls check as they answer. Every call is tried as
+ * every role from this list (apps/cloud/test/every-call.test.ts).
  */
-const NEEDS: Record<string, Action> = {
+export const EDITOR_CALLS: Record<string, Action> = {
   'GET repo': 'read',
   'GET overview': 'read',
   'POST visit': 'read',
@@ -164,7 +167,7 @@ export class EditorApi<Connection = unknown> {
     const query = (name: string) => call.query.get(name) ?? '';
     const engine = this.engine;
     const actor: PersonActor = { kind: 'person', person: by };
-    const action = NEEDS[`${call.method} ${call.path}`];
+    const action = EDITOR_CALLS[`${call.method} ${call.path}`];
     if (!action) throw new NotFound();
     allow(level, action);
     // Whether they may take other people's work: commit it, approve it or undo it.
@@ -363,13 +366,19 @@ export class EditorApi<Connection = unknown> {
     const request = Number(message.request);
     if (!writes) return { type: 'error', request, error: whyNot(level, 'write'), denied: true };
     try {
-      if (!isBlockList(message.blocks)) throw new UserError('That save was not a list of blocks.');
-      if (message.from !== undefined && !isBlockList(message.from)) throw new UserError('That save’s starting versions were not a list of blocks.');
+      if (text.length > MAX_JSON_BYTES) throw new UserError(`That section is too large to save; the limit is ${Math.round(MAX_JSON_BYTES / 1024 / 1024)} MB.`);
+      // Checked before the engine sees any of it (since 0.14.0): one save it couldn't write or show would stop the notebook for everyone.
+      const blocks = readBlocks(message.blocks);
+      if (!blocks) throw new UserError('That save was not a list of blocks.');
+      const pins = message.from === undefined ? [] : readBlocks(message.from);
+      if (!pins) throw new UserError('That save’s starting versions were not a list of blocks.');
       const section = String(message.section);
       this.saving = from;
       // A base that isn't a version string can't be placed; the engine answers it as stale.
-      const reply = this.engine.save(section, typeof message.base === 'string' ? message.base : '', message.blocks, message.from ?? [], by);
-      return { type: 'saved', request, section, ...reply };
+      const reply = this.engine.save(section, typeof message.base === 'string' ? message.base : '', blocks, pins, by);
+      // What the check tidied goes back too, so the page shows what Quillipi has.
+      const tidied = !reply.blocks && !sameBlocks(blocks, message.blocks as Block[]) ? this.engine.section(section)?.blocks : undefined;
+      return { type: 'saved', request, section, ...reply, ...(tidied ? { blocks: tidied } : {}) };
     } catch (error) {
       return { type: 'error', request, error: errorMessage(error) };
     } finally {
@@ -430,11 +439,4 @@ async function readJson<T>(call: EditorCall): Promise<T> {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function isBlockList(value: unknown): value is Block[] {
-  return (
-    Array.isArray(value) &&
-    value.every((block) => block && typeof block === 'object' && typeof block.id === 'string' && typeof block.type === 'string' && typeof block.text === 'string')
-  );
 }

@@ -11,6 +11,10 @@
  * A window takes back its own and those of windows that are gone. Each window holds a Web Lock
  * named by its ID for as long as it lives, so the locks held say which windows are still open; a
  * browser without Web Locks counts every other window as gone.
+ *
+ * And each person's are their own (since 0.14.0): on a computer several people use, words come back
+ * only for whoever wrote them, by their GitHub number, never under the next person's name. A laptop's
+ * one person has no number, nor has a draft from before 0.14.0, which comes back as it did then.
  */
 import { type Block, type KeptDraft, plainText, sameContent } from '@inklog/core';
 
@@ -52,15 +56,14 @@ export class Drafts {
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** This window's draft of one section. */
-  of(notebook: string, section: string): SectionDraft {
-    return new SectionDraft(this.shelf, keyOf(notebook, section, this.window), this.now);
+  /** This window's draft of one section, by the person signed in. */
+  of(notebook: string, section: string, person?: string): SectionDraft {
+    return new SectionDraft(this.shelf, `${prefixOf(notebook, section)}${this.window}${person ? `:${person}` : ''}`, this.now);
   }
 
-  /** The drafts of a section that this window takes back, oldest first: its own, and those of windows that are gone. */
-  async toTakeBack(notebook: string, section: string): Promise<Found[]> {
-    const prefix = keyOf(notebook, section, '');
-    const kept = draftKeys(this.shelf).flatMap((key) => (key.startsWith(prefix) ? [{ key, window: key.slice(prefix.length) }] : []));
+  /** The person's drafts of a section that this window takes back, oldest first: its own, and those of windows that are gone. */
+  async toTakeBack(notebook: string, section: string, person?: string): Promise<Found[]> {
+    const kept = draftsHere(this.shelf, prefixOf(notebook, section), person);
     const open = kept.some(({ window }) => window !== this.window) ? await this.openWindows() : new Set<string>();
     const found: Found[] = [];
     for (const { key, window } of kept) {
@@ -129,17 +132,15 @@ export class SectionDraft {
 }
 
 /**
- * The words on this device that a notebook never got, section by section, as plain text: for
- * someone whose access ended while they wrote (since 0.9.1), to copy before they go. Every window's.
+ * The words on this device that a notebook never got from the person, section by section, as plain
+ * text: for someone whose access ended while they wrote (since 0.9.1), to copy before they go. Every
+ * window's.
  */
-export function unsavedWords(shelf: Shelf, notebook: string): { section: string; text: string }[] {
-  const prefix = `${PREFIX}${encodeURIComponent(notebook)}:`;
+export function unsavedWords(shelf: Shelf, notebook: string, person?: string): { section: string; text: string }[] {
   const found = new Map<string, string[]>();
-  for (const key of draftKeys(shelf)) {
-    if (!key.startsWith(prefix)) continue;
+  for (const { key, section } of draftsHere(shelf, prefixOf(notebook), person)) {
     const stored = parse(shelf, key);
     if (!stored) continue;
-    const section = decodeURIComponent(key.slice(prefix.length).split(':')[0] ?? '');
     const { order, base, blocks } = stored.draft;
     const confirmed = new Map(base.map((block) => [block.id, block]));
     const kept = new Set(order);
@@ -157,10 +158,10 @@ export function unsavedWords(shelf: Shelf, notebook: string): { section: string;
  */
 export function moveDrafts(shelf: Shelf, from: string, to: string): void {
   if (from === to) return;
-  const prefix = `${PREFIX}${encodeURIComponent(from)}:`;
+  const prefix = prefixOf(from);
   for (const key of draftKeys(shelf)) {
     if (!key.startsWith(prefix)) continue;
-    const target = `${PREFIX}${encodeURIComponent(to)}:${key.slice(prefix.length)}`;
+    const target = prefixOf(to) + key.slice(prefix.length);
     // A newer Quillipi's draft, on either side, is left as it is.
     const moving = parse(shelf, key);
     if (!moving) continue;
@@ -208,9 +209,18 @@ function draftKeys(shelf: Shelf): string[] {
   return keys;
 }
 
-/** Where a window's draft of a section is kept; IDs are encoded, so `:` only ever separates. */
-function keyOf(notebook: string, section: string, window: string): string {
-  return `${PREFIX}${encodeURIComponent(notebook)}:${encodeURIComponent(section)}:${window}`;
+/** How a notebook's, or a section's, drafts' keys begin; its window comes next, then whose it is. IDs are encoded, so `:` only ever separates. */
+function prefixOf(notebook: string, section?: string): string {
+  return `${PREFIX}${encodeURIComponent(notebook)}:${section === undefined ? '' : `${encodeURIComponent(section)}:`}`;
+}
+
+/** The drafts whose keys begin so, by the person or of nobody's name, each with its section and window. */
+function draftsHere(shelf: Shelf, prefix: string, person?: string): { key: string; section: string; window: string }[] {
+  return draftKeys(shelf).flatMap((key) => {
+    if (!key.startsWith(prefix)) return [];
+    const [, section = '', window = '', whose] = key.slice(PREFIX.length).split(':');
+    return whose === undefined || whose === person ? [{ key, section: decodeURIComponent(section), window }] : [];
+  });
 }
 
 /** A stored draft, or nothing for one this version can't read; one that can't be read at all goes. */

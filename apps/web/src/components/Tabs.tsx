@@ -10,15 +10,17 @@
  *
  * Tabs can be dragged into another order, closed with a middle-click, and the arrow keys move
  * between them. Shortcuts stay off the browser's own (Ctrl+W, Ctrl+T, Ctrl+Tab): Alt+W closes the
- * tab, Alt+Shift+T opens the last closed one again, and Alt+[ and Alt+] go to the tab before or
- * after. On a phone the tabs fold into one button that names the section and lists the others, with
+ * tab, Alt+Shift+T opens the last closed one again, Alt+[ and Alt+] go to the tab before or after,
+ * and with Shift they move the tab you are in there (since 0.14.0). On a phone the tabs fold into one button that names the section and lists the others, with
  * Share at the list's end (since 0.13.0).
  */
 import { Check, ChevronDown, CloudOff, Eye, FileText, History, House, LoaderCircle, Plus, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { say } from '../aloud';
 import { ShareButton, useSharing } from '../dialogs/Share';
 import { Bell } from '../frame/Bell';
 import { Account, PanelButton, UpdateButton } from '../frame/TopBar';
+import { nextChoice } from '../lib/choose';
 import { cn } from '../lib/cn';
 import { href, navigate, useRoute } from '../router';
 import { aisIn } from '../makers';
@@ -78,7 +80,13 @@ export function TabBar() {
       const at = current ? open.indexOf(current) : -1;
       if (event.code === 'KeyW' && !event.shiftKey && current) shut(current);
       else if (event.code === 'KeyT' && event.shiftKey) reopen();
-      else if ((event.code === 'BracketLeft' || event.code === 'BracketRight') && open.length) {
+      else if ((event.code === 'BracketLeft' || event.code === 'BracketRight') && event.shiftKey && current) {
+        // Moved past its neighbour, as a drag does.
+        const to = event.code === 'BracketLeft' ? at - 1 : at + 2;
+        if (to >= 0 && to <= open.length) useApp.getState().moveTab(current, to);
+        const now = useApp.getState().tabs.indexOf(current);
+        say(`${title(current)} is tab ${now + 1} of ${open.length}.`);
+      } else if ((event.code === 'BracketLeft' || event.code === 'BracketRight') && open.length) {
         const step = event.code === 'BracketLeft' ? -1 : 1;
         const next = open[(at + step + open.length) % open.length];
         if (next) navigate({ page: 'section', id: notebook, section: next });
@@ -110,15 +118,13 @@ export function TabBar() {
     navigate(to);
   };
 
-  // Left and Right move between tabs, Home and End to the ends; one Tab stop for the whole row.
+  // Left and Right move between tabs, Home and End to the ends; one Tab stop for the whole row. Enter opens one.
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const all = [...(strip.current?.querySelectorAll<HTMLElement>('[role=tab]') ?? [])];
-    const at = all.indexOf(document.activeElement as HTMLElement);
-    if (at < 0) return;
-    const to = event.key === 'ArrowRight' ? at + 1 : event.key === 'ArrowLeft' ? at - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : undefined;
+    const to = nextChoice(event.key, all.indexOf(document.activeElement as HTMLElement), all.length);
     if (to === undefined) return;
     event.preventDefault();
-    all[(to + all.length) % all.length]?.focus();
+    all[to]!.focus();
   };
 
   const list: MenuItem[] = tabs.map((id) => ({ label: title(id), hint: id === current ? 'Open now' : undefined, icon: <FileText />, onSelect: () => navigate({ page: 'section', id: notebook, section: id }) }));
@@ -126,6 +132,7 @@ export function TabBar() {
   const reopenItem: MenuItem = { label: 'Reopen closed tab', keys: 'Alt+Shift+T', onSelect: reopen };
   // On a phone Share is in the list of sections, not in the bar (since 0.13.0).
   const sharing = useSharing();
+  const place = current ? title(current) : route.page === 'review' ? 'Review' : route.page === 'notebook-settings' ? 'Settings' : 'Overview';
   const share: MenuItem[] = sharing ? [{ label: 'Share', hint: sharing.text, icon: <sharing.Icon />, onSelect: sharing.open }] : [];
 
   return (
@@ -134,20 +141,23 @@ export function TabBar() {
 
       {/* A phone: one button that names where you are and lists the open sections, counted where the count leaves the name room. */}
       <MenuButton
-        label={`Open sections: ${tabs.length}`}
-        className="@container flex h-10 min-w-0 flex-1 items-center gap-1.5 rounded-xl border border-border bg-background px-2.5 text-[14px] font-medium outline-none md:hidden"
+        label={`${place}. Open sections: ${tabs.length}`}
+        className="@container flex h-10 min-w-0 flex-1 touch:h-11 items-center gap-1.5 rounded-xl border border-border bg-background px-2.5 text-[14px] font-medium outline-none md:hidden"
         items={[overview, ...(list.length ? ['divider' as const, ...list] : []), ...(reopenable ? ['divider' as const, reopenItem] : []), ...(share.length ? ['divider' as const, ...share] : [])]}
       >
         {tabs.length > 0 && <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-md bg-brand-soft px-1 text-[11.5px] font-semibold text-brand @max-[104px]:hidden">{tabs.length}</span>}
-        <span className="min-w-0 flex-1 truncate text-left">{current ? title(current) : route.page === 'review' ? 'Review' : route.page === 'notebook-settings' ? 'Settings' : 'Overview'}</span>
+        <span className="min-w-0 flex-1 truncate text-left">{place}</span>
         <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       </MenuButton>
       {sharing?.dialog}
 
-      <div ref={strip} role="tablist" aria-label="Open sections" onKeyDown={onKeyDown} className="no-scrollbar flex min-w-0 items-end gap-0.5 self-stretch overflow-x-auto overflow-y-hidden pt-[11px] max-md:hidden">
+      <div ref={strip} onKeyDown={onKeyDown} className="no-scrollbar relative flex min-w-0 items-end gap-0.5 self-stretch overflow-x-auto overflow-y-hidden pt-[11px] max-md:hidden">
+        {/* The tabs are its own by name (since 0.14.0): a list of tabs can hold nothing else, and each has its × beside it. */}
+        <span role="tablist" aria-label="Open sections" aria-owns={['', ...tabs].map(tabId).join(' ')} className="sr-only" />
         <div data-tab className={cn(TAB, onOverview && TAB_CURRENT)}>
           <a
             role="tab"
+            id={tabId('')}
             aria-selected={onOverview}
             tabIndex={onOverview || !current ? 0 : -1}
             href={href({ page: 'notebook', id: notebook, folder: '' })}
@@ -195,6 +205,7 @@ export function TabBar() {
             >
               <a
                 role="tab"
+                id={tabId(id)}
                 aria-selected={selected}
                 tabIndex={selected ? 0 : -1}
                 href={href({ page: 'section', id: notebook, section: id })}
@@ -265,16 +276,37 @@ export function TabBar() {
   );
 }
 
+/** The element of a section's tab, or of the overview's, whose section is ''. */
+const tabId = (section: string) => `open-tab-${section}`;
+
 const BAR_BUTTON = 'grid size-8 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-black/[0.05] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-black/[0.05]';
 
-/** Whether the page is saved; View only, for someone who can only view the notebook. */
+/**
+ * Whether the page is saved; View only, for someone who can only view the notebook. Read out are its
+ * troubles and their end (since 0.14.0), and how it stands when you press Ctrl+S; before, every Saving
+ * and Saved was, at each pause in your typing.
+ */
 function Status() {
   const route = useRoute();
   const online = useApp((state) => state.online);
   const saveState = useApp((state) => state.saveState);
   const writes = useCan('write');
+  const state = !online ? 'Reconnecting…' : route.page === 'section' ? SAVE_TEXT[saveState] : 'Saved';
+  const trouble = !online || saveState === 'offline' || saveState === 'denied';
+  const troubled = useRef<boolean>(undefined);
+  useEffect(() => {
+    // While the page opens it isn't connected yet, which is no news.
+    if (troubled.current === undefined && trouble) return;
+    if (trouble || troubled.current) say(trouble ? state : 'Quillipi is back.');
+    troubled.current = trouble;
+  }, [trouble, trouble && state]);
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && say(state);
+    window.addEventListener('keydown', keys);
+    return () => window.removeEventListener('keydown', keys);
+  }, [state]);
   return (
-    <span className="flex items-center gap-2.5" role="status">
+    <span className="flex items-center gap-2.5">
       {!online ? (
         <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-removed">
           <CloudOff className="size-3.5" aria-hidden="true" />

@@ -3,7 +3,7 @@
  * (since 0.12.1) others' pointers show, and yours goes to them; and while someone else has it open its
  * shapes move as they do there, and it waits for you.
  */
-import { type CanvasElement, DEFAULT_ASPECT, renderCanvasSvg } from '@inklog/core';
+import { type CanvasElement, DEFAULT_ASPECT, canvasWords, renderCanvasSvg } from '@inklog/core';
 import { NodeViewWrapper, type NodeViewProps, useEditorState } from '@tiptap/react';
 import { useEffect, useRef, useState } from 'react';
 import { fileUrl } from '../api';
@@ -51,6 +51,14 @@ export function FigureView({ node, editor, selected, updateAttributes, deleteNod
   const point = (event: React.PointerEvent) => event.pointerType !== 'touch' && syncOf(editor)?.point({ block: id, at: boardPoint(event, event.currentTarget.getBoundingClientRect(), aspect) });
   const pointAway = () => syncOf(editor)?.point({ block: id, at: null });
 
+  /** The arrow keys on the handle, for someone without a pointer (since 0.14.0): wider to the right and up. */
+  const resizeByKey = (event: React.KeyboardEvent) => {
+    const step = { ArrowRight: 5, ArrowUp: 5, ArrowLeft: -5, ArrowDown: -5 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    updateAttributes({ width: Math.min(100, Math.max(20, width + step)) });
+  };
+
   const startResize = (event: React.PointerEvent) => {
     event.preventDefault();
     const page = figure.current?.parentElement;
@@ -78,7 +86,14 @@ export function FigureView({ node, editor, selected, updateAttributes, deleteNod
     <NodeViewWrapper as="figure" ref={figure} className={`figure wrap-${wrap}${selected ? ' is-selected' : ''}`} style={{ width: `${resizingTo ?? width}%` }} data-block-id={node.attrs.id}>
       {isCanvas ? (
         <div className="canvas-preview">
-          <div onDoubleClick={() => editable && edit()} onPointerMove={point} onPointerLeave={pointAway} dangerouslySetInnerHTML={{ __html: renderCanvasSvg(elements, { aspect, palette: SCREEN_PALETTE, imageUrl: fileUrl }) }} />
+          <div
+            role="img"
+            aria-label={`Drawing${caption ? ` “${caption}”` : ''}. ${canvasWords((node.attrs.elements ?? NOTHING) as CanvasElement[])}`}
+            onDoubleClick={() => editable && edit()}
+            onPointerMove={point}
+            onPointerLeave={pointAway}
+            dangerouslySetInnerHTML={{ __html: renderCanvasSvg(elements, { aspect, palette: SCREEN_PALETTE, imageUrl: fileUrl }) }}
+          />
           <Pointers block={id} aspect={aspect} />
         </div>
       ) : (
@@ -116,7 +131,16 @@ export function FigureView({ node, editor, selected, updateAttributes, deleteNod
           </button>
         </div>
       )}
-      {editable && !waits && <span className={`resize-handle${wrap === 'right' ? ' on-left' : ''}`} onPointerDown={startResize} aria-hidden="true" />}
+      {editable && !waits && (
+        <button
+          type="button"
+          className={`resize-handle${wrap === 'right' ? ' on-left' : ''}`}
+          onPointerDown={startResize}
+          onKeyDown={resizeByKey}
+          // One Tab stop more only on the figure you are at.
+          {...(selected ? { role: 'slider', 'aria-label': 'Width', 'aria-valuemin': 20, 'aria-valuemax': 100, 'aria-valuenow': width, 'aria-valuetext': `${width}% of the page` } : { tabIndex: -1, 'aria-hidden': true })}
+        />
+      )}
       {editing && (
         <CanvasEditor
           block={id}

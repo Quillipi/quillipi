@@ -230,9 +230,10 @@ describe("the library's Durable Object", () => {
     const gone = () => {
       throw new Error('closed');
     };
-    // Connections opened before 0.9.0 keep no person; only the owner could open one, so they hear what the owner does.
-    const before = { deserializeAttachment: () => null };
-    const sockets = [{ ...before, send: (message: string) => void sent[0]!.push(message) }, { ...before, send: gone }, { ...before, send: (message: string) => void sent[1]!.push(message) }];
+    const owners = { deserializeAttachment: () => ({ person: '583231' }) };
+    // One that was closed is nobody's (since 0.14.0): before, it was taken for the owner's.
+    const nobodys = { deserializeAttachment: () => null, send: () => expect.unreachable('It is nobody’s.') };
+    const sockets = [{ ...owners, send: (message: string) => void sent[0]!.push(message) }, { ...owners, send: gone }, nobodys, { ...owners, send: (message: string) => void sent[1]!.push(message) }];
     const ctx = { storage: { sql: { exec: (query: string, ...bindings: never[]) => sql.exec(query, ...bindings) }, transactionSync: (body: () => unknown) => sql.transaction(body) }, getWebSockets: () => sockets };
     const room = { create: async () => 'made', adopt: async () => 'ok', runTool: async () => 'map' };
     const env = { NOTEBOOK: { idFromName: (name: string) => name, get: () => room }, GITHUB_USER_ID: '583231', OWNER_NAME: 'The Octocat', OWNER_EMAIL: '583231+OctoCat@users.noreply.github.com' };

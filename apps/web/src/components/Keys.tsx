@@ -29,7 +29,7 @@ export function ModeChip({ mode, name, words = MODE_WORDS, onClick }: { mode: Ai
       onClick={onClick}
       aria-label={`${words[mode].name}. Change what ${name} may do`}
       className={cn(
-        'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12.5px] font-medium whitespace-nowrap outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring touch:h-9',
+        'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12.5px] font-medium whitespace-nowrap outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring touch:h-11',
         mode === 'edit' && 'border-border bg-background text-foreground hover:bg-accent',
         mode === 'review' && 'border-agent-mark/30 bg-agent-soft text-agent hover:brightness-[0.98]',
         mode === 'read' && 'border-border bg-muted text-muted-foreground hover:text-foreground',
@@ -84,7 +84,7 @@ export function KeyRow({
         </span>
       </span>
       <ModeChip mode={mode} name={name} words={words} onClick={onRights} />
-      <span className="w-[92px] shrink-0 text-right text-[12.5px] whitespace-nowrap text-muted-foreground max-md:hidden">{lastUse}</span>
+      <span className="w-[118px] shrink-0 text-right text-[12.5px] whitespace-nowrap text-muted-foreground max-md:hidden">{lastUse}</span>
       <MenuButton
         label={`More for ${name}`}
         align="end"
@@ -93,7 +93,7 @@ export function KeyRow({
           { label: 'Rename…', hint: 'The name its changes and commits carry', icon: <PencilLine />, onSelect: onRename },
           { label: 'Delete…', hint: 'It stops at once', icon: <Trash2 />, danger: true, onSelect: onDelete },
         ]}
-        className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent touch:size-10"
+        className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent touch:size-11"
       >
         <Ellipsis className="size-4" aria-hidden="true" />
       </MenuButton>

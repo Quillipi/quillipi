@@ -135,7 +135,7 @@ function signedOut(response: Response): Response {
 }
 
 /** `session` is someone let in (appApi checked it), the owner or a person in one of the organizations; `check` is what the library said of them. */
-async function route(request: Request, url: URL, env: Served, { user, login }: Session, check: SessionCheck): Promise<Response> {
+async function route(request: Request, url: URL, env: Served, { user, login, issued }: Session, check: SessionCheck): Promise<Response> {
   const path = url.pathname;
   const method = request.method;
   const owner = check.standing === 'owner';
@@ -151,11 +151,11 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     ...(check.guest ? { guest: true } : {}),
   };
 
-  if (path.startsWith('/api/n/') || path.startsWith('/api/o/')) return notebookCall(request, path, env, check);
+  if (path.startsWith('/api/n/') || path.startsWith('/api/o/')) return notebookCall(request, path, env, check, issued);
   if (path === '/api/library/ws') {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return json({ error: 'Open this as a WebSocket.' }, 426);
     // The library hears whose connection it is from the Worker, as a room does, whatever the browser sent.
-    return library(env).fetch(withPerson(request, signedInPerson(user, login, me.name)));
+    return library(env).fetch(withPerson(request, { person: signedInPerson(user, login, me.name), issued }));
   }
   switch (`${method} ${path}`) {
     case 'GET /api/me':
@@ -195,9 +195,9 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     // The Inbox (since 0.13.1): older letters than those every page has, in one tab or all; a letter
     // read, or with none named all of them; and the invites, whose links only the Worker can sign.
     case 'GET /api/inbox': {
-      const before = Number(url.searchParams.get('before') ?? '');
+      const before = beforeOf(url);
       const tab = url.searchParams.get('tab');
-      return json(await library(env).lettersOf(user, { ...(Number.isSafeInteger(before) && before > 0 ? { before } : {}), ...(isInboxTab(tab) ? { tab } : {}) }));
+      return json(await library(env).lettersOf(user, { ...(before ? { before } : {}), ...(isInboxTab(tab) ? { tab } : {}) }));
     }
     case 'POST /api/inbox/read': {
       const { id } = await body<{ id?: unknown }>(request);
@@ -244,7 +244,7 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     }
     // Organizations (since 0.9.0): whether an address is free, as it is typed; making one, with the Teams plan's early access.
     case 'GET /api/orgs/address':
-      return json(await library(env).slugCheck(url.searchParams.get('slug') ?? ''));
+      return json(await library(env).slugCheck(user, url.searchParams.get('slug') ?? ''));
     case 'POST /api/orgs': {
       const { name, slug, colour } = await body<{ name?: unknown; slug?: unknown; colour?: unknown }>(request);
       return json(await library(env).makeOrg(user, { name: String(name ?? ''), slug: String(slug ?? ''), ...(typeof colour === 'string' ? { colour } : {}) }));
@@ -283,7 +283,7 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
       if (typeof name !== 'string') throw new Error('Send the key’s name as text.');
       const key = newKey();
       const chosen = isAiMode(mode) ? mode : readOnly === true ? 'read' : 'edit';
-      const made: AccessKey = await library(env).makeKey(user, name, chosen, await fingerprint(key), [me.name, me.login, ...(await library(env).peopleNames())]);
+      const made: AccessKey = await library(env).makeKey(user, name, chosen, await fingerprint(key));
       return json({ key: made, secret: key });
     }
     case 'POST /api/keys/delete': {
@@ -300,7 +300,7 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     case 'POST /api/agents/rename': {
       const { id, name } = await body<{ id?: unknown; name?: unknown }>(request);
       if (typeof name !== 'string') throw new Error('Send the new name as text.');
-      await library(env).renameConnection(user, String(id ?? ''), name, [me.name, me.login, ...(await library(env).peopleNames())]);
+      await library(env).renameConnection(user, String(id ?? ''), name);
       return json({ ok: true });
     }
     case 'GET /api/settings':
@@ -414,14 +414,12 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
     if (name !== undefined && typeof name !== 'string') throw new Error('Send the key’s name as text.');
     if (mode !== undefined && !isAiMode(mode)) throw new Error('Send the mode as edit, review or read.');
     const rooms = notebookIds(notebooks);
-    return json(
-      await library(env).changeOrgKey(user, id, key, { ...(name !== undefined ? { name } : {}), ...(mode !== undefined ? { mode } : {}), ...(rooms !== undefined ? { notebooks: rooms } : {}) }, [me.name, me.login, ...(await library(env).peopleNames())]),
-    );
+    return json(await library(env).changeOrgKey(user, id, key, { ...(name !== undefined ? { name } : {}), ...(mode !== undefined ? { mode } : {}), ...(rooms !== undefined ? { notebooks: rooms } : {}) }));
   }
   const org = /^\/api\/orgs\/([^/]+)(\/delete|\/audit|\/people|\/invites|\/link|\/leave|\/rules|\/ai|\/ais|\/instructions|\/keys)?$/.exec(path);
   if (org) {
     const id = decodeURIComponent(org[1]!);
-    if (method === 'GET' && org[2] === '/audit') return json({ entries: await library(env).auditLog(user, id) });
+    if (method === 'GET' && org[2] === '/audit') return json(await library(env).auditLog(user, id, beforeOf(url)));
     // People (since 0.9.1): who is in it, and for its Owners and Admins the invites waiting, each with its link.
     if (method === 'GET' && org[2] === '/people') {
       const { people, invites } = await library(env).orgPeople(user, id);
@@ -482,7 +480,7 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
       const rooms = notebookIds(notebooks);
       if (rooms === undefined) throw new Error('Send the notebooks as a list of IDs, or null for all of them.');
       const key = newKey();
-      const made = await library(env).makeOrgKey(user, id, { name, mode, notebooks: rooms }, await fingerprint(key), [me.name, me.login, ...(await library(env).peopleNames())]);
+      const made = await library(env).makeOrgKey(user, id, { name, mode, notebooks: rooms }, await fingerprint(key));
       return json({ key: made, secret: key });
     }
     // Its instructions for every notebook in it (since 0.11.0): everyone in it reads them; its Owners and Admins change them.
@@ -524,7 +522,7 @@ async function route(request: Request, url: URL, env: Served, { user, login }: S
  * (since 0.9.0): /api/n/<name>/… for the person's own, /api/o/<org>/n/<name>/… for an
  * organization's, or by its room, as links from before it moved do. The room hears its own name.
  */
-async function notebookCall(request: Request, path: string, env: Env, { opened, gone, deleted }: SessionCheck): Promise<Response> {
+async function notebookCall(request: Request, path: string, env: Env, { opened, gone, deleted }: SessionCheck, issued: number): Promise<Response> {
   const parsed = notebookPath(path);
   if (!parsed) return json({ error: 'Not found.' }, 404);
   // Someone who left the organization, or was removed, is told so (since 0.9.1); anyone else, of a notebook they can't see, nothing.
@@ -535,7 +533,7 @@ async function notebookCall(request: Request, path: string, env: Env, { opened, 
   const url = new URL(request.url);
   url.pathname = `/api/n/${encodeURIComponent(opened.room)}${parsed.rest}`;
   // The room hears who it is, their level there and whose commits need review from the Worker alone (since 0.10.0 the level, and since 0.13.0 the rule).
-  const answer = await env.NOTEBOOK.get(env.NOTEBOOK.idFromName(opened.room)).fetch(withPerson(new Request(url, request), opened.person, opened.level, opened.review));
+  const answer = await env.NOTEBOOK.get(env.NOTEBOOK.idFromName(opened.room)).fetch(withPerson(new Request(url, request), { person: opened.person, issued }, opened.level, opened.review));
   // The notebook's address now, so the app can put it in the address bar when it came by an older one (since 0.9.1).
   if (answer.status === 101 || opened.address === parsed.address) return answer;
   const moved = new Response(answer.body, answer);
@@ -675,6 +673,12 @@ export function notebookPath(path: string): { address: string; rest: string } | 
 
 function rest(parts: string[], from: number): string {
   return parts.length > from ? `/${parts.slice(from).join('/')}` : '';
+}
+
+/** The number a list's older page starts before (`?before=`), or undefined for its newest. */
+function beforeOf(url: URL): number | undefined {
+  const before = Number(url.searchParams.get('before') ?? '');
+  return Number.isSafeInteger(before) && before > 0 ? before : undefined;
 }
 
 /** The signed-in person as the library's live connection needs them: only their number counts there. */

@@ -14,7 +14,7 @@ export const buttonStyles = cva(
       variant: {
         primary: 'bg-brand text-white shadow-primary hover:bg-brand-strong',
         outline: 'border border-input bg-background text-foreground shadow-[0_1px_2px_rgb(27_24_38/5%)] hover:bg-muted',
-        soft: 'bg-brand-soft text-brand hover:bg-brand-tint',
+        soft: 'bg-brand-soft text-brand hover:bg-brand-tint hover:text-brand-strong',
         ghost: 'text-muted-foreground hover:bg-accent hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground',
         danger: 'bg-removed text-white hover:brightness-95',
         link: 'h-auto rounded-sm px-0 text-brand underline-offset-4 hover:underline',
@@ -32,7 +32,7 @@ export const buttonStyles = cva(
 
 /** A round button in a top bar, as Cloud Dock's. */
 export const ROUND_BUTTON =
-  'relative grid size-9 shrink-0 place-items-center rounded-full border border-border bg-background text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-muted aria-expanded:text-foreground aria-pressed:border-brand-tint aria-pressed:bg-brand-soft aria-pressed:text-brand touch:size-10';
+  'relative grid size-9 shrink-0 place-items-center rounded-full border border-border bg-background text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-muted aria-expanded:text-foreground aria-pressed:border-brand-tint aria-pressed:bg-brand-soft aria-pressed:text-brand touch:size-10 touch:tap';
 
 type Styles = VariantProps<typeof buttonStyles>;
 

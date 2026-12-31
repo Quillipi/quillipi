@@ -48,7 +48,10 @@ describe('where an AI stopped in a paragraph (0.13.1)', () => {
   /** Words with | where the cursor is. */
   const marked = (text: string, at: number | undefined) => (at === undefined ? undefined : `${text.slice(0, at)}|${text.slice(at)}`);
   const stopped = (before: string | undefined, after: string) => marked(after, stoppedAt(before === undefined ? undefined : p(before), p(after)));
-  const still = (before: string, after: string) => marked(after, stillAt(before.replace('|', ''), after, before.indexOf('|')));
+  const still = (before: string, after: string) => {
+    const at = before.indexOf('|');
+    return marked(after, stillAt(before.slice(0, at) + before.slice(at + 1), after, at));
+  };
 
   it('is after the last words it put in, or at the end when it put none in', () => {
     expect(stopped(undefined, 'Gyms pay monthly.')).toBe('Gyms pay monthly.|');

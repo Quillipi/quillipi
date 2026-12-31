@@ -10,10 +10,12 @@ import { Check, Copy, ExternalLink, LoaderCircle, Plus } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 // The copy's update check, word for word: the one file a newcomer adds by hand.
 import workflow from '../../../../deploy/.github/workflows/update.yml?raw';
+import { Said } from '../aloud';
 import { api } from '../api';
 import { ConnectAi } from '../components/ConnectAi';
 import { NewKey } from '../dialogs/NewKey';
 import { cn } from '../lib/cn';
+import { copy } from '../lib/copy';
 import type { GetStarted as Progress } from '../news';
 import { useShelf } from '../store';
 import { Button, ButtonLink } from '../ui/Button';
@@ -30,7 +32,7 @@ export function GetStarted({ progress, updates, firstAi, alone }: { progress: Pr
       key: 'updates',
       title: 'Turn on updates',
       done: progress.updates,
-      summary: `Updates are on. When a new Quillipi is out, an issue in ${updates.repository} says what's new.`,
+      summary: `Updates are on. When a new Quillipi is out, an issue in ${updates.repository} says what’s new.`,
       body: <TurnOnUpdates repository={updates.repository} />,
     });
   }
@@ -136,23 +138,23 @@ function TurnOnUpdates({ repository }: { repository: string }) {
           Add the file on GitHub <ExternalLink className="size-3.5" aria-hidden="true" />
         </ButtonLink>
         {waiting && (
-          <span className="flex items-center gap-1.5 text-[13px] text-muted-foreground" role="status">
+          <Said className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
             <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" /> Waiting for Cloudflare to deploy your commit…
-          </span>
+          </Said>
         )}
       </div>
       <p className="mt-3 text-[13.5px] leading-relaxed text-foreground/85 [&_b]:font-semibold [&_b]:text-foreground">
         GitHub opens with the file filled in. Press <b>Commit changes…</b>, then <b>Commit changes</b>. Cloudflare then deploys your Quillipi again, and in a minute or two this step ticks itself.
       </p>
       <details className="group mt-3 text-[13px] text-muted-foreground">
-        <summary className="w-fit cursor-pointer rounded-sm outline-none select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">GitHub says the page isn't found?</summary>
+        <summary className="w-fit cursor-pointer rounded-sm outline-none select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">GitHub says the page isn’t found?</summary>
         <div className="mt-2 leading-relaxed [&_b]:font-semibold [&_b]:text-foreground">
           <p>
             Your repository may have another name than <b>{repository}</b>. Open it on GitHub, choose <b>Add file</b>, then <b>Create new file</b>, and name it:
           </p>
           <CopyLine text={WORKFLOW_PATH} className="my-2" />
-          <p className="mb-2">Paste the file's text, then commit it.</p>
-          <CopyText text={workflow} label="Copy the file's text" />
+          <p className="mb-2">Paste the file’s text, then commit it.</p>
+          <CopyText text={workflow} label="Copy the file’s text" />
         </div>
       </details>
     </>
@@ -165,7 +167,7 @@ function CopyText({ text, label }: { text: string; label: string }) {
     <Button
       size="sm"
       onClick={() =>
-        void navigator.clipboard.writeText(text).then(() => {
+        void copy(text).then(() => {
           setCopied(true);
           setTimeout(() => setCopied(false), 1500);
         })

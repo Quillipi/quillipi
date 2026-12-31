@@ -8,6 +8,7 @@ import type { NotebookCard } from '@inklog/core';
 import { Check } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../api';
+import { chooseByKeys, tabStop } from '../lib/choose';
 import { cn } from '../lib/cn';
 import { inNotebook, navigate, notebookOf, parseRoute } from '../router';
 import { type Here, addressOf, placesToMove, spaceName } from '../spaces';
@@ -51,16 +52,17 @@ export function MoveNotebook({ card, onClose }: { card: NotebookCard; onClose():
     <Dialog title={`Move ${card.title}`} description="Choose where it lives." onClose={onClose}>
       {options.length ? (
         <>
-          <ul role="radiogroup" aria-label="Where it goes" className="flex flex-col gap-1.5">
-            {options.map((space) => {
+          <ul role="radiogroup" aria-label="Where it goes" onKeyDown={chooseByKeys} className="flex flex-col gap-1.5">
+            {options.map((space, index) => {
               const key = space.kind === 'org' ? space.org.id : 'mine';
               const picked = (chosen?.kind === 'org' ? chosen.org.id : chosen ? 'mine' : undefined) === key;
               return (
-                <li key={key}>
+                <li key={key} role="none">
                   <button
                     type="button"
                     role="radio"
                     aria-checked={picked}
+                    tabIndex={tabStop(picked || (!chosen && index === 0))}
                     onClick={() => setChosen(space)}
                     className={cn(
                       'flex min-h-14 w-full items-center gap-3 rounded-2xl border px-3 py-2 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',

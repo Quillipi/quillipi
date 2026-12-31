@@ -4,6 +4,71 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.14.0 (2026-12-30)
+
+**Ready for teams** (Teams, step T7): a security review, every call tried as every role and as a
+stranger, twenty people writing in one section at once, and an accessibility check, with what each of
+them found put right. Nothing to set up, and storage stays as it was, so going back to 0.13.1 still works.
+
+- **Someone you remove stays out.** With them end the invites they sent and the organization's invite
+  link, which they may have kept, and for 90 days no new link lets them back in: only an invite to their
+  GitHub username does. The dialog says so before you press Remove, and names the keys they made for the
+  organization, which go on working until you delete them. Making an Admin a Member ends the invites they
+  sent to Admins.
+- **Who is here stays between those who work together.** In a Quillipi with more than one organization, a
+  refusal, an address that is taken or a name an AI may not have could tell you that someone is in another
+  one. Now they tell of nobody you can't see.
+- **What is taken away is gone at once, always.** A page that opened in the very moment its person's access
+  changed could keep the access it opened with until it loaded again. Every live connection now asks again
+  as it opens, and one that was closed is nobody's.
+- **Every save is checked before it goes in**, as words are while they are typed. One made to break things,
+  or pasted from a page that imitates Quillipi's own, could stop a notebook from saving for everyone in it.
+  A section over 5 MB is refused in plain words.
+- **On a computer that several people use**, words a page couldn't save come back only for whoever wrote
+  them. When someone signs out, or someone else signs in, Quillipi's other tabs in that browser load again;
+  before, they went on as the person who had left.
+- **Who could read your own notebooks is said plainly.** In someone else's Quillipi, notebooks of your own
+  are shown to nobody else, but everything is kept in that person's Cloudflare and GitHub accounts, and
+  they can read it there. The page of an invite says so, as do your own empty Home there and Share.
+- **Connecting your AI to a team's notebooks takes one press.** The Agents page of an organization shows
+  the steps as long as you have no AI connected; before, it sent you on to the page of your own notebooks.
+  The pages you have open notice at once when it has connected.
+- **The audit log shows all of its 90 days**, 200 entries at a time, with **Show older**. It showed the
+  newest 200, and kept 5,000; it keeps 100,000.
+- **Twenty people in one section** write at the same time, each word on the others' pages about a fifth of a
+  second later and none of them lost. With that many, a page hardly kept up: its own code took 88 % of the
+  time, since it read the whole section again for every word that came in. Now it reads only the paragraph
+  that changed, and takes 31 %.
+- **Easier to read.** The faintest grey words, 3 to 1 against the page, are now 4.5 to 1, as WCAG asks. So
+  are the green, red and blue of changes, and an organization's colour is darkened behind its initials where
+  white couldn't be read on it. The edge of a box to type in shows clearly.
+- **Everything works from the keyboard**, drawings too: Tab goes from shape to shape, the arrow keys move
+  one, with Shift they resize it, Enter names it or, with the Arrow tool, joins it to another, and Delete
+  removes it. Every page begins with **Skip to the page**. In a row of tabs or choices the arrow keys go
+  along, and Alt+Shift+[ and ] move the open section among the others. When a dialog closes, the keyboard is
+  back where it was.
+- **A screen reader hears what the page shows**: each page by its name, an editor and each box in a checklist
+  by theirs, a drawing in words, who opened the notebook and who left it, when an AI changed the section you
+  are in, and when Quillipi can't be reached and is back. The browser's tab says which page it is, too:
+  "Q1 plan · Roadmap · Quillipi", so pages open side by side can be told apart. The colours to choose from
+  have names, where a screen reader read out "#2f5bd3".
+- **On a phone or tablet** every button answers a finger on 44 pixels, however small it is drawn.
+- **Fixed**:
+  - An image in a section that comes from a web address no longer stops the notebook's commits.
+  - A section that couldn't be written to disk no longer keeps the others from being saved.
+  - A double click on a shape in a drawing names it. In Chrome it did nothing.
+  - Once your commit is answered, History no longer says that it waits.
+  - The bell's hint no longer lies over the open Inbox, nor comes back when you close it.
+  - On a phone's Home, "Backed up to GitHub" is no longer cut, and on Agents "Connected 28d ago" no longer
+    runs into the button beside it.
+  - People says **Here now** of someone who has Quillipi open, where it could say "Active 24m ago".
+  - The page of a deleted organization has the bar on top with the bell, as every page has.
+  - The ten colours stand in one row when you make an organization, where the last one stood alone under them.
+  - On a notebook's overview, a folder's "2 items · 2 uncommitted" is no longer cut, and a long commit message
+    has the room it was meant to have. A screen reader hears the right name for each column on a phone.
+  - Letters that reach below the line, such as the g of "Writing", are no longer cut in the side panel, nor is
+    "This section" above the history.
+
 ## 0.13.1 (2026-12-27)
 
 **The Inbox** (Teams, step T6b): what concerns you, in one place. On top lies what waits for you, and

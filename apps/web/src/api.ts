@@ -7,7 +7,7 @@ import {
   type OrgAis,
   type OrgInstructions,
   type OrgKey,
-  type AuditEntry,
+  type AuditPage,
   type Block,
   type Caret,
   type CaretMessage,
@@ -282,7 +282,8 @@ export const api = {
   /** What an organization's Delete dialog says, and deleting it with its name typed, whatever it holds (since 0.10.3). */
   orgDeletePreview: (id: string) => request<OrgDeletePreview>(`/api/orgs/${encodeURIComponent(id)}/delete`),
   deleteOrg: (id: string, name: string) => post<DeletedItem>(`/api/orgs/${encodeURIComponent(id)}/delete`, { name }),
-  audit: (id: string) => request<{ entries: AuditEntry[] }>(`/api/orgs/${encodeURIComponent(id)}/audit`),
+  /** A page of its audit log, newest first: the newest, or those older than entry `before` (since 0.14.0). */
+  audit: (id: string, before?: number) => request<AuditPage>(`/api/orgs/${encodeURIComponent(id)}/audit${before === undefined ? '' : `?before=${before}`}`),
   // People (since 0.9.1)
   /** Who is in an organization, and for its Owners and Admins the invites waiting, each with its link. */
   people: (id: string) => request<OrgPeople>(`/api/orgs/${encodeURIComponent(id)}/people`),

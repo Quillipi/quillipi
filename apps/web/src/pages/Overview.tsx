@@ -20,10 +20,12 @@ import { Notice } from '../App';
 import { api } from '../api';
 import { Instructions } from '../dialogs/Instructions';
 import { blocksToDoc } from '../editor/convert';
-import { editorExtensions } from '../editor/schema';
+import { editorExtensions, namedAs } from '../editor/schema';
 import { follow } from '../frame/Rail';
 import { mayManage } from '../levels';
 import { cn } from '../lib/cn';
+import { copy } from '../lib/copy';
+import { goTo } from '../lib/way-back';
 import { useLive } from '../live-context';
 import { creditOf, listed } from '../makers';
 import { madeByAgent, plural } from '../news';
@@ -31,7 +33,9 @@ import { uncommittedIn } from '../review';
 import { href, navigate } from '../router';
 import { cardAt, placesToMove } from '../spaces';
 import { useApp, useLevel, useShelf, useWaitingForYou } from '../store';
+import { folderName } from '../tree/model';
 import { Button, ButtonLink, buttonStyles } from '../ui/Button';
+import { COLOUR_NAMES } from '../ui/Colours';
 import { Dialog } from '../ui/Dialog';
 import { AgentMark, Ago, BackupLine, Face, Pill, WetDot, Who } from '../ui/Marks';
 import { MenuButton } from '../ui/Menu';
@@ -198,15 +202,16 @@ export function Overview({ folder }: { folder: string }) {
 
       {instructing && <Instructions scope="notebook" onClose={() => setInstructing(false)} />}
       {colouring && (
-        <Dialog title="Colour" description="The notebook's colour is kept in the notebook itself, so everyone sees the same. Changing it is a commit." onClose={() => setColouring(false)}>
-          <div className="flex flex-wrap gap-2.5 pt-1">
+        <Dialog title="Colour" description="The notebook’s colour is kept in the notebook itself, so everyone sees the same. Changing it is a commit." onClose={() => setColouring(false)}>
+          <div className="grid w-fit grid-cols-5 gap-2.5 pt-1">
             {NOTEBOOK_COLOURS.map((option) => (
               <button
                 key={option}
                 type="button"
-                aria-label={`Colour ${option}`}
+                title={COLOUR_NAMES[option]}
+                aria-label={COLOUR_NAMES[option]}
                 aria-pressed={option === info.colour}
-                className="grid size-10 place-items-center rounded-full outline-none ring-offset-2 transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring aria-pressed:ring-2 aria-pressed:ring-foreground"
+                className="grid size-10 place-items-center rounded-full outline-none ring-offset-2 transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring aria-pressed:ring-2 aria-pressed:ring-foreground touch:size-11"
                 style={{ background: option }}
                 onClick={() => {
                   setColouring(false);
@@ -257,6 +262,15 @@ function EditableLine({
     }
   }, [editing, value]);
 
+  // Ended with a key, the box gives the keyboard to the line in its place; left another way, it is elsewhere already.
+  const line = useRef<HTMLButtonElement>(null);
+  const byKey = useRef(false);
+  useEffect(() => {
+    if (editing || !byKey.current) return;
+    byKey.current = false;
+    goTo(line.current);
+  }, [editing]);
+
   const finish = async (keep: boolean) => {
     if (done.current) return;
     done.current = true;
@@ -281,8 +295,10 @@ function EditableLine({
           onChange={(event) => setDraft(event.target.value)}
           onBlur={() => void finish(true)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter') void finish(true);
-            if (event.key === 'Escape') void finish(false);
+            if (event.key !== 'Enter' && event.key !== 'Escape') return;
+            event.preventDefault(); // or the line, which has the keyboard next, would hear it too, and open again
+            byKey.current = true;
+            void finish(event.key === 'Enter');
           }}
           className="-mx-2 w-[calc(100%+16px)] rounded-lg border border-brand bg-background px-2 py-0.5 text-foreground outline-none ring-[3px] ring-brand/15 [font:inherit] [letter-spacing:inherit]"
         />
@@ -292,11 +308,12 @@ function EditableLine({
   return (
     <Tag className={className}>
       <button
+        ref={line}
         type="button"
         title={`Edit ${label.toLowerCase()}`}
         onClick={() => setEditing(true)}
         className={cn(
-          '-mx-2 max-w-full rounded-lg px-2 py-0.5 text-left outline-none transition-colors [font:inherit] [letter-spacing:inherit] hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring',
+          '-mx-2 max-w-full rounded-lg px-2 py-0.5 touch:tap text-left outline-none transition-colors [font:inherit] [letter-spacing:inherit] hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring',
           !value && 'text-faint underline decoration-dotted underline-offset-4',
         )}
       >
@@ -366,7 +383,7 @@ function StatusBar({ info }: { info: RepoInfo }) {
 /** Where you are: the notebook, then the folders down to this one. */
 function Crumbs({ tree, folder, notebook, name }: { tree: TreeItem[]; folder: string; notebook: string; name: string }) {
   const parts = folder ? folder.split('/') : [];
-  const link = 'rounded-md px-1 py-0.5 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring';
+  const link = 'rounded-md px-1 py-0.5 touch:py-3 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring';
   const here = 'truncate px-1 font-medium text-foreground';
   return (
     <nav className="flex min-w-0 items-center gap-0.5 text-[14px]" aria-label="Where you are">
@@ -381,7 +398,7 @@ function Crumbs({ tree, folder, notebook, name }: { tree: TreeItem[]; folder: st
       )}
       {parts.map((_, index) => {
         const path = parts.slice(0, index + 1).join('/');
-        const label = folderLabel(tree, path);
+        const label = folderName(tree, path);
         return (
           <Fragment key={path}>
             <ChevronRight className="size-3.5 shrink-0 text-faint" aria-hidden="true" />
@@ -400,6 +417,14 @@ function Crumbs({ tree, folder, notebook, name }: { tree: TreeItem[]; folder: st
     </nav>
   );
 }
+
+/** The contents' columns: their names, for a screen reader, and how wide they are, which a fixed table takes from its first row (since 0.14.0). */
+const COLUMNS = [
+  ['Name', 'w-[36%] @max-2xl:w-auto'],
+  ['Last commit', '@max-2xl:hidden'],
+  ['By', 'w-[200px] @max-4xl:hidden'],
+  ['When', 'w-[92px]'],
+] as const;
 
 /**
  * What is at this level, like a repository's file list on GitHub: folders first, then sections,
@@ -426,12 +451,13 @@ function Contents({ items, folder, info, overview, notebook, colour, writes }: {
 
   return (
     <table className="w-full table-fixed border-collapse text-[13.5px]">
-      <thead className="sr-only">
+      <thead>
         <tr>
-          <th scope="col">Name</th>
-          <th scope="col">Last commit</th>
-          <th scope="col">By</th>
-          <th scope="col">When</th>
+          {COLUMNS.map(([name, width]) => (
+            <th key={name} scope="col" className={cn('p-0', width)}>
+              <span className="sr-only">{name}</span>
+            </th>
+          ))}
         </tr>
       </thead>
       <tbody>
@@ -454,7 +480,7 @@ function Contents({ items, folder, info, overview, notebook, colour, writes }: {
                   {wet > 0 && (
                     <span className="ml-2 inline-flex items-center gap-1 text-brand">
                       <WetDot /> {wet}
-                      <span className="@max-2xl:sr-only">uncommitted</span>
+                      <span className="@max-3xl:sr-only">uncommitted</span>
                     </span>
                   )}
                 </>
@@ -505,7 +531,7 @@ function Row({ to, icon, title, sub, last, none, info }: { to: string; icon: Rea
   const who = last ? creditOf(last, info.person.name).who : '';
   return (
     <tr className="group relative border-b border-border transition-colors last:border-b-0 hover:bg-surface">
-      <td className="w-[36%] py-2.5 pr-3 pl-4 @max-2xl:w-auto">
+      <td className="py-2.5 pr-3 pl-4">
         <span className="flex items-center gap-3">
           {icon}
           <span className="flex min-w-0 flex-col">
@@ -526,7 +552,7 @@ function Row({ to, icon, title, sub, last, none, info }: { to: string; icon: Rea
           <span className="text-faint">{none}</span>
         )}
       </td>
-      <td className="w-[200px] py-2.5 pr-3 @max-4xl:hidden">
+      <td className="py-2.5 pr-3 @max-4xl:hidden">
         {last && (
           <span className={cn('flex items-center gap-2', last.agent && 'text-agent')} title={last.coAgents?.length ? `Made by ${who}, with ${listed(last.coAgents)}` : undefined}>
             <Face name={last.agent ?? last.author} agent={Boolean(last.agent)} size={22} className="ring-0" />
@@ -534,7 +560,7 @@ function Row({ to, icon, title, sub, last, none, info }: { to: string; icon: Rea
           </span>
         )}
       </td>
-      <td className="w-[92px] py-2.5 pr-4 text-right text-[12.5px] whitespace-nowrap text-muted-foreground">{last && <Ago at={last.at} />}</td>
+      <td className="py-2.5 pr-4 text-right text-[12.5px] whitespace-nowrap text-muted-foreground">{last && <Ago at={last.at} />}</td>
     </tr>
   );
 }
@@ -578,7 +604,7 @@ export function CopyButton({ text, className }: { text: string; className?: stri
       variant="ghost"
       className={className}
       onClick={() =>
-        void navigator.clipboard.writeText(text).then(() => {
+        void copy(text).then(() => {
           setCopied(true);
           setTimeout(() => setCopied(false), 1500);
         })
@@ -620,15 +646,15 @@ function Readme({ info, notebook, writes }: { info: RepoInfo; notebook: string; 
           {writes ? <PencilLine className="size-3.5" aria-hidden="true" /> : <ArrowRight className="size-3.5" aria-hidden="true" />} {writes ? 'Edit' : 'Open'}
         </ButtonLink>
       </header>
-      <ReadOnly blocks={data.blocks} />
+      <ReadOnly title={title ?? id} blocks={data.blocks} />
     </section>
   );
 }
 
 /** Blocks shown with the editor's own schema, so they look exactly as they do in the editor, but can't be edited here. */
-function ReadOnly({ blocks }: { blocks: SectionData['blocks'] }) {
+function ReadOnly({ title, blocks }: { title: string; blocks: SectionData['blocks'] }) {
   const extensions = useMemo(editorExtensions, []);
-  const editor = useEditor({ extensions, editable: false, content: blocksToDoc(blocks), shouldRerenderOnTransaction: false });
+  const editor = useEditor({ extensions, editable: false, content: blocksToDoc(blocks), shouldRerenderOnTransaction: false, editorProps: namedAs(() => title) });
 
   useEffect(() => {
     if (editor && !editor.isDestroyed) editor.commands.setContent(blocksToDoc(blocks), { emitUpdate: false });
@@ -639,11 +665,4 @@ function ReadOnly({ blocks }: { blocks: SectionData['blocks'] }) {
 
 function countFolders(items: readonly TreeItem[]): number {
   return items.reduce((sum, item) => (typeof item === 'string' ? sum : sum + 1 + countFolders(item.items)), 0);
-}
-
-function folderLabel(tree: readonly TreeItem[], path: string): string {
-  const [first, ...rest] = path.split('/');
-  const found = tree.find((item) => typeof item !== 'string' && item.folder === first);
-  if (!found || typeof found === 'string') return path;
-  return rest.length ? folderLabel(found.items, rest.join('/')) : found.name;
 }

@@ -5,7 +5,10 @@
  * ink), so the first page a newcomer sees is already Quillipi.
  */
 import type { ConsentDescription } from '@cloudflare/workers-oauth-provider';
-import { AI_MODES, type InviteAs, LEVEL_WORDS, type Level, MODE_WORDS, orgInitials } from '@inklog/core';
+import { AI_MODES, type InviteAs, LEVEL_WORDS, type Level, MODE_WORDS, orgInitials, tileGround, whereKept } from '@inklog/core';
+
+/** Browsers reach this address over HTTPS alone for a year from each visit (since 0.14.0), as the app's files say too (apps/web/public/_headers). */
+const HTTPS_ONLY = 'max-age=31536000';
 
 /** Where GitHub serves people's pictures, which the invite page shows (since 0.9.1). */
 export const AVATARS = 'https://avatars.githubusercontent.com';
@@ -22,6 +25,8 @@ export function pageHeaders(headers = new Headers(), formTargets: string[] = [],
   const img = images.length ? `; img-src ${images.join(' ')}` : '';
   headers.set('content-security-policy', `default-src 'none'; style-src 'unsafe-inline'${img}; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`);
   headers.set('x-frame-options', 'DENY');
+  headers.set('x-content-type-options', 'nosniff');
+  headers.set('strict-transport-security', HTTPS_ONLY);
   // No address is sent to other sites. Within Quillipi it is, because a browser sends a form's Origin
   // only then: with no-referrer, Chrome sends "Origin: null", and the setup's forms check it.
   headers.set('referrer-policy', 'same-origin');
@@ -147,8 +152,8 @@ export interface InviteCard {
   owner: string;
   /** Who is signed in, if anyone. */
   you?: { id: string; login: string };
-  /** For a person's invite: the GitHub username it waits for. */
-  for?: string;
+  /** For a person's invite: the GitHub account it waits for, by its number and its username when invited. */
+  for?: { id: string; login: string };
   github: string;
 }
 
@@ -165,7 +170,8 @@ export interface InviteCard {
 export function invitePage(card: InviteCard): string {
   const org = escapeHtml(card.org.name);
   const guest = card.role === 'guest';
-  const theirs = Boolean(card.you && card.for && card.for.toLowerCase() === card.you.login.toLowerCase());
+  // By their account's number (since 0.14.0): a username changes hands when its account is renamed.
+  const theirs = Boolean(card.you && card.for?.id === card.you.id);
   // What the role gives, as Share and People say it (since 0.10.0, when each notebook says what Members get).
   const can =
     card.role === 'admin'
@@ -173,23 +179,21 @@ export function invitePage(card: InviteCard): string {
       : guest
         ? `you see only the notebooks shared with you in ${org}, and so do your AIs.`
         : `you can work in the notebooks open to everyone in ${org}, and in those shared with you, and so can your AIs.`;
-  const tile = `<span class="org-tile" style="background: linear-gradient(145deg, color-mix(in srgb, ${cssColour(card.org.colour)} 78%, white), ${cssColour(card.org.colour)})" aria-hidden="true">${escapeHtml(orgInitials(card.org.name))}</span>`;
+  const tile = `<span class="org-tile" style="background: ${tileGround(card.org.colour)}" aria-hidden="true">${escapeHtml(orgInitials(card.org.name))}</span>`;
   const as = card.role === 'admin' ? 'an <strong>Admin</strong>' : guest ? 'a <strong>Guest</strong>' : 'a <strong>Member</strong>';
   const lead = `<div class="invite">${tile}<p><strong>${escapeHtml(card.by)}</strong> invited you ${guest && theirs && card.notebooks?.length ? guestTo(card.notebooks, org) : `as ${as}`}: ${can}</p></div>`;
   // A Guest has no notebooks of their own here (since 0.10.2), so only where everything is kept.
-  const keep = guest
-    ? `<p class="note">Everything here is kept in ${escapeHtml(card.owner)}’s Cloudflare and GitHub.</p>`
-    : `<p class="note">Your own notebooks here stay yours: nobody in ${org} sees them. Everything here is kept in ${escapeHtml(card.owner)}’s Cloudflare and GitHub.</p>`;
+  const keep = `<p class="note">${guest ? '' : `Your own notebooks here stay yours: Quillipi shows them to nobody in ${org}. `}${escapeHtml(whereKept(card.owner))}</p>`;
   const signOut = (label: string, quiet = true) =>
     `<form method="post" action="/signout"><input type="hidden" name="next" value="${escapeHtml(card.action)}"><button type="submit"${quiet ? ' class="quiet"' : ''}>${label}</button></form>`;
   if (!card.you) {
     return page(
       `Join ${card.org.name}`,
       `${lead}
-      ${card.for ? `<p class="note">This invite is for the GitHub account <strong>@${escapeHtml(card.for)}</strong>.</p>` : ''}
+      ${card.for ? `<p class="note">This invite is for the GitHub account <strong>@${escapeHtml(card.for.login)}</strong>.</p>` : ''}
       <form method="post" action="/signin">
         <input type="hidden" name="next" value="${escapeHtml(card.action)}">
-        ${card.for ? `<input type="hidden" name="login" value="${escapeHtml(card.for)}">` : ''}
+        ${card.for ? `<input type="hidden" name="login" value="${escapeHtml(card.for.login)}">` : ''}
         <div class="actions"><button type="submit" class="primary">Continue with GitHub</button></div>
       </form>
       <p class="note">Signed in to GitHub as someone else? <a href="${escapeHtml(new URL('/logout', card.github).href)}">Sign out of GitHub</a> first.</p>
@@ -198,11 +202,16 @@ export function invitePage(card: InviteCard): string {
   }
   // Their GitHub picture over their initial, which shows when the picture can't load: a page with no script can't swap a broken image.
   const face = `<span class="avatar" aria-hidden="true">${escapeHtml(card.you.login.charAt(0).toUpperCase() || '?')}<span style="background-image: url('${AVATARS}/u/${encodeURIComponent(card.you.id)}?s=64&amp;v=4')"></span></span>`;
-  if (card.for && card.for.toLowerCase() !== card.you.login.toLowerCase()) {
+  if (card.for && !theirs) {
+    const [to, you] = [escapeHtml(card.for.login), escapeHtml(card.you.login)];
+    const why =
+      to.toLowerCase() === you.toLowerCase()
+        ? `This invite is for another GitHub account, which was called <strong>@${to}</strong> when it was sent. Ask ${escapeHtml(card.by)} to invite you again.`
+        : `This invite is for <strong>@${to}</strong>, and you’re signed in as <strong>@${you}</strong>. Sign in with @${to} to join.`;
     return page(
       `Join ${card.org.name}`,
       `${lead}
-      <div class="problem" role="alert"><p>This invite is for <strong>@${escapeHtml(card.for)}</strong>, and you’re signed in as <strong>@${escapeHtml(card.you.login)}</strong>. Sign in with @${escapeHtml(card.for)} to join.</p></div>
+      <div class="problem" role="alert"><p>${why}</p></div>
       <div class="actions"><a href="${escapeHtml(new URL('/logout', card.github).href)}">Use another GitHub account</a>${signOut('Sign out of Quillipi', false)}</div>`,
     );
   }
@@ -240,11 +249,6 @@ export function invitesPage(invites: readonly { org: string; by: string; href: s
     `<p>These organizations invited you. Open one to join it.</p>
     <div class="actions stack">${invites.map((invite) => `<a href="${escapeHtml(invite.href)}">${escapeHtml(invite.org)} <span class="muted">${invite.guest ? 'as a Guest, ' : ''}from ${escapeHtml(invite.by)}</span></a>`).join('')}</div>`,
   );
-}
-
-/** A colour for a style attribute: only #rrggbb, as Quillipi keeps colours, else its violet. */
-function cssColour(colour: string): string {
-  return /^#[0-9a-fA-F]{6}$/.test(colour) ? colour : '#7350f2';
 }
 
 // The first-time setup -------------------------------------------------------------------------
@@ -368,7 +372,7 @@ export function setupPage(view: SetupView): string {
   return page(
     'Set up your Quillipi',
     `<p class="lead">For the GitHub account <strong>${owner}</strong> · about 3 minutes</p>
-    <p class="owner">That is the GitHub username given when this Quillipi was deployed (<code>GITHUB_USER_LOGIN</code>). Only that account can finish the setup and use this Quillipi. Not yours? Change it in your Quillipi’s <code>wrangler.jsonc</code> and deploy again.</p>
+    <p class="owner">That is the GitHub username given when this Quillipi was deployed (<code>GITHUB_USER_LOGIN</code>). Only that account can finish the setup, and this Quillipi is then theirs: they invite everyone else. Not yours? Change it in your Quillipi’s <code>wrangler.jsonc</code> and deploy again.</p>
     <ol class="steps">${list}</ol>
     <div class="foot">
       <p>${LOCK}<span>Your keys stay in your Cloudflare account and on GitHub. Nothing is sent anywhere else.</span></p>
@@ -426,7 +430,7 @@ function page(title: string, body: string, { wide = false } = {}): string {
 <meta name="theme-color" content="#edecf2">
 <title>${heading}</title>
 <style>
-  :root { --desk: #edecf2; --paper: #ffffff; --surface: #f6f5fa; --ink: #1b1826; --muted: #6c6980; --faint: #9390a6; --line: #eceaf2; --line-strong: #dcd9e6; --accent: #7350f2; --accent-strong: #6340e6; --accent-soft: #f4f1fe; --on-accent: #ffffff; --warning: #a5590b; --problem: #b42318; --problem-soft: #fef1f0; }
+  :root { --desk: #edecf2; --paper: #ffffff; --surface: #f6f5fa; --ink: #1b1826; --muted: #6a677d; --faint: #6e6b82; --line: #eceaf2; --line-strong: #dcd9e6; --field: #8a879d; --accent: #7350f2; --accent-strong: #6340e6; --accent-soft: #f4f1fe; --on-accent: #ffffff; --warning: #a5590b; --problem: #b42318; --problem-soft: #fef1f0; }
   * { box-sizing: border-box; }
   body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); background: var(--desk); color: var(--ink); font: 15px/1.55 system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; -webkit-font-smoothing: antialiased; }
   main { width: min(${wide ? 560 : 420}px, 100%); margin: 24px 0; padding: 32px; background: var(--paper); border-radius: 24px; box-shadow: 0 18px 50px -12px rgb(27 24 38 / 22%), 0 0 0 1px rgb(27 24 38 / 6%); }
@@ -479,12 +483,13 @@ function page(title: string, body: string, { wide = false } = {}): string {
   .field label { display: block; font-size: 0.875rem; font-weight: 600; margin-bottom: 6px; }
   .row { display: flex; gap: 8px; }
   .row button { flex: none; }
-  input { flex: 1; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 12px; font: inherit; font-size: 16px; color: var(--ink); background: var(--paper); }
+  input { flex: 1; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--field); border-radius: 12px; font: inherit; font-size: 16px; color: var(--ink); background: var(--paper); }
   input::placeholder { color: var(--faint); }
   .problem { margin: 14px 0 0; padding: 12px 14px; border-radius: 12px; background: var(--problem-soft); color: var(--problem); font-size: 0.875rem; border: 1px solid rgb(180 35 24 / 14%); }
   .problem p { margin: 0; }
   .problem .actions { margin-top: 10px; }
   .problem .actions a, .problem button { min-height: 40px; flex: none; }
+  @media (pointer: coarse) { button.quiet, .problem .actions a, .problem button { min-height: 44px; } }
   .foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 4px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.8125rem; }
   .foot p { display: flex; gap: 8px; align-items: flex-start; margin: 0; }
   .foot svg { flex: none; margin-top: 2px; }
@@ -494,7 +499,7 @@ function page(title: string, body: string, { wide = false } = {}): string {
   .org-tile { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 13px; color: #fff; font-weight: 650; font-size: 17px; letter-spacing: -0.02em; box-shadow: inset 0 1px 0 rgb(255 255 255 / 28%), 0 1px 2px rgb(27 24 38 / 18%); }
   .account { display: flex; align-items: center; gap: 10px; margin-top: 18px; padding: 10px 12px; border-radius: 12px; background: var(--surface); font-size: 0.9375rem; }
   .account form { display: contents; }
-  .avatar { position: relative; flex: none; display: grid; place-items: center; width: 32px; height: 32px; overflow: hidden; border-radius: 50%; background: linear-gradient(135deg, #b9a8f5, #7c5cf5); color: #fff; font-weight: 600; font-size: 13px; }
+  .avatar { position: relative; flex: none; display: grid; place-items: center; width: 32px; height: 32px; overflow: hidden; border-radius: 50%; background: linear-gradient(135deg, #8468ec, #5f3ce0); color: #fff; font-weight: 600; font-size: 13px; }
   .avatar span { position: absolute; inset: 0; background-position: center; background-size: cover; }
   .grow { flex: 1; }
   .actions.stack { flex-direction: column; }

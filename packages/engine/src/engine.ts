@@ -32,6 +32,7 @@ import {
   MAX_NOTEBOOK_TITLE,
   aboutLine,
   isNotebookColour,
+  isNotebookPath,
   notebookTitle,
   type Maker,
   type NotebookMeta,
@@ -649,6 +650,8 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
   /** Each section's blocks with the commit that last changed them, while the last commit is the same (since 0.7.3). */
   private blamed = new Map<string, { head: string; found: Map<string, CommitSummary> }>();
   private writeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Sections whose last write failed, which every flush tries again (since 0.14.0). */
+  private readonly unwritten = new Set<string>();
   private repoTimer?: ReturnType<typeof setTimeout>;
   /** Each AI's latest call, by its connection's maker key, for who is working here now. */
   private agentsSeen = new Map<string, { name: string; at: number }>();
@@ -3101,7 +3104,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
           return [`${person} approved your commit "${firstLine(message)}"${number ? `: it went in as #${number}` : ''}.`];
         }
         case 'sent-back': {
-          const said = note.replace(/\s*\n\s*/g, ' ');
+          const said = note.split('\n').map((line) => line.trim()).filter(Boolean).join(' ');
           return [`${person} sent back your commit "${firstLine(message)}"${said ? `: "${said}"` : ' without a note.'} ${out ? 'Its changes are out of the text again.' : 'Its changes are uncommitted again; fix them and commit again.'}`];
         }
         case 'taken-back':
@@ -4546,16 +4549,35 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
 
   private async writeSection(id: string): Promise<void> {
     this.writeTimers.delete(id);
+    this.unwritten.delete(id);
     const section = this.sections.get(id);
     const rel = this.files.get(id);
     if (!section || !rel) return;
-    for (const [file, content] of sectionFiles(rel, section.blocks, section.frontMatter)) {
-      if (this.written.get(file) === content) continue;
-      this.written.set(file, content);
-      await this.repo.write(file, content);
+    try {
+      for (const [file, content] of sectionFiles(rel, section.blocks, section.frontMatter)) await this.writeFile(file, content);
+    } catch (error) {
+      this.unwritten.add(id);
+      throw error;
     }
     this.onDisk.set(id, section.blocks);
     await this.removeUnusedCanvasFiles();
+  }
+
+  /**
+   * Writes a file unless it is as it was last written. It is noted first, so the watcher's word of it
+   * is taken as Quillipi's own doing, and the note is taken back when the file couldn't be written.
+   */
+  private async writeFile(file: string, content: string): Promise<void> {
+    const before = this.written.get(file);
+    if (before === content) return;
+    this.written.set(file, content);
+    try {
+      await this.repo.write(file, content);
+    } catch (error) {
+      if (before === undefined) this.written.delete(file);
+      else this.written.set(file, before);
+      throw error;
+    }
   }
 
   private async removeUnusedCanvasFiles(): Promise<void> {
@@ -4593,10 +4615,7 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
 
   /** Writes inklog.json when the tree differs from what is on disk. */
   private async writeMeta(): Promise<void> {
-    const meta = metaFile(this.notebook, this.tree);
-    if (this.written.get(LAYOUT.meta) === meta) return;
-    this.written.set(LAYOUT.meta, meta);
-    await this.repo.write(LAYOUT.meta, meta);
+    await this.writeFile(LAYOUT.meta, metaFile(this.notebook, this.tree));
   }
 
   /** Saves local state and tells listeners once things settle, at most every 200 ms. */
@@ -4639,17 +4658,23 @@ export class Engine extends Emitter<{ section: [SectionEvent]; repo: []; answere
     return saved;
   }
 
-  /** Writes everything still waiting. Call before the process exits. */
+  /**
+   * Writes everything still waiting. Call before the process exits. A section that can't be written
+   * doesn't keep the others from being saved (since 0.14.0): it is told of when they are, and tried
+   * again the next time.
+   */
   async flush(): Promise<void> {
-    const ids = [...this.writeTimers.keys()];
+    const ids = new Set([...this.unwritten, ...this.writeTimers.keys()]);
     for (const id of ids) clearTimeout(this.writeTimers.get(id));
-    for (const id of ids) await this.writeSection(id);
+    const failed: unknown[] = [];
+    for (const id of ids) await this.writeSection(id).catch((error: unknown) => failed.push(error));
     const waiting = this.repoTimer !== undefined;
     clearTimeout(this.repoTimer);
     this.repoTimer = undefined;
     await this.saveState();
     // Open editors still hear about it; in the cloud a room flushes after every call, before the timer would.
     if (waiting) this.emit('repo');
+    if (failed.length) throw failed[0];
   }
 
   private blocksAtHead(id: string): Block[] {
@@ -5002,10 +5027,19 @@ function parseCanvasFile(json: string | undefined): CanvasElement[] {
   }
 }
 
-/** Repo files a block depends on: image files, including images inside canvases. */
+/** A picture somebody put in the notebook, and not one of the files Quillipi writes itself. */
+function isPicture(src: string | undefined): src is string {
+  return src !== undefined && isNotebookPath(src) && /\.(png|jpe?g|gif|webp|svg)$/i.test(src) && !src.startsWith(`${LAYOUT.canvas}/`);
+}
+
+/**
+ * The picture files a block needs beside it in a commit, including those inside a drawing. An image
+ * may also name a web address, or in a notebook written elsewhere a file outside it, which no commit
+ * can hold: before 0.14.0 one such image stopped every commit.
+ */
 function assetsOf(block: Block): string[] {
-  if (block.type === 'image' && block.attrs?.src) return [block.attrs.src];
-  if (block.type === 'canvas') return (block.attrs?.elements ?? []).flatMap((element) => (element.kind === 'image' ? [element.src] : []));
+  if (block.type === 'image') return [block.attrs?.src].filter(isPicture);
+  if (block.type === 'canvas') return (block.attrs?.elements ?? []).map((element) => (element.kind === 'image' ? element.src : undefined)).filter(isPicture);
   return [];
 }
 

@@ -59,7 +59,7 @@ describe('whose commits need review in a notebook', () => {
     library.setReview(OWNER, roadmap.id, 'everyone');
     expect(library.setReview(OWNER, roadmap.id, null)).not.toHaveProperty('review');
     expect(library.route('acme/roadmap', false, claude)).not.toHaveProperty('review');
-    expect(library.auditLog(OWNER, org.id).filter((entry) => entry.what === 'notebook review rule').map(({ name, was, now }) => `${name}: ${was} → ${now}`)).toEqual(['Roadmap: everyone → none', 'Roadmap: ais → everyone', 'Roadmap: none → ais']);
+    expect(library.auditLog(OWNER, org.id).entries.filter((entry) => entry.what === 'notebook review rule').map(({ name, was, now }) => `${name}: ${was} → ${now}`)).toEqual(['Roadmap: everyone → none', 'Roadmap: ais → everyone', 'Roadmap: none → ais']);
     expect(() => library.setReview(OWNER, roadmap.id, 'some' as never)).toThrow('Choose whose commits need review: AIs’, everyone’s, or nobody’s.');
     expect(() => library.setReview(PRIYA.id, diary.id, 'everyone')).toThrow('A notebook of your own is yours alone, so there is nobody else to review it. Its rule for AIs can have their commits wait for you.');
     expect(() => library.setReview('4242', roadmap.id, 'ais')).toThrow(`No notebook "${roadmap.id}".`);
@@ -81,12 +81,12 @@ describe('whose commits need review in a notebook', () => {
     library.reviewed(roadmap.id, OWNER, { id: 'r7k2qb', how: 'sent-back', message: 'Rewrite the FAQ', by: 'Priya Shah', note: `Use rupees, not dollars. ${'And why. '.repeat(60)}` });
     library.reviewed(diary.id, PRIYA.id, { id: 'r7k2qc', how: 'approved', message: 'Mine', by: 'Claude via claude.ai (Priya Shah)', number: 2 });
     library.reviewed('no-such-room', OWNER, { id: 'r7k2qd', how: 'approved', message: 'Gone', by: 'Priya Shah', number: 2 });
-    const [back, approved] = library.auditLog(OWNER, org.id);
+    const [back, approved] = library.auditLog(OWNER, org.id).entries;
     expect(approved).toMatchObject({ what: 'commit approved', name: 'Roadmap', who: { kind: 'person', id: OWNER, name: 'The Octocat' }, commit: { message: 'Set the Team price', by: 'Claude via claude.ai (Priya Shah)', number: 12 } });
     expect(back).toMatchObject({ what: 'commit sent back', name: 'Roadmap', commit: { message: 'Rewrite the FAQ', by: 'Priya Shah' } });
     expect(back!.commit!.note).toMatch(/^Use rupees, not dollars\. And why\. .*…$/);
     expect(back!.commit!.note!.length).toBeLessThanOrEqual(200);
-    expect(library.auditLog(OWNER, org.id).some((entry) => entry.commit?.message === 'Mine')).toBe(false);
+    expect(library.auditLog(OWNER, org.id).entries.some((entry) => entry.commit?.message === 'Mine')).toBe(false);
   });
 });
 
@@ -95,10 +95,10 @@ describe('the rule on its way to a room', () => {
 
   it('is the Worker’s to say: whatever a browser sent is replaced, and a rule the room can’t read has every commit wait', () => {
     const sent = new Request(at, { method: 'POST', headers: { [REVIEW_HEADER]: 'none' } });
-    expect(reviewFrom(withPerson(sent, PRIYA as never, 'edit', 'everyone'))).toBe('everyone');
-    expect(reviewFrom(withPerson(sent, PRIYA as never, 'edit', 'ais'))).toBe('ais');
-    expect(reviewFrom(withPerson(new Request(at, { headers: { [REVIEW_HEADER]: 'everyone' } }), PRIYA as never, 'edit'))).toBeUndefined();
-    expect(withPerson(sent, PRIYA as never).headers.has(REVIEW_HEADER)).toBe(false);
+    expect(reviewFrom(withPerson(sent, { person: PRIYA as never, issued: Date.now() }, 'edit', 'everyone'))).toBe('everyone');
+    expect(reviewFrom(withPerson(sent, { person: PRIYA as never, issued: Date.now() }, 'edit', 'ais'))).toBe('ais');
+    expect(reviewFrom(withPerson(new Request(at, { headers: { [REVIEW_HEADER]: 'everyone' } }), { person: PRIYA as never, issued: Date.now() }, 'edit'))).toBeUndefined();
+    expect(withPerson(sent, { person: PRIYA as never, issued: Date.now() }).headers.has(REVIEW_HEADER)).toBe(false);
     expect(reviewFrom(new Request(at))).toBe('everyone');
     expect(reviewFrom(new Request(at, { headers: { [REVIEW_HEADER]: 'sometimes' } }))).toBe('everyone');
   });
@@ -172,7 +172,7 @@ describe('a review, through the Worker', () => {
     const { commits, waiting: left } = (await get(priya, 'repo')) as { commits: { message: string; reviewedBy?: string }[]; waiting?: unknown[] };
     expect(left ?? []).toEqual([]);
     expect(commits[0]).toMatchObject({ message: 'Set the date', author: 'Priya Shah', reviewedBy: 'Ravi Rao' });
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ what: 'commit approved', name: 'Roadmap', who: { kind: 'person', id: RAVI.id }, commit: { message: 'Set the date', by: 'Claude via claude.ai (Priya Shah)', number: 3 } });
+    expect(library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ what: 'commit approved', name: 'Roadmap', who: { kind: 'person', id: RAVI.id }, commit: { message: 'Set the date', by: 'Claude via claude.ai (Priya Shah)', number: 3 } });
   });
 
   it('has everyone’s commit wait but a reviewer’s, and sends it back with a note its writer, or their AI, reads next', async () => {
@@ -196,7 +196,7 @@ describe('a review, through the Worker', () => {
     expect((await get(priya, 'repo')) as { sentBack?: unknown[] }).toMatchObject({ sentBack: [{ message: 'Set the Team price', note: 'Use rupees, not dollars.', from: { name: 'Ravi Rao' } }] });
     // Taking back one's own is nobody's answer, so the log says nothing of it.
     expect((await post(priya, `${at}/review`, { id: mine.id, version: mine.version, answer: 'take-back' })).status).toBe(200);
-    expect(library.auditLog(OWNER, org.id).filter((entry) => entry.commit).map(({ what, commit }) => [what, commit!.message, commit!.note])).toEqual([['commit sent back', 'Set the Team price', 'Use rupees, not dollars.']]);
+    expect(library.auditLog(OWNER, org.id).entries.filter((entry) => entry.commit).map(({ what, commit }) => [what, commit!.message, commit!.note])).toEqual([['commit sent back', 'Set the Team price', 'Use rupees, not dollars.']]);
   });
 
   it('lets commits in again once the rule is gone, and what waited still waits for a person’s answer', async () => {

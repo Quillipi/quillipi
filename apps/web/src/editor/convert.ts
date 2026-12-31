@@ -4,7 +4,7 @@
  */
 import { type Block, type Mark, type Run, newId, parseInline, sameBlocks, serializeInline } from '@inklog/core';
 import type { Editor, JSONContent } from '@tiptap/core';
-import type { Node as PMNode } from '@tiptap/pm/model';
+import { Fragment, type Node as PMNode } from '@tiptap/pm/model';
 import type { Transaction } from '@tiptap/pm/state';
 
 const MARKS: readonly Mark[] = ['bold', 'italic', 'strike', 'highlight', 'code'];
@@ -65,9 +65,21 @@ function inlineContent(markdown: string): JSONContent[] {
   });
 }
 
+/**
+ * The block each node was read as. A node never changes, an edit makes a new one, so each paragraph
+ * is read once however often the page is (since 0.14.0): with 20 people typing in one section, reading
+ * all of it again for every word that came in kept the page busy most of the time. No code changes a
+ * block in place, so everyone who asks for it gets the same one.
+ */
+const blockOf = new WeakMap<PMNode, Block>();
+
 export function docToBlocks(doc: PMNode): Block[] {
   const blocks: Block[] = [];
-  doc.forEach((node) => blocks.push(nodeToBlock(node)));
+  doc.forEach((node) => {
+    const block = blockOf.get(node) ?? nodeToBlock(node);
+    blockOf.set(node, block);
+    blocks.push(block);
+  });
   return blocks;
 }
 
@@ -138,8 +150,11 @@ export function heedCursor(): void {
 export function showBlocks(editor: Editor, target: readonly Block[], { fromElsewhere }: { fromElsewhere: boolean }): void {
   if (fromElsewhere) heedCursor();
   const doc = editor.state.doc;
-  if (sameBlocks(docToBlocks(doc), target)) return;
-  const next = editor.schema.nodeFromJSON(blocksToDoc(target));
+  const shown = docToBlocks(doc);
+  if (sameBlocks(shown, target)) return;
+  // A block that is on the page already keeps its node, so only what is new is made (since 0.14.0).
+  const nodes = new Map(shown.map((block, at) => [block, doc.child(at)]));
+  const next = target.length ? doc.copy(Fragment.from(target.map((block) => nodes.get(block) ?? editor.schema.nodeFromJSON(blockToNode(block))))) : editor.schema.nodeFromJSON(blocksToDoc(target));
   const start = doc.content.findDiffStart(next.content);
   if (start === null) return;
   let { a: endDoc, b: endNext } = doc.content.findDiffEnd(next.content)!;

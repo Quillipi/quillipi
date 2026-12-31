@@ -91,7 +91,7 @@ describe('connections in the library', () => {
     const { library: shelf, clock } = library();
     shelf.signedIn(chatgpt, 'web', [chatgpt.client]);
     const codex = shelf.signedIn({ person: OWNER, client: 'https://chatgpt.com/oauth/codex/client.json', app: 'Codex' }, 'computer', []);
-    shelf.renameConnection(OWNER, codex.id, 'Codex · laptop', ['The Octocat', 'OctoCat']);
+    shelf.renameConnection(OWNER, codex.id, 'Codex · laptop');
     clock.now += 60_000;
     shelf.actorFor(chatgpt);
     // A grant from before 0.6.0, whose app hasn't called since, gets its connection now, under its grant's name.
@@ -123,13 +123,13 @@ describe('connections in the library', () => {
     const people = ['The Octocat', 'OctoCat', undefined];
     const { connection } = shelf.actorFor(chatgpt);
     shelf.actorFor({ person: OWNER, client: 'claude', app: 'Claude via claude.ai' });
-    expect(shelf.renameConnection(OWNER, connection, '  ChatGPT\n at   work ', people)).toMatchObject({ label: 'ChatGPT at work' });
+    expect(shelf.renameConnection(OWNER, connection, '  ChatGPT\n at   work ')).toMatchObject({ label: 'ChatGPT at work' });
     expect(shelf.actorFor(chatgpt).agent).toBe('ChatGPT at work');
-    expect(() => shelf.renameConnection(OWNER, connection, 'octocat', people)).toThrow('“octocat” is a person’s name.');
-    expect(() => shelf.renameConnection(OWNER, connection, 'claude VIA claude.ai', people)).toThrow('Another AI is already called “Claude via claude.ai”.');
-    expect(() => shelf.renameConnection(OWNER, connection, '  ', people)).toThrow('Give it a name.');
-    expect(() => shelf.renameConnection(OWNER, connection, 'x'.repeat(61), people)).toThrow('at most 60 characters');
-    expect(() => shelf.renameConnection('9001', connection, 'Mine', people)).toThrow('That AI isn’t connected any more.');
+    expect(() => shelf.renameConnection(OWNER, connection, 'octocat')).toThrow('“octocat” is a person’s name.');
+    expect(() => shelf.renameConnection(OWNER, connection, 'claude VIA claude.ai')).toThrow('Another AI is already called “Claude via claude.ai”.');
+    expect(() => shelf.renameConnection(OWNER, connection, '  ')).toThrow('Give it a name.');
+    expect(() => shelf.renameConnection(OWNER, connection, 'x'.repeat(61))).toThrow('at most 60 characters');
+    expect(() => shelf.renameConnection('9001', connection, 'Mine')).toThrow('That AI isn’t connected any more.');
   });
 
   it('names the caller in the same call that finds the notebook', async () => {

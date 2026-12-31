@@ -10,10 +10,11 @@
  */
 import { type Block, type Conflict, type ConflictDetails, type Hold, type PendingChange, diffBlocks, diffCanvas, mergeBlockKeeping, plainText, firstLine, removalKey, wordDiff } from '@inklog/core';
 import type { Editor } from '@tiptap/core';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { api, untilAnswered } from '../api';
 import { follow } from '../frame/Rail';
 import { clipLabel, keptWords, withBlock } from '../kept';
+import { goTo, useWayBack } from '../lib/way-back';
 import { aiNames, lastAi, listed, madeBy } from '../makers';
 import { holdSentence, holdWords, holdsNow, nextHoldEnd } from '../news';
 import { href } from '../router';
@@ -141,7 +142,7 @@ export function Margin({ editor, base, section, pending, conflicts = [], holds =
             type="button"
             className={classes}
             style={{ top: mark.top, height: mark.height }}
-            aria-label={`${KIND_NAMES[mark.kind]}${ais.length ? ` by ${listed(ais)}` : ''}: show the change`}
+            aria-label={`${KIND_NAMES[mark.kind]}${ais.length ? ` by ${listed(ais)}` : ''}: “${firstLine(describe(mark.blocks[0]!), 40)}”. Show the change`}
             aria-expanded={openKey === mark.key}
             onClick={() => setOpenKey(openKey === mark.key ? undefined : mark.key)}
           />
@@ -151,6 +152,7 @@ export function Margin({ editor, base, section, pending, conflicts = [], holds =
       {openHold && <HoldCard hold={openHold.hold} top={openHold.top} onClose={() => setOpenKey(undefined)} />}
       {open && (
         <ChangeCard
+          key={open.key}
           mark={open}
           before={base}
           keys={keysOf(open)}
@@ -164,6 +166,46 @@ export function Margin({ editor, base, section, pending, conflicts = [], holds =
           onClose={() => setOpenKey(undefined)}
         />
       )}
+    </div>
+  );
+}
+
+/**
+ * The card that a mark, a clip or a ⏸ opens beside the text. It has the keyboard as it opens, and what
+ * opened it has it again when the card closes, by Escape too (since 0.14.0).
+ */
+function Card({ label, top, className = '', heading, onClose, children }: { label: string; top: number; className?: string; heading: ReactNode; onClose(): void; children: ReactNode }) {
+  const card = useRef<HTMLDivElement>(null);
+  const goBack = useWayBack();
+  useEffect(() => {
+    const element = card.current;
+    goTo(element);
+    return () => {
+      // Not when you went on to the text yourself while it was open.
+      if (document.activeElement === document.body || element?.contains(document.activeElement)) goBack();
+    };
+  }, []);
+  return (
+    <div
+      ref={card}
+      tabIndex={-1}
+      className={`change-card ${className}`}
+      role="dialog"
+      aria-label={label}
+      style={{ top: Math.max(0, top - 8) }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        onClose();
+      }}
+    >
+      <header>
+        {heading}
+        <button type="button" className="icon" aria-label="Close" onClick={onClose}>
+          ×
+        </button>
+      </header>
+      {children}
     </div>
   );
 }
@@ -221,30 +263,32 @@ function ClipIcon() {
   );
 }
 
+/** The card a ⏸ opens: until when the paragraph is held for AIs, and why. */
+function HoldCard({ hold, top, onClose }: { hold: Hold; top: number; onClose(): void }) {
+  const words = holdWords(hold);
+  return (
+    <Card
+      label={words.title}
+      top={top}
+      className="hold-card"
+      onClose={onClose}
+      heading={
+        <strong className="by-agent-label hold-title">
+          <PauseIcon />
+          {words.title}
+        </strong>
+      }
+    >
+      <p>{words.line}</p>
+    </Card>
+  );
+}
+
 /**
  * A kept version's card: the difference between the page and the kept version, then what can be
  * done with it. Use, Merge, Put it back and Delete it change the page as the person's own edits, so
  * Ctrl+Z undoes them; then the version is no longer kept.
  */
-/** The card a ⏸ opens: until when the paragraph is held for AIs, and why. */
-function HoldCard({ hold, top, onClose }: { hold: Hold; top: number; onClose(): void }) {
-  const words = holdWords(hold);
-  return (
-    <div className="change-card hold-card" role="dialog" aria-label={words.title} style={{ top: Math.max(0, top - 8) }}>
-      <header>
-        <strong className="by-agent-label hold-title">
-          <PauseIcon />
-          {words.title}
-        </strong>
-        <button type="button" className="icon" aria-label="Close" onClick={onClose}>
-          ×
-        </button>
-      </header>
-      <p>{words.line}</p>
-    </div>
-  );
-}
-
 function KeptCard({ clip, editor, onClose }: { clip: Extract<Clip, { conflict: Conflict }>; editor: Editor; onClose(): void }) {
   const { conflict } = clip;
   const [details, setDetails] = useState<ConflictDetails>();
@@ -270,16 +314,18 @@ function KeptCard({ clip, editor, onClose }: { clip: Extract<Clip, { conflict: C
   };
 
   return (
-    <div className="change-card kept-card" role="dialog" aria-label={words?.title ?? 'Kept version'} style={{ top: Math.max(0, clip.top - 8) }}>
-      <header>
+    <Card
+      label={words?.title ?? 'Kept version'}
+      top={clip.top}
+      className="kept-card"
+      onClose={onClose}
+      heading={
         <strong className={conflict.by.kind === 'agent' ? 'by-agent-label' : undefined}>
           {conflict.by.kind === 'agent' ? '✦ ' : ''}
           {words?.title ?? 'Kept for you'}
         </strong>
-        <button type="button" className="icon" aria-label="Close" onClick={onClose}>
-          ×
-        </button>
-      </header>
+      }
+    >
       {error && <p className="muted">{error}</p>}
       {!details && !error && <p className="muted">Opening…</p>}
       {details && words && (
@@ -314,7 +360,7 @@ function KeptCard({ clip, editor, onClose }: { clip: Extract<Clip, { conflict: C
           </footer>
         </>
       )}
-    </div>
+    </Card>
   );
 }
 
@@ -413,14 +459,17 @@ function ChangeCard({ mark, before, keys, changes, section, readOnly, onRevert, 
   };
 
   return (
-    <div className="change-card" role="dialog" aria-label={`${KIND_NAMES[mark.kind]} block`} style={{ top: Math.max(0, mark.top - 8) }}>
-      <header>
-        <strong>{KIND_NAMES[mark.kind]}</strong>
-        {change && (change.by.includes('agent') ? <span className="by-agent-label">✦ {madeBy(change.makers, me)}</span> : <span className="muted">by {madeBy(change.makers, me)}</span>)}
-        <button type="button" className="icon" aria-label="Close" onClick={onClose}>
-          ×
-        </button>
-      </header>
+    <Card
+      label={`${KIND_NAMES[mark.kind]} block`}
+      top={mark.top}
+      onClose={onClose}
+      heading={
+        <>
+          <strong>{KIND_NAMES[mark.kind]}</strong>
+          {change && (change.by.includes('agent') ? <span className="by-agent-label">✦ {madeBy(change.makers, me)}</span> : <span className="muted">by {madeBy(change.makers, me)}</span>)}
+        </>
+      }
+    >
       <ChangeDetails mark={mark} before={before} />
       {held && (
         <p className="muted">
@@ -445,7 +494,7 @@ function ChangeCard({ mark, before, keys, changes, section, readOnly, onRevert, 
           )}
         </footer>
       )}
-    </div>
+    </Card>
   );
 }
 

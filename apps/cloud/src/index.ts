@@ -275,7 +275,7 @@ async function dev(request: Request, url: URL, env: Env): Promise<Response> {
     if (route === 'key') {
       const key = newKey();
       const mode = isAiMode(body.mode) ? body.mode : body.readOnly === true ? 'read' : 'edit';
-      const made = await library(env).makeKey(env.GITHUB_USER_ID ?? 'owner', body.name ?? 'By hand', mode, await fingerprint(key), []);
+      const made = await library(env).makeKey(env.GITHUB_USER_ID ?? 'owner', body.name ?? 'By hand', mode, await fingerprint(key));
       return json({ key: made, secret: key });
     }
     if (route === 'erase') {

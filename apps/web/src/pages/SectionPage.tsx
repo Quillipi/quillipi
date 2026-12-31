@@ -20,7 +20,7 @@ export function SectionPage({ section }: { section: string }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <ApprovalBanner />
-      {exists ? <SectionView key={section} id={section} live={live} /> : <Notice title="This section isn't in the notebook">It may have been deleted, or moved to another notebook.</Notice>}
+      {exists ? <SectionView key={section} id={section} live={live} /> : <Notice title="This section isn’t in the notebook">It may have been deleted, or moved to another notebook.</Notice>}
     </div>
   );
 }

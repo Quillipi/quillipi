@@ -22,7 +22,6 @@ const OWNER = '583231';
 const SETTINGS = { GITHUB_USER_ID: OWNER, GITHUB_USER_LOGIN: 'OctoCat', OWNER_NAME: 'The Octocat', OWNER_EMAIL: '583231+OctoCat@users.noreply.github.com' };
 const PRIYA = { id: '9001', login: 'priya', name: 'Priya Shah' };
 const SANA = { id: '9003', login: 'sana', name: 'Sana Iyer' };
-const PEOPLE = ['The Octocat', 'OctoCat', 'Priya Shah', 'priya', 'Sana Iyer', 'sana'];
 const acme = { name: 'Acme', slug: 'acme' };
 const DAY = 24 * 60 * 60_000;
 const NOW = Date.UTC(2026, 11, 19, 6);
@@ -65,8 +64,8 @@ async function acmeWithKeys() {
 describe('an organization’s own keys in the library', () => {
   it('are made by its Owners and Admins from a fingerprint, named by Rename’s rules among its keys, and listed with who made each', async () => {
     const { library, org, roadmap, diary } = await acmeWithKeys();
-    expect(() => library.makeOrgKey(PRIYA.id, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET, PEOPLE)).toThrow('Only Owners and Admins of Acme can change that.');
-    const key = library.makeOrgKey(SANA.id, org.id, { name: '  n8n ', mode: 'edit', notebooks: [roadmap.id] }, SECRET, PEOPLE);
+    expect(() => library.makeOrgKey(PRIYA.id, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET)).toThrow('Only Owners and Admins of Acme can change that.');
+    const key = library.makeOrgKey(SANA.id, org.id, { name: '  n8n ', mode: 'edit', notebooks: [roadmap.id] }, SECRET);
     expect(key).toEqual({ id: expect.stringMatching(/^[a-z2-9]{8}$/), name: 'n8n', mode: 'edit', notebooks: [roadmap.id], made: NOW + 3000, by: { id: SANA.id, name: 'Sana Iyer', login: 'sana' } });
     expect(library.orgKeys(OWNER, org.id)).toEqual([key]);
     expect(() => library.orgKeys(PRIYA.id, org.id)).toThrow('Only Owners and Admins of Acme can change that.');
@@ -76,23 +75,23 @@ describe('an organization’s own keys in the library', () => {
     expect(keyOrg(`org:${org.id}`)).toBe(org.id);
     expect(keyOrg(PRIYA.id)).toBeUndefined();
     // Named once among Acme's keys, never as a person; its notebooks are Acme's, at least one.
-    const make = (name: string, notebooks: string[] | null = null) => library.makeOrgKey(OWNER, org.id, { name, mode: 'edit', notebooks }, OTHER, PEOPLE);
+    const make = (name: string, notebooks: string[] | null = null) => library.makeOrgKey(OWNER, org.id, { name, mode: 'edit', notebooks }, OTHER);
     expect(() => make('N8N')).toThrow('Another AI is already called “n8n”.');
     expect(() => make('Priya Shah')).toThrow('“Priya Shah” is a person’s name.');
     expect(() => make('ci', [diary.id])).toThrow(`No notebook "${diary.id}".`);
     expect(() => make('ci', [])).toThrow('Choose at least one notebook, or every notebook.');
-    expect(() => library.makeOrgKey(OWNER, org.id, { name: 'ci', mode: 'sideways' as never, notebooks: null }, OTHER, PEOPLE)).toThrow('Choose Read and write, Commits wait for review, or Read only.');
-    expect(() => library.makeOrgKey(OWNER, org.id, { name: 'ci', mode: 'edit', notebooks: null }, 'qpk_not-a-fingerprint', PEOPLE)).toThrow('kept as its SHA-256');
+    expect(() => library.makeOrgKey(OWNER, org.id, { name: 'ci', mode: 'sideways' as never, notebooks: null }, OTHER)).toThrow('Choose Read and write, Commits wait for review, or Read only.');
+    expect(() => library.makeOrgKey(OWNER, org.id, { name: 'ci', mode: 'edit', notebooks: null }, 'qpk_not-a-fingerprint')).toThrow('kept as its SHA-256');
     // A person's own key may have the same name: it is another AI, "n8n (Priya Shah)".
-    expect(library.makeKey(PRIYA.id, 'n8n', 'edit', OTHER, PEOPLE)).toMatchObject({ name: 'n8n' });
+    expect(library.makeKey(PRIYA.id, 'n8n', 'edit', OTHER)).toMatchObject({ name: 'n8n' });
     // The audit log says who made it, what it may do and where.
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ what: 'org key made', name: 'n8n', now: 'edit', notebooks: ['Roadmap'], who: { kind: 'person', id: SANA.id, name: 'Sana Iyer' } });
+    expect(library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ what: 'org key made', name: 'n8n', now: 'edit', notebooks: ['Roadmap'], who: { kind: 'person', id: SANA.id, name: 'Sana Iyer' } });
   });
 
   it('are at most 20, and listed among the AIs at work in it, with no person', async () => {
     const { library, org } = await acmeWithKeys();
-    for (let n = 0; n < 20; n++) library.makeOrgKey(OWNER, org.id, { name: `bot ${n}`, mode: 'edit', notebooks: null }, n.toString(16).padStart(64, '0'), PEOPLE);
-    expect(() => library.makeOrgKey(OWNER, org.id, { name: 'one more', mode: 'edit', notebooks: null }, SECRET, PEOPLE)).toThrow('Acme can have at most 20 keys. Delete one it no longer uses, then make this one.');
+    for (let n = 0; n < 20; n++) library.makeOrgKey(OWNER, org.id, { name: `bot ${n}`, mode: 'edit', notebooks: null }, n.toString(16).padStart(64, '0'));
+    expect(() => library.makeOrgKey(OWNER, org.id, { name: 'one more', mode: 'edit', notebooks: null }, SECRET)).toThrow('Acme can have at most 20 keys. Delete one it no longer uses, then make this one.');
     const { ais, keys } = library.orgAis(SANA.id, org.id) as OrgAis;
     expect(keys).toHaveLength(20);
     expect(ais.filter((ai) => ai.own)).toHaveLength(20);
@@ -101,7 +100,7 @@ describe('an organization’s own keys in the library', () => {
 
   it('work for the organization: all of its notebooks, those closed to Members too, as Can edit would, and nothing else', async () => {
     const { library, org, roadmap, pricing, board } = await acmeWithKeys();
-    const key = library.makeOrgKey(OWNER, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET, PEOPLE);
+    const key = library.makeOrgKey(OWNER, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET);
     const bot = library.keyCaller(SECRET)!;
     expect(library.access(bot)).toEqual({ actor: { kind: 'agent', agent: 'n8n', connection: key.id, org: { id: org.id, name: 'Acme', email: `${org.id}+acme@quillipi.invalid` } }, mode: 'edit', app: 'n8n', key: true, org: org.id });
     const ai = { app: 'n8n', key: true, org: org.id };
@@ -122,18 +121,18 @@ describe('an organization’s own keys in the library', () => {
 
   it('do what the organization’s rule for AIs and each notebook’s own allow, never kept out by the rules for people’s keys or apps', async () => {
     const { library, org, roadmap, pricing } = await acmeWithKeys();
-    const key = library.makeOrgKey(OWNER, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET, PEOPLE);
+    const key = library.makeOrgKey(OWNER, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET);
     const bot = library.keyCaller(SECRET)!;
     library.setAiRules(OWNER, org.id, { mode: 'review', apps: ['ChatGPT'], keys: false });
     expect(library.route('acme/roadmap', false, bot)).toMatchObject({ mode: 'review', limits: ['org'], org: 'Acme' });
     library.setNotebookAi(OWNER, pricing.id, 'read');
     expect(library.route('acme/pricing', false, bot)).toMatchObject({ mode: 'read', limits: ['notebook'] });
     // Its own mode is its own reason.
-    library.changeOrgKey(OWNER, org.id, key.id, { mode: 'read' }, PEOPLE);
+    library.changeOrgKey(OWNER, org.id, key.id, { mode: 'read' });
     expect(library.route('acme/roadmap', false, bot)).toMatchObject({ mode: 'read' });
     expect(library.route('acme/roadmap', false, bot)).not.toHaveProperty('limits');
     // Only the notebooks chosen, and refusals say who chooses them.
-    library.changeOrgKey(OWNER, org.id, key.id, { notebooks: [roadmap.id] }, PEOPLE);
+    library.changeOrgKey(OWNER, org.id, key.id, { notebooks: [roadmap.id] });
     expect(() => library.route('acme/pricing', false, bot)).toThrow('n8n may use only these notebooks: acme/roadmap. Acme’s Owners and Admins choose which, in its Settings → AIs.');
     // A notebook moved out of Acme leaves its reach at once.
     await library.move(OWNER, roadmap.id, { kind: 'person', id: OWNER });
@@ -143,30 +142,30 @@ describe('an organization’s own keys in the library', () => {
 
   it('work on when whoever made them leaves, listed with who made each', async () => {
     const { library, org } = await acmeWithKeys();
-    library.makeOrgKey(SANA.id, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET, PEOPLE);
+    library.makeOrgKey(SANA.id, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET);
     await library.removePerson(OWNER, org.id, SANA.id);
     expect(library.access(library.keyCaller(SECRET)!).mode).toBe('edit');
     expect(library.orgKeys(OWNER, org.id)[0]!.by).toEqual({ id: SANA.id, name: 'Sana Iyer', login: 'sana' });
     // And their personal AIs don't: Sana isn't in this Quillipi any more.
-    library.makeKey(SANA.id, 'sana-bot', 'edit', OTHER, PEOPLE);
+    library.makeKey(SANA.id, 'sana-bot', 'edit', OTHER);
     expect(() => library.access(library.keyCaller(OTHER)!)).toThrow('Sana Iyer isn’t in this Quillipi any more');
   });
 
   it('are renamed, changed and deleted by its Owners and Admins, each change in the audit log, and a deleted one is refused at once', async () => {
     const { library, org, roadmap, pricing } = await acmeWithKeys();
-    const key = library.makeOrgKey(OWNER, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET, PEOPLE);
+    const key = library.makeOrgKey(OWNER, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET);
     const bot = library.keyCaller(SECRET)!;
-    expect(() => library.changeOrgKey(PRIYA.id, org.id, key.id, { mode: 'read' }, PEOPLE)).toThrow('Only Owners and Admins of Acme can change that.');
-    expect(library.changeOrgKey(SANA.id, org.id, key.id, { name: 'release-bot', mode: 'review', notebooks: [roadmap.id, pricing.id] }, PEOPLE)).toMatchObject({
+    expect(() => library.changeOrgKey(PRIYA.id, org.id, key.id, { mode: 'read' })).toThrow('Only Owners and Admins of Acme can change that.');
+    expect(library.changeOrgKey(SANA.id, org.id, key.id, { name: 'release-bot', mode: 'review', notebooks: [roadmap.id, pricing.id] })).toMatchObject({
       name: 'release-bot',
       mode: 'review',
       notebooks: [pricing.id, roadmap.id],
     });
     // A refused part changes nothing at all.
-    expect(() => library.changeOrgKey(SANA.id, org.id, key.id, { name: 'Sana Iyer', mode: 'read' }, PEOPLE)).toThrow('is a person’s name');
+    expect(() => library.changeOrgKey(SANA.id, org.id, key.id, { name: 'Sana Iyer', mode: 'read' })).toThrow('is a person’s name');
     expect(library.orgKeys(OWNER, org.id)[0]).toMatchObject({ name: 'release-bot', mode: 'review' });
-    library.changeOrgKey(SANA.id, org.id, key.id, { notebooks: null }, PEOPLE);
-    const changes = library.auditLog(OWNER, org.id).filter((entry) => entry.what.startsWith('org key'));
+    library.changeOrgKey(SANA.id, org.id, key.id, { notebooks: null });
+    const changes = library.auditLog(OWNER, org.id).entries.filter((entry) => entry.what.startsWith('org key'));
     expect(changes.map(({ what, name, was, now, notebooks, wasNotebooks }) => ({ what, name, was, now, notebooks, wasNotebooks }))).toEqual([
       { what: 'org key notebooks', name: 'release-bot', was: undefined, now: undefined, notebooks: undefined, wasNotebooks: ['Pricing', 'Roadmap'] },
       { what: 'org key notebooks', name: 'release-bot', was: undefined, now: undefined, notebooks: ['Pricing', 'Roadmap'], wasNotebooks: undefined },
@@ -179,16 +178,16 @@ describe('an organization’s own keys in the library', () => {
     expect(library.keyCaller(SECRET)).toBeUndefined();
     expect(() => library.access(bot)).toThrow('This key of Acme was deleted. Its Owners and Admins make keys in its Settings → AIs.');
     expect(() => library.deleteOrgKey(SANA.id, org.id, key.id)).toThrow('That key is already deleted.');
-    expect(() => library.changeOrgKey(SANA.id, org.id, key.id, { mode: 'edit' }, PEOPLE)).toThrow('That key was deleted.');
+    expect(() => library.changeOrgKey(SANA.id, org.id, key.id, { mode: 'edit' })).toThrow('That key was deleted.');
     expect(library.orgKeys(OWNER, org.id)).toEqual([]);
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ what: 'org key deleted', name: 'release-bot', who: { kind: 'person', id: SANA.id } });
+    expect(library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ what: 'org key deleted', name: 'release-bot', who: { kind: 'person', id: SANA.id } });
     // Its name is free for a new key.
-    expect(library.makeOrgKey(OWNER, org.id, { name: 'release-bot', mode: 'edit', notebooks: null }, OTHER, PEOPLE)).toMatchObject({ name: 'release-bot' });
+    expect(library.makeOrgKey(OWNER, org.id, { name: 'release-bot', mode: 'edit', notebooks: null }, OTHER)).toMatchObject({ name: 'release-bot' });
   });
 
   it('stop while the organization is deleted, saying who deleted it and until when, work again when it is restored, and go when it is erased', async () => {
     const { library, clock, org } = await acmeWithKeys();
-    library.makeOrgKey(OWNER, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET, PEOPLE);
+    library.makeOrgKey(OWNER, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET);
     const bot = library.keyCaller(SECRET)!;
     await library.deleteOrg(OWNER, org.id, 'Acme');
     expect(() => library.access(bot)).toThrow(
@@ -205,7 +204,7 @@ describe('an organization’s own keys in the library', () => {
 
   it('is told a notebook of its organization was deleted, and can’t restore it', async () => {
     const { library, org, pricing } = await acmeWithKeys();
-    library.makeOrgKey(OWNER, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET, PEOPLE);
+    library.makeOrgKey(OWNER, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET);
     const bot = library.keyCaller(SECRET)!;
     await library.deleteNotebook(OWNER, pricing.id, 'Pricing');
     expect(() => library.route('acme/pricing', false, bot)).toThrow(`Pricing (acme/pricing) was deleted by The Octocat on ${isoDay(NOW)}. People with Full access to it can restore it`);
@@ -214,7 +213,7 @@ describe('an organization’s own keys in the library', () => {
 
   it('never make notebooks', async () => {
     const { library, org } = await acmeWithKeys();
-    library.makeOrgKey(OWNER, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET, PEOPLE);
+    library.makeOrgKey(OWNER, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, SECRET);
     const bot = library.keyCaller(SECRET)!;
     await expect(library.create({ title: 'Plan', by: 'n8n', byAgent: true, person: bot.person, space: { kind: 'org', id: org.id }, ai: { app: 'n8n', key: true, org: org.id, name: 'n8n' } })).rejects.toThrow(
       'An organization’s key can’t make notebooks: a new notebook needs a person to set it up and share it.',
@@ -249,7 +248,7 @@ describe('an organization’s own key at the door', () => {
     expect(secret).toMatch(KEY_SHAPE);
     expect(key).toEqual({ id: expect.stringMatching(/^[a-z2-9]{8}$/), name: 'n8n', mode: 'edit', made: expect.any(Number), by: { id: OWNER, name: 'The Octocat', login: 'OctoCat' } });
     // The library got the key's fingerprint only.
-    expect(asked).toHaveBeenCalledWith(OWNER, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, await fingerprint(secret), expect.any(Array));
+    expect(asked).toHaveBeenCalledWith(OWNER, org.id, { name: 'n8n', mode: 'edit', notebooks: null }, await fingerprint(secret));
 
     const n8n = await keyClient(c, secret);
     expect((await n8n.listTools()).tools.map((tool) => tool.name)).toEqual(['map', 'read', 'search', 'changes', 'patch', 'commit', 'compare', 'history', 'organize']);

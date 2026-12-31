@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { api } from '../api';
 import { navigate } from '../router';
 import { type Naming, useApp } from '../store';
+import { folderName } from '../tree/model';
 import { Button } from '../ui/Button';
 import { Dialog, DialogActions, Field, inputStyles } from '../ui/Dialog';
 
@@ -17,7 +18,7 @@ export function NameDialog({ request, onClose }: { request: Naming; onClose(): v
   const [error, setError] = useState<string>();
   const section = request.kind === 'section';
   const rename = request.kind === 'rename';
-  const where = request.folder ? `in ${folderName(folders ?? [], request.folder) ?? request.folder}` : 'at the top of the notebook';
+  const where = request.folder ? `in ${folderName(folders ?? [], request.folder)}` : 'at the top of the notebook';
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -81,11 +82,4 @@ type Tree = NonNullable<ReturnType<typeof useApp.getState>['info']>['tree'];
 /** Every folder's path in a tree. */
 function paths(tree: Tree, parent = ''): string[] {
   return tree.flatMap((item) => (typeof item === 'string' ? [] : [`${parent}${item.folder}`, ...paths(item.items, `${parent}${item.folder}/`)]));
-}
-
-function folderName(tree: Tree, path: string): string | undefined {
-  const [first, ...rest] = path.split('/');
-  const folder = tree.find((item) => typeof item !== 'string' && item.folder === first);
-  if (!folder || typeof folder === 'string') return undefined;
-  return rest.length ? folderName(folder.items, rest.join('/')) : folder.name;
 }

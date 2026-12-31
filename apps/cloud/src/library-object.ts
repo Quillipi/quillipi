@@ -27,7 +27,7 @@ import type {
   OrgAis,
   OrgInstructions,
   OrgKey,
-  AuditEntry,
+  AuditPage,
   DeletePreview,
   DeletedItem,
   OrgDeletePreview,
@@ -52,7 +52,7 @@ import type {
 } from '@inklog/core';
 import { DurableObject } from 'cloudflare:workers';
 import { durableSql } from './durable-store.js';
-import { personFrom } from './editor-door.js';
+import { issuedFrom, personFrom } from './editor-door.js';
 import type { Env } from './env.js';
 import type { AppVisibility } from './github.js';
 import {
@@ -66,9 +66,11 @@ import {
   type InviteView,
   type KeyCaller,
   type LastOrgDeleted,
+  type LevelNow,
   Library,
   type LibraryChange,
   closeReason,
+  mayEnter,
   type NewNotebook,
   type Opened,
   type PeopleView,
@@ -144,8 +146,8 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().connection(person, id);
   }
 
-  renameConnection(person: string, id: string, name: string, people: readonly (string | undefined)[]): Connection {
-    return this.open().renameConnection(person, id, name, people);
+  renameConnection(person: string, id: string, name: string): Connection {
+    return this.open().renameConnection(person, id, name);
   }
 
   /** Access keys (library.ts, keys.ts): the Agents page's list, making and deleting one, and the door's check of each request's key by its fingerprint. */
@@ -153,8 +155,8 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().keys(person);
   }
 
-  makeKey(person: string, name: string, mode: AiMode, secret: string, people: readonly (string | undefined)[]): AccessKey {
-    return this.open().makeKey(person, name, mode, secret, people);
+  makeKey(person: string, name: string, mode: AiMode, secret: string): AccessKey {
+    return this.open().makeKey(person, name, mode, secret);
   }
 
   deleteKey(person: string, id: string): void {
@@ -188,8 +190,8 @@ export class LibraryObject extends DurableObject<Env> {
   }
 
   /** Organizations (since 0.9.0, orgs.ts): an address checked, one made, changed or deleted, its audit log, and a notebook moved between spaces. */
-  slugCheck(slug: string): SlugCheck {
-    return this.open().slugCheck(slug);
+  slugCheck(person: string, slug: string): SlugCheck {
+    return this.open().slugCheck(person, slug);
   }
 
   makeOrg(person: string, details: NewOrg): Org {
@@ -234,8 +236,8 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().eraseDue(at);
   }
 
-  auditLog(person: string, id: string, limit?: number): AuditEntry[] {
-    return this.open().auditLog(person, id, limit);
+  auditLog(person: string, id: string, before?: number): AuditPage {
+    return this.open().auditLog(person, id, before);
   }
 
   spaceFor(person: string | undefined, org?: string): Space {
@@ -317,12 +319,12 @@ export class LibraryObject extends DurableObject<Env> {
   }
 
   /** An organization's own keys, for bots (since 0.11.2): made from a key's fingerprint, changed and deleted by its Owners and Admins. */
-  makeOrgKey(person: string, id: string, made: { name: string; mode: AiMode; notebooks: readonly string[] | null }, secret: string, people: readonly (string | undefined)[]): OrgKey {
-    return this.open().makeOrgKey(person, id, made, secret, people);
+  makeOrgKey(person: string, id: string, made: { name: string; mode: AiMode; notebooks: readonly string[] | null }, secret: string): OrgKey {
+    return this.open().makeOrgKey(person, id, made, secret);
   }
 
-  changeOrgKey(person: string, id: string, key: string, change: { name?: string; mode?: AiMode; notebooks?: readonly string[] | null }, people: readonly (string | undefined)[]): OrgKey {
-    return this.open().changeOrgKey(person, id, key, change, people);
+  changeOrgKey(person: string, id: string, key: string, change: { name?: string; mode?: AiMode; notebooks?: readonly string[] | null }): OrgKey {
+    return this.open().changeOrgKey(person, id, key, change);
   }
 
   deleteOrgKey(person: string, id: string, key: string): void {
@@ -396,6 +398,11 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().session(person, issued, address);
   }
 
+  /** What someone whose live connection just opened in a room may do there now (since 0.14.0). */
+  levelNow(person: string, issued: number, room: string): LevelNow {
+    return this.open().levelNow(person, issued, room);
+  }
+
   keepPerson(user: { id: string; login: string; name?: string }): Person | undefined {
     return this.open().keepPerson(user);
   }
@@ -408,8 +415,8 @@ export class LibraryObject extends DurableObject<Env> {
     return this.open().alone();
   }
 
-  peopleNames(): string[] {
-    return this.open().peopleNames();
+  peopleNames(whose: string): string[] {
+    return this.open().peopleNames(whose);
   }
 
   aisOf(person: string): number {
@@ -546,16 +553,19 @@ export class LibraryObject extends DurableObject<Env> {
   /**
    * A live connection for Home: every card the person may see and their organizations now, then each
    * change that is theirs to see. The Worker checks who it is first and says so, as it does to a
-   * notebook's room (editor-door.ts); the connection keeps its person through a nap.
+   * notebook's room (editor-door.ts), and the library again as it opens (since 0.14.0), since they may
+   * have been let in no more in between; the connection keeps its person through a nap.
    */
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return new Response('Expected a WebSocket.', { status: 426 });
     const person = personFrom(request)?.id;
     if (!person) return new Response('Quillipi didn’t say who this is. Sign in again.', { status: 403 });
+    const library = this.open();
+    const { ended, standing } = library.session(person, issuedFrom(request));
+    if (ended || !mayEnter(standing)) return new Response('You can’t open this any more. Sign in again.', { status: 403 });
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server, [`person:${person}`]);
     server.serializeAttachment({ person } satisfies HomeAttachment);
-    const library = this.open();
     server.send(JSON.stringify({ type: 'cards', cards: library.cardsFor(person) }));
     server.send(JSON.stringify({ type: 'orgs', orgs: library.orgsOf(person) }));
     server.send(JSON.stringify({ type: 'inbox', inbox: library.inbox(person) }));
@@ -588,6 +598,7 @@ export class LibraryObject extends DurableObject<Env> {
         },
         onChange: (change) => this.broadcast(change),
         schedule: (time) => this.wakeAt(time),
+        isHere: (person) => this.ctx.getWebSockets(`person:${person}`).length > 0,
       });
       this.library.keepSettings(this.env);
       // An alarm lost along the way is asked for again whenever the library wakes.
@@ -608,16 +619,16 @@ export class LibraryObject extends DurableObject<Env> {
 
   /**
    * Tells every open Home what changed, each person only what is theirs to see (library.ts,
-   * messagesFor), worked out once per person. A connection opened before 0.9.0 has no person; only
-   * the owner could open one then, so it hears what the owner does. A connection that has gone is
+   * messagesFor), worked out once per person. A connection that has gone, or that is nobody's, is
    * skipped; Cloudflare closes it. One person's connections close, saying why, when they sign out
-   * everywhere or can't come in any more (since 0.9.1).
+   * everywhere or can't come in any more (since 0.9.1), and are nobody's from then on (since 0.14.0).
    */
   private broadcast(change: LibraryChange): void {
     const library = this.open();
     if (change.type === 'closed') {
       for (const socket of this.ctx.getWebSockets(`person:${change.person}`)) {
         try {
+          socket.serializeAttachment(null);
           socket.close(change.code, closeReason(change.reason));
         } catch {
           // already closed
@@ -627,7 +638,7 @@ export class LibraryObject extends DurableObject<Env> {
     }
     const texts = new Map<string, string[]>();
     for (const socket of this.ctx.getWebSockets()) {
-      const person = (socket.deserializeAttachment() as Partial<HomeAttachment> | null)?.person ?? library.ownerId();
+      const person = (socket.deserializeAttachment() as Partial<HomeAttachment> | null)?.person;
       if (!person) continue;
       if (!texts.has(person)) texts.set(person, library.messagesFor(person, change).map((message) => JSON.stringify(message)));
       for (const text of texts.get(person)!) {

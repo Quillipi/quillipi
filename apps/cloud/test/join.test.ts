@@ -70,9 +70,9 @@ describe('invites in the library', () => {
     expect(library.standing(priya.id)).toBe('member');
     expect(library.inviteView(invite!.id)).toBeUndefined();
     expect(changes).toEqual([{ type: 'member', org: org.id, person: priya.id, how: 'joined' }]);
-    expect(library.auditLog(OWNER, org.id).map((entry) => entry.what)).toEqual(['joined', 'person invited', 'org made']);
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ who: { kind: 'person', id: priya.id, name: 'Priya Shah' }, how: 'invite', by: 'The Octocat', now: 'member' });
-    expect(library.auditLog(OWNER, org.id)[1]).toMatchObject({ what: 'person invited', about: { id: priya.id, name: 'Priya Shah', login: 'priya' }, now: 'member' });
+    expect(library.auditLog(OWNER, org.id).entries.map((entry) => entry.what)).toEqual(['joined', 'person invited', 'org made']);
+    expect(library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ who: { kind: 'person', id: priya.id, name: 'Priya Shah' }, how: 'invite', by: 'The Octocat', now: 'member' });
+    expect(library.auditLog(OWNER, org.id).entries[1]).toMatchObject({ what: 'person invited', about: { id: priya.id, name: 'Priya Shah', login: 'priya' }, now: 'member' });
     // Her Home hears every organization and card again; the owner's, Acme with two people.
     expect(library.messagesFor(priya.id, changes[0]!).map((message) => message.type)).toEqual(['orgs', 'cards']);
     expect(library.messagesFor(OWNER, changes[0]!)).toEqual([{ type: 'org', org: expect.objectContaining({ id: org.id, members: 2 }) }]);
@@ -95,7 +95,7 @@ describe('invites in the library', () => {
     // Full: the link lets nobody more in, and the audit log keeps every invite.
     const link = library.inviteLink(OWNER, org.id);
     expect(() => library.join('20000', link.id, link.version)).toThrow('Acme is full: early access covers 10 people. Ask The Octocat to make room.');
-    expect(library.auditLog(OWNER, org.id).filter((entry) => entry.what === 'person invited')).toHaveLength(9);
+    expect(library.auditLog(OWNER, org.id).entries.filter((entry) => entry.what === 'person invited')).toHaveLength(9);
     // Invites end after 7 days.
     clock.now += 7 * DAY;
     expect(library.inviteView(again!.id)).toBeUndefined();
@@ -116,12 +116,12 @@ describe('invites in the library', () => {
     expect(reset).toMatchObject({ id: link.id, version: 2, joined: 0 });
     expect(() => library.join(ravi.id, link.id, 1)).toThrow('This invite has ended. Ask whoever sent it for a new one.');
     library.join(ravi.id, reset.id, 2);
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ what: 'joined', how: 'link', now: 'member' });
+    expect(library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ what: 'joined', how: 'link', now: 'member' });
     // Ended after 7 days, it lets nobody in, and making it again makes a new one.
     clock.now += 7 * DAY + 1;
     expect(library.inviteView(link.id)).toBeUndefined();
     expect(library.inviteLink(OWNER, org.id)).toMatchObject({ id: link.id, version: 3 });
-    expect(library.auditLog(OWNER, org.id).map((entry) => entry.what)).toEqual(['invite link reset', 'joined', 'invite link reset', 'joined', 'invite link made', 'org made']);
+    expect(library.auditLog(OWNER, org.id).entries.map((entry) => entry.what)).toEqual(['invite link reset', 'joined', 'invite link reset', 'joined', 'invite link made', 'org made']);
     // A link never makes an Admin.
     expect(library.inviteLink(OWNER, org.id).role).toBe('member');
   });
@@ -136,7 +136,7 @@ describe('invites in the library', () => {
     const ravis = library.waiting(ravi.id)[0]!.invite;
     library.decline(ravi.id, ravis.id);
     expect(library.waiting(ravi.id)).toEqual([]);
-    expect(library.auditLog(OWNER, org.id).map((entry) => entry.what).slice(0, 2)).toEqual(['invite declined', 'invite cancelled']);
+    expect(library.auditLog(OWNER, org.id).entries.map((entry) => entry.what).slice(0, 2)).toEqual(['invite declined', 'invite cancelled']);
     joinWithLink(library, org.id, priya, 'admin');
     const link = library.inviteLink(OWNER, org.id);
     expect(library.join(priya.id, link.id, link.version)).toMatchObject({ role: 'admin' });
@@ -161,7 +161,7 @@ describe('roles, removal and leaving', () => {
     await expect(library.setRole(OWNER, org.id, priya.id, 'visitor' as never)).rejects.toThrow('Choose Owner, Admin, Member or Guest.');
     await library.setRole(OWNER, org.id, priya.id, 'owner');
     expect(await library.setRole(OWNER, org.id, OWNER, 'admin')).toMatchObject({ role: 'admin' });
-    expect(library.auditLog(priya.id, org.id)[0]).toMatchObject({ what: 'role changed', about: { id: OWNER, name: 'The Octocat' }, was: 'owner', now: 'admin' });
+    expect(library.auditLog(priya.id, org.id).entries[0]).toMatchObject({ what: 'role changed', about: { id: OWNER, name: 'The Octocat' }, was: 'owner', now: 'admin' });
   });
 
   it('removes someone and lets people leave: at once for their AIs and open pages, telling their AIs why', async () => {
@@ -183,7 +183,11 @@ describe('roles, removal and leaving', () => {
     expect(closed).toEqual([{ room: 'acme-roadmap', person: priya.id, code: CLOSE_NO_ACCESS, reason: 'You’re no longer in Acme: an Owner or Admin removed you.' }]);
     expect(changes).toEqual([{ type: 'member', org: org.id, person: priya.id, how: 'removed' }]);
     expect(library.messagesFor(priya.id, changes[0]!)).toEqual([{ type: 'org-removed', id: org.id }]);
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ what: 'removed', about: { id: priya.id, name: 'Priya Shah' }, was: 'member' });
+    // The link she joined with ends with her (since 0.14.0): she may have kept it.
+    const [link, removed] = library.auditLog(OWNER, org.id).entries;
+    expect(removed).toMatchObject({ what: 'removed', about: { id: priya.id, name: 'Priya Shah' }, was: 'member' });
+    expect(link).toMatchObject({ what: 'invite cancelled', name: 'Acme' });
+    expect(link).not.toHaveProperty('about');
     // Her AI is told why Acme's notebooks are out of reach, and the app the same.
     expect(() => library.route('acme/roadmap', false, priyasClaude)).toThrow('Priya Shah was removed from Acme, so its notebooks are out of reach. The notebooks here are: beta/plan, diary.');
     expect(library.session(priya.id, 0, 'acme/roadmap')).toMatchObject({ standing: 'member', gone: { org: 'Acme', how: 'removed' } });
@@ -200,8 +204,9 @@ describe('roles, removal and leaving', () => {
     await expect(library.leave(OWNER, org.id)).rejects.toThrow('You are Acme’s only Owner. Make someone else an Owner first, or delete Acme in its Settings.');
     joinWithLink(library, org.id, ravi, 'admin');
     await expect(library.removePerson(ravi.id, org.id, OWNER)).rejects.toThrow('Only an Owner can remove an Owner of Acme.');
-    // Back with a new invite, nothing is held against her.
-    joinWithLink(library, org.id, priya);
+    // Back with an invite of her own, nothing is held against her.
+    const [invite] = library.invitePeople(OWNER, org.id, [priya], 'member');
+    library.join(priya.id, invite!.id);
     expect(library.route('acme/roadmap', false, priyasClaude)).toMatchObject({ id: 'acme-roadmap' });
   });
 });
@@ -250,7 +255,10 @@ describe('who may come in, and their sessions', () => {
     expect(library.keepPerson({ id: '9001', login: 'priya-s', name: '  Priya\nShah ' })).toEqual({ id: '9001', login: 'priya-s', name: 'Priya Shah', email: '9001+priya-s@users.noreply.github.com' });
     expect(library.keepPerson({ id: OWNER, login: 'OctoCat2', name: 'Someone' })).toMatchObject({ name: 'The Octocat', login: 'OctoCat2' });
     expect(() => library.keepPerson({ id: 'x', login: 'x' })).toThrow('number');
-    expect(library.peopleNames()).toEqual(expect.arrayContaining(['The Octocat', 'OctoCat2', 'Priya Shah', 'priya-s']));
+    // No AI takes the name of someone its person can see; who else is here isn't told (since 0.14.0).
+    expect(library.peopleNames(OWNER)).toEqual(['The Octocat', 'OctoCat2']);
+    joinWithLink(library, library.makeOrg(OWNER, acme).id, { id: '9001', login: 'priya-s', name: 'Priya Shah' });
+    expect(library.peopleNames(OWNER)).toEqual(['The Octocat', 'OctoCat2', 'Priya Shah', 'priya-s']);
   });
 });
 
@@ -274,7 +282,7 @@ describe('each person’s own', () => {
     expect(library.directory(undefined, OWNER).default).toBe('diary');
     expect(library.directory(undefined, priya.id).default).toBe('acme-roadmap');
     expect(() => library.setDefault('diary', priya.id)).toThrow('No notebook "diary".');
-    library.makeKey(priya.id, 'n8n', 'edit', SHA, []);
+    library.makeKey(priya.id, 'n8n', 'edit', SHA);
     expect(library.rights(20, priya.id).map((change) => change.what)).toEqual(['key made']);
     expect(library.rights(20, OWNER)).toEqual([]);
     expect(library.inbox(OWNER).letters.filter((letter) => letter.what === 'key made')).toEqual([]);
@@ -388,9 +396,10 @@ describe('through the Worker', () => {
     expect(html).toContain('<strong>The Octocat</strong> invited you as a <strong>Member</strong>: you can work in the notebooks open to everyone in Acme, and in those shared with you, and so can your AIs.');
     expect(html).toContain('This invite is for the GitHub account <strong>@priya</strong>.');
     expect(html).toContain('<input type="hidden" name="login" value="priya">');
-    expect(html).toContain('Your own notebooks here stay yours: nobody in Acme sees them. Everything here is kept in The Octocat’s Cloudflare and GitHub.');
+    expect(html).toContain('Your own notebooks here stay yours: Quillipi shows them to nobody in Acme. Everything here is kept in the Cloudflare and GitHub accounts of The Octocat, who can read it there.');
     expect(html).not.toContain('Roadmap');
     expect(page.headers.get('content-security-policy')).toContain("img-src https://avatars.githubusercontent.com; form-action 'self' https://github.com");
+    expect(page.headers.get('strict-transport-security')).toBe('max-age=31536000');
 
     // Continue with GitHub, which suggests her account, and back to the invite, signed in.
     const toGitHub = await browser.open(new URL('/signin', ORIGIN), { method: 'POST', body: new URLSearchParams({ next: link.pathname, login: 'priya' }) });
@@ -430,7 +439,7 @@ describe('through the Worker', () => {
     expect(people.people.map((person: { name: string; role: string }) => `${person.name} ${person.role}`)).toEqual(['The Octocat owner', 'Priya Shah member']);
     expect(people.invites).toEqual([]);
     expect(await (await browser.open(new URL(`/api/orgs/${org.id}/people`, ORIGIN))).json()).not.toHaveProperty('invites');
-    expect(c.notebooks.library.auditLog(OWNER, org.id)[0]).toMatchObject({ what: 'joined', how: 'invite' });
+    expect(c.notebooks.library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ what: 'joined', how: 'invite' });
   });
 
   it('lets in no stranger, but anyone with the link until it is reset, and answers an invite for someone else', async () => {
@@ -642,7 +651,7 @@ describe('an AI of someone in an organization', () => {
     const claude = await connect(c, new TestApp());
     expect(text(await claude.callTool({ name: 'map', arguments: { notebook: 'acme/roadmap' } }))).toMatch(/^Roadmap · 1 sections/);
     expect(c.notebooks.actors.at(-1)).toMatchObject({ agent: 'Claude via claude.ai', person: { id: priya.id, name: 'Priya Shah' } });
-    expect(library.peopleNames()).toContain('Priya Shah');
+    expect(library.peopleNames(OWNER)).toContain('Priya Shah');
     // Removed from her one organization, her AI is refused at its next call.
     await library.removePerson(OWNER, org.id, priya.id);
     await expect(claude.callTool({ name: 'map', arguments: { notebook: 'acme/roadmap' } })).rejects.toThrow();

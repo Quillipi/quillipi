@@ -2,6 +2,7 @@
 import { type Actor, type Block, type SectionData, type Spot, can, removalKey, sameBlocks, stagedBlocks, takeBack } from '@inklog/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Said } from '../aloud';
 import { type Live, api, snapshot, untilAnswered } from '../api';
 import type { Editor } from '@tiptap/core';
 import { Carets } from '../editor/Carets';
@@ -10,14 +11,14 @@ import { type SectionDraft, drafts } from '../editor/drafts';
 import { type OwnMoves, watchMoves } from '../editor/following';
 import { Margin } from '../editor/Margin';
 import { posOf } from '../editor/presence';
-import { editorExtensions } from '../editor/schema';
+import { editorExtensions, namedAs } from '../editor/schema';
 import { SectionSync } from '../editor/sync';
 import { TogetherInSection } from '../editor/together';
 import { Notice, Unsaved } from '../App';
 import { isMine, useHere, watched } from '../here';
 import { stillness } from '../lib/motion';
 import { showsBlocks } from '../show-block';
-import { useApp, useCan } from '../store';
+import { useApp, useCan, useShelf } from '../store';
 import type { Heading } from '../tree/model';
 import { AgentView } from './AgentView';
 import { Breadcrumb } from './Breadcrumb';
@@ -63,14 +64,16 @@ async function openSection(id: string, signal: AbortSignal): Promise<Opened> {
   const initial = await untilAnswered((attempt) => api.section(id, attempt), signal);
   const notebook = useApp.getState().notebook ?? '';
   const kept = await drafts;
-  const found = (await kept?.toTakeBack(notebook, id)) ?? [];
+  // Theirs alone (since 0.14.0): someone else may have written on this computer before them.
+  const me = useShelf.getState().me?.id;
+  const found = (await kept?.toTakeBack(notebook, id, me)) ?? [];
   const { blocks, pins } = takeBack(initial.blocks, found);
   if (!sameBlocks(blocks, initial.blocks)) {
     // For the phone's inspector (chrome://inspect): whether the browser had thrown the page away.
     const discarded = (document as Document & { wasDiscarded?: boolean }).wasDiscarded;
     console.info(`Quillipi: took back unsaved words kept on this device for ${id}${discarded ? ', after the browser discarded the page' : ''}.`);
   }
-  return { initial, shown: blocks, pins, draft: kept?.of(notebook, id), taken: found.map((draft) => draft.key) };
+  return { initial, shown: blocks, pins, draft: kept?.of(notebook, id, me), taken: found.map((draft) => draft.key) };
 }
 
 function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: Live }) {
@@ -89,7 +92,7 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
   const [tookBack, setTookBack] = useState(() => !sameBlocks(opened.shown, initial.blocks));
   const sync = useRef<SectionSync>(undefined);
   const together = useRef<TogetherInSection>(undefined);
-  const scrollerRef = useRef<HTMLElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
   /** While you follow someone: your own moves in the page, where following last put your view, and until when it is on its way there. */
   const moves = useRef<OwnMoves>(undefined);
   const put = useRef({ top: 0, until: 0 });
@@ -104,6 +107,7 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
     content: blocksToDoc(opened.shown),
     editable: writes,
     shouldRerenderOnTransaction: false,
+    editorProps: namedAs(() => titleOf(id), () => can(useApp.getState().info?.level ?? 'full', 'write')),
     onUpdate: ({ editor: current, transaction }) => {
       if (!transaction.getMeta(FROM_ELSEWHERE)) {
         // AIs leave the blocks the person is typing in alone; and the blocks go first in live words (since 0.12.0).
@@ -284,9 +288,10 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
   if (!editor) return null;
   const showingDocument = view === 'doc' && !viewing;
   return (
-    <>
+    <main className="flex min-h-0 flex-1 flex-col">
       <Toolbar editor={editor} onError={setToolError} readOnly={!writes} />
-      <main className="editor-main scroll-quiet relative min-h-0 flex-1 overflow-y-auto" ref={scrollerRef}>
+      {/* The file, what an AI sees and a past commit have nothing to press, so the page itself takes the keys that scroll it. */}
+      <div className="editor-main scroll-quiet relative min-h-0 flex-1 overflow-y-auto focus-visible:-outline-offset-2" ref={scrollerRef} {...(showingDocument ? {} : { tabIndex: 0, role: 'region', 'aria-label': titleOf(id) })}>
         {toolError && (
           <div className="banner" role="alert">
             <span>{toolError}</span>
@@ -302,8 +307,8 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
           </div>
         )}
         {tookBack && showingDocument && (
-          <div className="banner" role="status">
-            <span>Your unsaved words were kept on this device, and they’re back.</span>
+          <div className="banner">
+            <Said>Your unsaved words were kept on this device, and they’re back.</Said>
             <button type="button" onClick={() => setTookBack(false)}>
               Dismiss
             </button>
@@ -328,12 +333,19 @@ function LiveSection({ id, opened, live }: { id: string; opened: Opened; live: L
             {writes && <SelectionMenu editor={editor} />}
           </div>
         </div>
+        {/* The document has its title at its top; these have none. */}
+        {!showingDocument && <h1 className="sr-only">{titleOf(id)}</h1>}
         {viewing && <CommitView commit={viewing} section={id} onRestore={(blocks) => showBlocks(editor, blocks, { fromElsewhere: false })} />}
         {!viewing && view === 'file' && <FileView editor={editor} section={id} />}
         {!viewing && view === 'agent' && <AgentView section={id} />}
-      </main>
-    </>
+      </div>
+    </main>
   );
+}
+
+/** A section's title as the notebook has it now. */
+function titleOf(id: string): string {
+  return useApp.getState().info?.sections.find((section) => section.id === id)?.title ?? id;
 }
 
 /** The level-2 headings of the section in the editor (the first heading is its title), for the tree. */

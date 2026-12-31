@@ -88,12 +88,12 @@ export function MenuButton({
                   item.danger && 'text-removed data-highlighted:bg-removed/8',
                 )}
               >
-                {item.icon && <span className="grid size-4 shrink-0 place-items-center text-[#6c6980] [&_svg]:size-4">{item.icon}</span>}
+                {item.icon && <span className="grid size-4 shrink-0 place-items-center text-[#6a677d] [&_svg]:size-4">{item.icon}</span>}
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate font-medium">{item.label}</span>
-                  {item.hint && <span className="text-[12px] leading-snug text-[#6c6980]">{item.hint}</span>}
+                  {item.hint && <span className="text-[12px] leading-snug text-[#6a677d]">{item.hint}</span>}
                 </span>
-                {item.keys && <kbd className="shrink-0 font-sans text-[11.5px] text-[#9390a6]">{item.keys}</kbd>}
+                {item.keys && <kbd className="shrink-0 font-sans text-[11.5px] text-[#6e6b82]">{item.keys}</kbd>}
               </Radix.Item>
             ),
           )}

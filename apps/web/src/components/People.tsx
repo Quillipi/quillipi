@@ -11,6 +11,7 @@
 import { type NotebookHere, PEOPLE_COLOURS, type Person, formatAgo, personColour, personKey } from '@inklog/core';
 import { Eye, Locate, LocateFixed, X } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { Said, say } from '../aloud';
 import { AI_WROTE_EVENT, type AiWrote } from '../editor/ai-writing';
 import { type AiFace, FOLLOW_BACK_MS, type HereFace, aiFacesOf, aiWords, facesOf, followWords, followedNow, isMine, keepFollowing, stillComingIn, takeUpFollowing, useAis, useHere, whereWords } from '../here';
 import { cn } from '../lib/cn';
@@ -100,7 +101,7 @@ export function PeopleHere() {
   return (
     <>
       {/* A phone: one face and, where there is room, how many more, which lists everyone, each to follow. */}
-      <MenuButton label={label} align="end" className="flex h-10 shrink-0 items-center gap-1 rounded-full px-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring md:hidden" items={listed(everyone)}>
+      <MenuButton label={label} align="end" className="flex h-10 shrink-0 items-center gap-1 rounded-full px-0.5 touch:h-11 touch:min-w-11 touch:justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring md:hidden" items={listed(everyone)}>
         {everyone[0]!.face}
         {everyone.length > 1 && <span className="text-[12px] font-semibold text-muted-foreground max-[379px]:hidden">+{everyone.length - 1}</span>}
       </MenuButton>
@@ -149,7 +150,7 @@ function AiHeader({ face, title }: { face: AiFace; title: (id: string) => string
         <AgentMark label="An AI" className="text-[12px]" />
         {face.name}
       </strong>
-      <span className="text-[12.5px] text-[#6c6980]">
+      <span className="text-[12.5px] text-[#6a677d]">
         {aiWords(face.chat, title)} · <Since quiet={face.chat.quiet} />
       </span>
     </>
@@ -175,9 +176,9 @@ function FaceHeader({ face, title }: { face: HereFace; title: (id: string) => st
         <span className="size-2.5 shrink-0 rounded-full" style={{ background: face.colour }} aria-hidden="true" />
         {face.person.name}
       </strong>
-      <span className="text-[12.5px] text-[#6c6980]">{whereWords(face.page, title)}</span>
+      <span className="text-[12.5px] text-[#6a677d]">{whereWords(face.page, title)}</span>
       {face.page.viewer && (
-        <span className="flex items-center gap-1 text-[12.5px] text-[#6c6980]">
+        <span className="flex items-center gap-1 text-[12.5px] text-[#6a677d]">
           <Eye className="size-3.5" aria-hidden="true" /> Can only view
         </span>
       )}
@@ -235,9 +236,9 @@ export function FollowBar() {
   if (!whose || !following) {
     if (!note) return null;
     return (
-      <div className="flex h-9 shrink-0 items-center border-b border-border bg-surface px-5 text-[13px] text-muted-foreground max-md:px-3" role="status">
+      <Said as="p" className="flex h-9 shrink-0 items-center border-b border-border bg-surface px-5 text-[13px] text-muted-foreground max-md:px-3">
         {note}
-      </div>
+      </Said>
     );
   }
   const title = (id: string) => sections?.find((section) => section.id === id)?.title;
@@ -250,10 +251,10 @@ export function FollowBar() {
       style={{ background: paused ? `color-mix(in srgb, ${whose.colour} 12%, var(--background))` : whose.colour }}
     >
       <Mark className="size-3.5 shrink-0" style={paused ? { color: whose.colour } : undefined} aria-hidden="true" />
-      <span className="min-w-0 flex-1 truncate" role="status" title={words}>
+      <Said className="min-w-0 flex-1 truncate" title={words}>
         {paused && <span className="max-md:sr-only">Looking around · </span>}
         {words}
-      </span>
+      </Said>
       {paused && (
         <button
           type="button"
@@ -266,7 +267,7 @@ export function FollowBar() {
       )}
       <button
         type="button"
-        className={cn(BAR_BUTTON, paused ? 'bg-foreground/[0.07] hover:bg-foreground/[0.12] focus-visible:ring-ring' : 'bg-white/15 hover:bg-white/25 focus-visible:ring-white')}
+        className={cn(BAR_BUTTON, paused ? 'bg-foreground/[0.07] hover:bg-foreground/[0.12] focus-visible:ring-ring' : 'bg-black/15 hover:bg-black/25 focus-visible:ring-white')}
         onClick={() => useHere.getState().follow(undefined, `You stopped following ${whose.name}.`)}
       >
         Stop
@@ -275,7 +276,7 @@ export function FollowBar() {
   );
 }
 
-const BAR_BUTTON = 'h-7 shrink-0 rounded-lg px-3 text-[12.5px] font-semibold outline-none transition-[background-color,filter] focus-visible:ring-2 touch:h-9';
+const BAR_BUTTON = 'h-7 shrink-0 rounded-lg px-3 text-[12.5px] font-semibold outline-none transition-[background-color,filter] focus-visible:ring-2 touch:h-9 touch:tap';
 
 /**
  * Goes where the person or AI you follow goes: their section as they open it, or as the AI works in
@@ -353,12 +354,11 @@ export function HereAloud() {
   const sections = useApp((state) => state.info?.sections);
   const route = useRoute();
   const before = useRef<Map<string, string | undefined>>(undefined);
-  const [said, setSaid] = useState('');
   // An AI's edit in the section you have open, once it is on the page (editor/ai-writing.ts).
   useEffect(() => {
     const wrote = (event: Event) => {
       const { name, blocks } = (event as CustomEvent<AiWrote>).detail;
-      setSaid(`${name} made ${blocks === 1 ? 'a change' : `${blocks} changes`} here.`);
+      say(`${name} made ${blocks === 1 ? 'a change' : `${blocks} changes`} here.`);
     };
     window.addEventListener(AI_WROTE_EVENT, wrote);
     return () => window.removeEventListener(AI_WROTE_EVENT, wrote);
@@ -377,13 +377,9 @@ export function HereAloud() {
       else if (section !== was.get(name) && section && section === mine) lines.push(`${name} is in ${title(section) ?? 'this section'} with you.`);
     }
     for (const name of was.keys()) if (!now.has(name)) lines.push(`${name} left the notebook.`);
-    if (lines.length) setSaid(lines.join(' '));
+    if (lines.length) say(lines.join(' '));
   }, [entries]);
-  return (
-    <p className="sr-only" aria-live="polite">
-      {said}
-    </p>
-  );
+  return null;
 }
 
 /**

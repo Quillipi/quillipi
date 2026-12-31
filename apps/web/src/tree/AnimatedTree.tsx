@@ -13,11 +13,13 @@
  *   to its folder; typing a letter jumps to the next row starting with it. The original made every
  *   row its own Tab stop and let rows inside a closed folder take focus while invisible.
  * - A closed folder's rows are `inert`, so they can't be focused or found.
+ * - For screen readers (since 0.14.0) each list of rows is the tree, named, with nothing else in it: a
+ *   heading's buttons are beside it, and a row's ··· is in the row. Each row says how deep it is.
  * - TreeFolder can be controlled (`expanded`, `onExpandedChange`), so a folder opens by itself
  *   when the section you are in is inside it, and the open folders are remembered.
- * - Rows take `end` (marks beside the label) and `actions` (a ··· menu button that sits beside the
- *   row, not inside it, since a button can't hold a button), and `rowProps` for the row's button
- *   (drag and drop, the context menu).
+ * - Rows take `end` (marks beside the label) and `actions` (a ··· menu button), and `rowProps` for the
+ *   row itself (drag and drop, the context menu). A row is a `div` (Row), since a button can't hold the
+ *   ··· button, and Firefox doesn't let one be dragged.
  * - TreeBranch: a row with rows of its own (a section and its headings), so the accent line runs on
  *   down to the heading you are reading.
  * - The lines meet each row at its middle, measured, so they stay right on a touch screen's taller rows.
@@ -27,14 +29,11 @@
 import { LayoutGroup, MotionConfig, motion } from 'motion/react';
 import {
   Children,
-  type ButtonHTMLAttributes,
   type ComponentType,
   type HTMLAttributes,
   type KeyboardEvent,
-  type MouseEvent,
   type ReactNode,
   createContext,
-  forwardRef,
   isValidElement,
   useCallback,
   useContext,
@@ -117,6 +116,10 @@ export interface TreeListProps extends HTMLAttributes<HTMLDivElement> {
   children: ReactNode;
 }
 
+/** How deep the rows of a list are, from 1. */
+const TreeLevel = createContext(1);
+
+/** A list of rows with its lines. The outermost is the tree, by its `role` and name; one inside a row's folder is a group of it. */
 export function TreeList({ children, className, ...props }: TreeListProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [offsets, setOffsets] = useState<number[]>([]);
@@ -135,7 +138,7 @@ export function TreeList({ children, className, ...props }: TreeListProps) {
     if (!containerRef.current) return;
     const directChildren = Array.from(containerRef.current.children).filter((el) => el.tagName.toLowerCase() !== 'svg') as HTMLElement[];
     // Quillipi: the middle of the child's first row, which is 16 px for the original's 32 px rows and stays right on a phone's 44 px rows.
-    const newOffsets = directChildren.map((child) => child.offsetTop + (child.querySelector<HTMLElement>('[role=treeitem]')?.offsetHeight ?? 32) / 2);
+    const newOffsets = directChildren.map((child) => child.offsetTop + ((child.matches('[role=treeitem]') ? child : child.querySelector<HTMLElement>('[role=treeitem]'))?.offsetHeight ?? 32) / 2);
     // Quillipi: only a real change re-renders, since this runs after every render of the tree.
     setOffsets((before) => (before.length === newOffsets.length && before.every((y, i) => y === newOffsets[i]) ? before : newOffsets));
   }, []);
@@ -161,7 +164,59 @@ function HoverPill() {
   return <motion.div layoutId="tree-hover-pill" className="pointer-events-none absolute inset-0 z-0 rounded-md bg-accent/60" transition={{ type: 'spring', stiffness: 500, damping: 35 }} />;
 }
 
-export interface TreeItemProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+/** What a row's own element takes: drag and drop, the context menu, and marks for the code that drops on it. */
+export type RowProps = HTMLAttributes<HTMLDivElement> & Record<`data-${string}`, string>;
+
+/**
+ * Quillipi: one row, for every kind of them. Its name is its label and marks, without its ··· menu,
+ * which is in it but answers for itself: a press or a key there is never the row's.
+ */
+function Row({ id, press, disabled, actions, className, children, ...props }: Omit<HTMLAttributes<HTMLDivElement>, 'id'> & { id: string; press(): void; disabled?: boolean; actions?: ReactNode }) {
+  const { onHover } = useTreeContext();
+  const level = useContext(TreeLevel);
+  const name = useId();
+  return (
+    <div
+      role="treeitem"
+      aria-level={level}
+      aria-labelledby={name}
+      aria-disabled={disabled}
+      data-tree-id={id}
+      className={cn(
+        'group group/row relative flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 pl-8 text-left text-sm outline-none transition-colors select-none touch:h-11',
+        'focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background',
+        'data-[drop=before]:shadow-[inset_0_2px_0_var(--ring)] data-[drop=after]:shadow-[inset_0_-2px_0_var(--ring)] data-[drop=inside]:bg-accent data-[drop=inside]:ring-1 data-[drop=inside]:ring-ring',
+        disabled && 'pointer-events-none cursor-not-allowed opacity-40',
+        className,
+      )}
+      {...props}
+      onMouseEnter={() => !disabled && onHover(id)}
+      onClick={(event) => {
+        // React also brings the presses in the open menu, which is elsewhere on the page.
+        const target = event.target as Element;
+        if (!disabled && event.currentTarget.contains(target) && !target.closest('[data-row-actions]')) press();
+      }}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        props.onKeyDown?.(event);
+        if (event.defaultPrevented || disabled || (event.key !== 'Enter' && event.key !== ' ')) return;
+        event.preventDefault();
+        press();
+      }}
+    >
+      <span id={name} className="contents">
+        {children}
+      </span>
+      {actions && (
+        <span className="contents" data-row-actions="">
+          {actions}
+        </span>
+      )}
+    </div>
+  );
+}
+
+export interface TreeItemProps {
   id: string;
   label: string;
   icon?: IconType;
@@ -169,71 +224,37 @@ export interface TreeItemProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   disabled?: boolean;
   /** Quillipi: marks beside the label, such as • and ✦. */
   end?: ReactNode;
-  /** Quillipi: a ··· menu button, beside the row. */
-  actions?: ReactNode;
+  /** Quillipi: what a press does besides choosing the row, such as opening the section. */
+  onPress?: () => void;
 }
 
-export const TreeItem = forwardRef<HTMLButtonElement, TreeItemProps>(({ id, label, icon: Icon, badge, disabled, end, actions, className, onClick, ...props }, ref) => {
-  const { selectedId, hoveredId, variant, activeColor, onSelect, onHover } = useTreeContext();
+export function TreeItem({ id, label, icon: Icon, badge, disabled, end, onPress }: TreeItemProps) {
+  const { selectedId, hoveredId, variant, activeColor, onSelect } = useTreeContext();
   const isSelected = selectedId === id;
-  const isHovered = hoveredId === id;
-
-  const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
-    if (disabled) {
-      event.preventDefault();
-      return;
-    }
+  const press = () => {
     onSelect(id);
-    onClick?.(event);
-  };
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      if (!disabled) {
-        onSelect(id);
-        // Quillipi: Enter does what a click does, such as opening the section.
-        onClick?.(event as unknown as MouseEvent<HTMLButtonElement>);
-      }
-    }
+    onPress?.();
   };
 
   return (
-    <div data-tree-row className="group/row relative" onMouseEnter={() => !disabled && onHover(id)}>
-      <button
-        ref={ref}
-        type="button"
-        role="treeitem"
-        aria-selected={isSelected}
-        aria-disabled={disabled}
-        disabled={disabled}
-        data-tree-id={id}
-        onClick={handleClick}
-        onKeyDown={handleKeyDown}
-        className={cn(
-          'group relative flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 pl-8 text-left text-sm outline-none transition-colors select-none touch:h-11',
-          'focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background',
-          isSelected ? (variant === 'line' ? 'font-semibold text-foreground' : 'font-medium text-foreground') : 'font-normal text-muted-foreground',
-          disabled && 'pointer-events-none cursor-not-allowed opacity-40',
-          className,
-        )}
-        {...props}
-      >
-        {variant === 'pill' && isSelected && <motion.div layoutId="tree-selected-pill" className="pointer-events-none absolute inset-0 z-0 rounded-md bg-secondary" transition={{ type: 'spring', stiffness: 500, damping: 35 }} />}
-        {isHovered && (variant === 'line' || !isSelected) && <HoverPill />}
-        <div className="relative z-10 flex min-w-0 items-center gap-2">
-          {Icon && <Icon className={cn('size-4 shrink-0 transition-colors duration-150', isSelected ? (variant === 'line' ? activeColor : 'text-foreground') : 'text-muted-foreground group-hover:text-foreground')} />}
-          <span className="truncate leading-none transition-colors duration-150 group-hover:text-foreground">{label}</span>
-          {end}
-        </div>
-        {badge && <span className="relative z-10 ml-auto shrink-0 rounded bg-foreground/10 px-1.5 py-0.5 text-[10px] font-bold tracking-tight text-muted-foreground uppercase">{badge}</span>}
-      </button>
-      {actions}
-    </div>
+    <Row id={id} press={press} disabled={disabled} aria-selected={isSelected} className={rowText(isSelected, variant)}>
+      {variant === 'pill' && isSelected && <motion.div layoutId="tree-selected-pill" className="pointer-events-none absolute inset-0 z-0 rounded-md bg-secondary" transition={{ type: 'spring', stiffness: 500, damping: 35 }} />}
+      {hoveredId === id && (variant === 'line' || !isSelected) && <HoverPill />}
+      <span className="relative z-10 flex min-w-0 items-center gap-2">
+        {Icon && <Icon className={cn('size-4 shrink-0 transition-colors duration-150', isSelected ? (variant === 'line' ? activeColor : 'text-foreground') : 'text-muted-foreground group-hover:text-foreground')} />}
+        <span className="truncate leading-normal transition-colors duration-150 group-hover:text-foreground">{label}</span>
+        {end}
+      </span>
+      {badge && <span className="relative z-10 ml-auto shrink-0 rounded bg-foreground/10 px-1.5 py-0.5 text-[10px] font-bold tracking-tight text-muted-foreground uppercase">{badge}</span>}
+    </Row>
   );
-});
+}
 
-TreeItem.displayName = 'TreeItem';
+/** The row you are on stands out from the others. */
+function rowText(isSelected: boolean, variant: TreeVariant): string {
+  if (!isSelected) return 'font-normal text-muted-foreground';
+  return variant === 'line' ? 'font-semibold text-foreground' : 'font-medium text-foreground';
+}
 
 export interface TreeFolderProps extends HTMLAttributes<HTMLDivElement> {
   id: string;
@@ -248,7 +269,7 @@ export interface TreeFolderProps extends HTMLAttributes<HTMLDivElement> {
   disabled?: boolean;
   end?: ReactNode;
   actions?: ReactNode;
-  rowProps?: ButtonHTMLAttributes<HTMLButtonElement> & Record<`data-${string}`, string>;
+  rowProps?: RowProps;
 }
 
 export function TreeFolder({
@@ -273,22 +294,18 @@ export function TreeFolder({
     if (expanded === undefined) setOwnExpanded(next);
     onExpandedChange?.(next);
   };
-  const { hoveredId, onHover } = useTreeContext();
+  const { hoveredId } = useTreeContext();
   const contentId = useId();
-  const isHovered = hoveredId === id;
   const Icon = CustomIcon || (isExpanded ? FolderOpen : Folder);
 
   const handleToggle = () => {
     if (!disabled) setIsExpanded(!isExpanded);
   };
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     rowProps?.onKeyDown?.(event);
     if (event.defaultPrevented) return;
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      handleToggle();
-    } else if (event.key === 'ArrowRight' && !isExpanded) {
+    if (event.key === 'ArrowRight' && !isExpanded) {
       event.preventDefault();
       event.stopPropagation();
       setIsExpanded(true);
@@ -301,39 +318,34 @@ export function TreeFolder({
 
   return (
     <div className={cn('flex flex-col gap-0.5', className)} {...props}>
-      <div data-tree-row className="group/row relative" onMouseEnter={() => !disabled && onHover(id)}>
-        <button
-          type="button"
-          role="treeitem"
-          aria-expanded={isExpanded}
-          aria-controls={contentId}
-          disabled={disabled}
-          data-tree-id={id}
-          data-folder={isExpanded ? 'open' : 'closed'}
-          className={cn('group relative flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 pl-8 text-left text-sm outline-none transition-colors select-none touch:h-11 font-normal text-muted-foreground', 'focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background', 'data-[drop=before]:shadow-[inset_0_2px_0_var(--ring)] data-[drop=after]:shadow-[inset_0_-2px_0_var(--ring)] data-[drop=inside]:bg-accent data-[drop=inside]:ring-1 data-[drop=inside]:ring-ring', disabled && 'pointer-events-none cursor-not-allowed opacity-40')}
-          {...rowProps}
-          onClick={handleToggle}
-          onKeyDown={handleKeyDown}
-        >
-          {isHovered && <HoverPill />}
-          <div className="relative z-10 flex min-w-0 items-center gap-2">
-            <Icon className="size-4 shrink-0 transition-colors duration-150 text-muted-foreground group-hover:text-foreground" />
-            <span className="truncate leading-none transition-colors duration-150 group-hover:text-foreground">{label}</span>
-            {end}
-          </div>
-          <div className="relative z-10 flex items-center gap-1">
-            {badge && <span className="relative z-10 ml-auto shrink-0 rounded bg-foreground/10 px-1.5 py-0.5 text-[10px] font-bold tracking-tight text-muted-foreground uppercase">{badge}</span>}
-            <ChevronRight className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 group-hover:text-foreground', isExpanded && 'rotate-90')} />
-          </div>
-        </button>
-        {actions}
-      </div>
-      <div id={contentId} aria-hidden={!isExpanded} inert={!isExpanded} data-tree-collapse className={cn('grid transition-[grid-template-rows,opacity] duration-300 ease-in-out pl-4', isExpanded ? 'grid-rows-[1fr] opacity-100' : 'pointer-events-none grid-rows-[0fr] opacity-0')}>
+      <Row id={id} press={handleToggle} disabled={disabled} actions={actions} aria-expanded={isExpanded} aria-controls={contentId} data-folder={isExpanded ? 'open' : 'closed'} className="font-normal text-muted-foreground" {...rowProps} onKeyDown={handleKeyDown}>
+        {hoveredId === id && <HoverPill />}
+        <span className="relative z-10 flex min-w-0 items-center gap-2">
+          <Icon className="size-4 shrink-0 transition-colors duration-150 text-muted-foreground group-hover:text-foreground" />
+          <span className="truncate leading-normal transition-colors duration-150 group-hover:text-foreground">{label}</span>
+          {end}
+        </span>
+        <span className="relative z-10 flex items-center gap-1">
+          {badge && <span className="relative z-10 ml-auto shrink-0 rounded bg-foreground/10 px-1.5 py-0.5 text-[10px] font-bold tracking-tight text-muted-foreground uppercase">{badge}</span>}
+          <ChevronRight className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 group-hover:text-foreground', isExpanded && 'rotate-90')} />
+        </span>
+      </Row>
+      <div id={contentId} inert={!isExpanded} data-tree-collapse className={cn('grid transition-[grid-template-rows,opacity] duration-300 ease-in-out pl-4', isExpanded ? 'grid-rows-[1fr] opacity-100' : 'pointer-events-none grid-rows-[0fr] opacity-0')}>
         <div className="overflow-hidden">
-          <TreeList>{children}</TreeList>
+          <Inside>{children}</Inside>
         </div>
       </div>
     </div>
+  );
+}
+
+/** The rows inside a row, one level deeper. */
+function Inside({ children }: { children: ReactNode }) {
+  const level = useContext(TreeLevel);
+  return (
+    <TreeLevel.Provider value={level + 1}>
+      <TreeList>{children}</TreeList>
+    </TreeLevel.Provider>
   );
 }
 
@@ -349,11 +361,11 @@ export function TreeBranch({ id, label, icon: Icon, end, actions, expanded, rowP
   end?: ReactNode;
   actions?: ReactNode;
   expanded: boolean;
-  rowProps?: ButtonHTMLAttributes<HTMLButtonElement> & Record<`data-${string}`, string>;
+  rowProps?: RowProps;
   onPress(): void;
   children?: ReactNode;
 }) {
-  const { selectedId, hoveredId, variant, activeColor, onSelect, onHover } = useTreeContext();
+  const { selectedId, hoveredId, variant, activeColor, onSelect } = useTreeContext();
   const contentId = useId();
   const inside = Children.toArray(children).some((child) => isChildActive(child, selectedId));
   const isSelected = selectedId === id || inside;
@@ -364,40 +376,28 @@ export function TreeBranch({ id, label, icon: Icon, end, actions, expanded, rowP
   };
   return (
     <div className="flex flex-col gap-0.5">
-      <div data-tree-row className="group/row relative" onMouseEnter={() => onHover(id)}>
-        <button
-          type="button"
-          role="treeitem"
-          aria-selected={isSelected}
-          aria-expanded={hasRows ? expanded : undefined}
-          aria-controls={hasRows ? contentId : undefined}
-          data-tree-id={id}
-          data-folder={hasRows ? (expanded ? 'open' : 'closed') : undefined}
-          className={cn('group relative flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 pl-8 text-left text-sm outline-none transition-colors select-none touch:h-11', 'focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background', 'data-[drop=before]:shadow-[inset_0_2px_0_var(--ring)] data-[drop=after]:shadow-[inset_0_-2px_0_var(--ring)] data-[drop=inside]:bg-accent data-[drop=inside]:ring-1 data-[drop=inside]:ring-ring', isSelected ? (variant === 'line' ? 'font-semibold text-foreground' : 'font-medium text-foreground') : 'font-normal text-muted-foreground')}
-          {...rowProps}
-          onClick={press}
-          onKeyDown={(event) => {
-            rowProps?.onKeyDown?.(event);
-            if (event.defaultPrevented) return;
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault();
-              press();
-            }
-          }}
-        >
-          {hoveredId === id && <HoverPill />}
-          <div className="relative z-10 flex min-w-0 items-center gap-2">
-            {Icon && <Icon className={cn('size-4 shrink-0 transition-colors duration-150', isSelected ? activeColor : 'text-muted-foreground group-hover:text-foreground')} />}
-            <span className="truncate leading-none transition-colors duration-150 group-hover:text-foreground">{label}</span>
-            {end}
-          </div>
-        </button>
-        {actions}
-      </div>
+      <Row
+        id={id}
+        press={press}
+        actions={actions}
+        aria-selected={isSelected}
+        aria-expanded={hasRows ? expanded : undefined}
+        aria-controls={hasRows ? contentId : undefined}
+        data-folder={hasRows ? (expanded ? 'open' : 'closed') : undefined}
+        className={rowText(isSelected, variant)}
+        {...rowProps}
+      >
+        {hoveredId === id && <HoverPill />}
+        <span className="relative z-10 flex min-w-0 items-center gap-2">
+          {Icon && <Icon className={cn('size-4 shrink-0 transition-colors duration-150', isSelected ? activeColor : 'text-muted-foreground group-hover:text-foreground')} />}
+          <span className="truncate leading-normal transition-colors duration-150 group-hover:text-foreground">{label}</span>
+          {end}
+        </span>
+      </Row>
       {hasRows && (
-        <div id={contentId} aria-hidden={!expanded} inert={!expanded} data-tree-collapse className={cn('grid transition-[grid-template-rows,opacity] duration-300 ease-in-out pl-4', expanded ? 'grid-rows-[1fr] opacity-100' : 'pointer-events-none grid-rows-[0fr] opacity-0')}>
+        <div id={contentId} inert={!expanded} data-tree-collapse className={cn('grid transition-[grid-template-rows,opacity] duration-300 ease-in-out pl-4', expanded ? 'grid-rows-[1fr] opacity-100' : 'pointer-events-none grid-rows-[0fr] opacity-0')}>
           <div className="overflow-hidden">
-            <TreeList>{children}</TreeList>
+            <Inside>{children}</Inside>
           </div>
         </div>
       )}
@@ -421,15 +421,17 @@ export function TreeSection({ title, defaultExpanded = true, children, className
   return (
     <div className={cn('flex flex-col gap-0.5', className)}>
       <div className="flex items-center gap-0.5">
-        <button type="button" aria-expanded={isExpanded} aria-controls={contentId} onClick={() => setIsExpanded((prev) => !prev)} className="group flex min-w-0 flex-1 cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring touch:min-h-10">
+        <button type="button" aria-expanded={isExpanded} aria-controls={contentId} onClick={() => setIsExpanded((prev) => !prev)} className="group flex min-w-0 flex-1 cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring touch:min-h-11">
           <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase transition-colors duration-150 group-hover:text-foreground">{title}</span>
           <ChevronDown className={cn('size-3.5 text-muted-foreground transition-transform duration-200 group-hover:text-foreground', !isExpanded && '-rotate-90')} />
         </button>
         {actions}
       </div>
-      <div id={contentId} aria-hidden={!isExpanded} inert={!isExpanded} className={cn('grid transition-[grid-template-rows,opacity] duration-300 ease-in-out', isExpanded ? 'grid-rows-[1fr] opacity-100' : 'pointer-events-none grid-rows-[0fr] opacity-0')}>
+      <div id={contentId} inert={!isExpanded} className={cn('grid transition-[grid-template-rows,opacity] duration-300 ease-in-out', isExpanded ? 'grid-rows-[1fr] opacity-100' : 'pointer-events-none grid-rows-[0fr] opacity-0')}>
         <div className="overflow-hidden">
-          <TreeList>{children}</TreeList>
+          <TreeList role="tree" aria-label={title}>
+            {children}
+          </TreeList>
         </div>
       </div>
     </div>
@@ -473,16 +475,19 @@ export function TreeView({
   const handleMouseLeave = useCallback(() => setHoveredId(null), []);
 
   // Quillipi: one Tab stop, on the row last focused, else the selected one, else the first.
+  const stopAt = (current: HTMLElement | undefined) => {
+    for (const row of nav.current?.querySelectorAll<HTMLElement>('[role=treeitem]') ?? []) row.tabIndex = row === current ? 0 : -1;
+  };
   useLayoutEffect(() => {
     const rows = visibleRows(nav.current);
-    const current = rows.find((row) => row.dataset.treeId === focused.current) ?? rows.find((row) => row.getAttribute('aria-selected') === 'true') ?? rows[0];
-    for (const row of nav.current?.querySelectorAll<HTMLElement>('[role=treeitem]') ?? []) row.tabIndex = row === current ? 0 : -1;
+    stopAt(rows.find((row) => row.dataset.treeId === focused.current) ?? rows.find((row) => row.getAttribute('aria-selected') === 'true') ?? rows[0]);
   });
 
   // Quillipi: the WAI-ARIA tree keys.
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    const row = (event.target as HTMLElement).closest<HTMLElement>('[role=treeitem]');
-    if (!row || event.ctrlKey || event.metaKey || event.altKey) return;
+    const row = event.target as HTMLElement;
+    // A key in a row's ··· menu, or on a heading's button, isn't for the rows.
+    if (row.getAttribute('role') !== 'treeitem' || event.ctrlKey || event.metaKey || event.altKey) return;
     const rows = visibleRows(nav.current);
     const at = rows.indexOf(row);
     const go = (target: HTMLElement | undefined) => {
@@ -516,13 +521,13 @@ export function TreeView({
       <LayoutGroup id="branching-tree-nav">
         <nav
           ref={nav}
-          role="tree"
-          aria-orientation="vertical"
           onMouseLeave={handleMouseLeave}
           onKeyDown={onKeyDown}
           onFocus={(event) => {
-            const id = (event.target as HTMLElement).closest<HTMLElement>('[role=treeitem]')?.dataset.treeId;
-            if (id) focused.current = id;
+            const row = (event.target as HTMLElement).closest<HTMLElement>('[role=treeitem]');
+            if (!row) return;
+            focused.current = row.dataset.treeId ?? null;
+            stopAt(row);
           }}
           className={cn('flex w-full flex-col gap-0.5 px-1 select-none', className)}
           {...props}
@@ -537,11 +542,11 @@ export function TreeView({
 
 /** The rows a person can see and reach, top to bottom: none inside a closed folder. */
 function visibleRows(nav: HTMLElement | null): HTMLElement[] {
-  return [...(nav?.querySelectorAll<HTMLElement>('[role=treeitem]') ?? [])].filter((row) => !row.closest('[inert]') && !row.hasAttribute('disabled'));
+  return [...(nav?.querySelectorAll<HTMLElement>('[role=treeitem]') ?? [])].filter((row) => !row.closest('[inert]') && row.getAttribute('aria-disabled') !== 'true');
 }
 
 /** The folder row a row sits under. */
 function parentRow(row: HTMLElement): HTMLElement | undefined {
   const collapse = row.closest('[data-tree-collapse]');
-  return collapse?.parentElement?.querySelector<HTMLElement>(':scope > [data-tree-row] > [role=treeitem]') ?? undefined;
+  return collapse?.parentElement?.querySelector<HTMLElement>(':scope > [role=treeitem]') ?? undefined;
 }

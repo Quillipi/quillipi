@@ -76,6 +76,7 @@
  *   never given to another notebook.
  */
 import {
+  ACTIVE_EVERY_MS,
   ABOUT_LOSS,
   FOR_RUNNERS,
   INBOX_MORE,
@@ -119,6 +120,7 @@ import {
   type AccessPerson,
   type AgentActor,
   type AuditEntry,
+  type AuditPage,
   type AuditWho,
   CLOSE_NO_ACCESS,
   CLOSE_SIGNED_OUT,
@@ -252,8 +254,6 @@ const KV_DAYS_KEPT = 7;
 export const SIGNED_OUT_SHOWN_MS = 30 * DAY_MS;
 /** An access key's connection has the client ID `key:` and its own ID, which no app's client ID can be. */
 const KEY_CLIENT = 'key:';
-/** When a person was last active is kept to the hour, so using Quillipi writes little. */
-const ACTIVE_EVERY_MS = 60 * 60_000;
 /** A notebook's address from before it moved reaches it this long (since 0.9.1), as an organization's old address does. */
 const OLD_NAME_MS = 90 * DAY_MS;
 /** The longest name a person goes by here, from their GitHub profile. */
@@ -282,6 +282,9 @@ export const ERASE_RETRY_MS = 60 * 60_000;
  * are. Before the owner is known, before the setup, nobody can sign in, so every caller is the owner.
  */
 export type Standing = 'owner' | 'member' | 'invited' | 'none';
+
+/** What a page hears as it closes because its person signed out everywhere. */
+export const SIGNED_OUT_REASON = 'You signed out everywhere. Sign in again to go on.';
 
 /**
  * A live connection's close reason, which WebSockets cap at 123 bytes: cut at a character, never
@@ -314,6 +317,12 @@ export function mayEnter(standing: Standing): boolean {
 
 /** A person's levels in the notebooks they may see, worked out with one query for their roles and one for their own levels. */
 type LevelOf = (card: NotebookCard) => Level | undefined;
+
+/** What someone with a notebook open may do there now (since 0.14.0): nothing when they can't see it, or signed out everywhere. */
+export interface LevelNow {
+  level?: Level;
+  signedOut?: true;
+}
 
 /** What a browser's session may reach now, from one library call per request (since 0.9.1). */
 export interface SessionCheck {
@@ -607,6 +616,8 @@ export interface LibraryOptions {
   onChange?: (change: LibraryChange) => void;
   /** Asks for eraseDue() to run no later than `time`: the library's Durable Object alarm (since 0.10.3). */
   schedule?: (time: number) => Promise<void>;
+  /** Whether a person has a page of Quillipi open now (since 0.14.0): each keeps a live connection to the library. */
+  isHere?: (person: string) => boolean;
 }
 
 export class Library {
@@ -831,8 +842,8 @@ export class Library {
    * card, and starts its room with an About section and a first commit by the person who made it,
    * or whom the AI works for. The room is taken before it is asked, so two New notebooks at the same
    * moment never get the same one. `byAgent` says an AI asked, from a chat; an AI asking again within
-   * 5 minutes for the notebook it just made, in the same space with the same title and line, gets
-   * that one rather than a second.
+   * 5 minutes for the notebook it just made for its person, in the same space with the same title and
+   * line, gets that one rather than a second.
    *
    * Its name is unique in its space (`roadmap`); its room, which is also its GitHub repo, is unique in
    * the Quillipi and never changes: the name for the owner's own notebooks, as before 0.9.0, and with
@@ -858,7 +869,7 @@ export class Library {
       const now = this.now();
       const again = this.cards().find(
         (card) =>
-          card.byAgent && card.createdBy === by && card.from === 'new' && !card.archived && card.title === name && (card.about ?? '') === line && now - card.createdAt < REPEAT_MS && (!where || sameSpace(this.spaceOf(card), where)),
+          card.byAgent && card.createdBy === by && (card.maker ?? '') === who && card.from === 'new' && !card.archived && card.title === name && (card.about ?? '') === line && now - card.createdAt < REPEAT_MS && (!where || sameSpace(this.spaceOf(card), where)),
       );
       if (again) return again;
     }
@@ -1102,7 +1113,8 @@ export class Library {
     const { card, org } = this.manageAccess(person, room);
     const role = this.orgs.role(target, org.id);
     const about = this.aboutPerson(target);
-    if (!role) throw new UserError(`${about.name} isn’t in ${org.name}. Share it with their GitHub username to invite them as a Guest, or invite them to ${org.name} first.`);
+    // Not by name (since 0.14.0): they may be in another organization here, which is nobody's business in this one.
+    if (!role) throw new UserError(`They aren’t in ${org.name}. Share it with their GitHub username to invite them as a Guest, or invite them to ${org.name} first.`);
     if (role === 'owner' || role === 'admin') throw new UserError(`${about.name} is ${aRole(role)} of ${org.name}, with Full access to every notebook in it.`);
     if (role === 'guest' && level !== null && lower(level, GUEST_MOST) !== level) throw new UserError(`${about.name} is a Guest of ${org.name}: Guests get at most Can review. Full access stays with ${org.name}’s own people.`);
     const was = this.grantsIn(card.id).get(target);
@@ -1405,7 +1417,7 @@ export class Library {
   private async tellRooms(changes: readonly LevelChange[], reason: string): Promise<void> {
     const access = this.options.rooms.access;
     if (!access || !changes.length) return;
-    await Promise.allSettled(changes.map(({ room, person, level }) => access(room, person, level, reason)));
+    await Promise.all(changes.map(({ room, person, level }) => reach(room, () => access(room, person, level, reason))));
   }
 
   /** Which notebook tools use when they name none, for one person and their AIs (since 0.9.1; the owner when left out), one they can see. */
@@ -1730,8 +1742,7 @@ export class Library {
    */
   session(person: string, issued: number, address?: string): SessionCheck {
     const row = this.sql.exec('SELECT signed_out, active FROM people WHERE id = ?', person).toArray()[0];
-    const signedOut = row?.signed_out === null || row?.signed_out === undefined ? undefined : Number(row.signed_out);
-    const ended = signedOut !== undefined && issued <= signedOut;
+    const ended = endedBy(row?.signed_out, issued);
     const standing = this.standing(person);
     const who = this.person(person);
     if (ended || !mayEnter(standing)) {
@@ -1745,6 +1756,18 @@ export class Library {
     const gone = opened ? undefined : this.goneFrom(person, address);
     const deleted = opened || gone ? undefined : this.deletedAt(person, address);
     return { standing, ended, ...(who ? { person: who } : {}), ...guest, ...(opened ? { opened } : {}), ...(gone ? { gone } : {}), ...(deleted ? { deleted } : {}) };
+  }
+
+  /**
+   * What a person may do in a room now, signed in at `issued`, for a live connection that has just
+   * opened there (since 0.14.0): nothing once they can't see its notebook, or signed out everywhere.
+   * The Worker asked before it opened, and a change made in between reached no connection of theirs.
+   */
+  levelNow(person: string, issued: number, room: string): LevelNow {
+    if (endedBy(this.sql.exec('SELECT signed_out FROM people WHERE id = ?', person).toArray()[0]?.signed_out, issued)) return { signedOut: true };
+    const card = this.card(room);
+    const level = card && mayEnter(this.standing(person)) ? this.levelOf(person, card) : undefined;
+    return level ? { level } : {};
   }
 
   /**
@@ -1789,13 +1812,12 @@ export class Library {
   async signOutEverywhere(person: string): Promise<void> {
     if (!this.person(person)) throw new UserError('Quillipi doesn’t know you yet. Sign out and in again.');
     this.sql.exec('UPDATE people SET signed_out = ? WHERE id = ?', this.now(), person);
-    const reason = 'You signed out everywhere. Sign in again to go on.';
-    this.options.onChange?.({ type: 'closed', person, code: CLOSE_SIGNED_OUT, reason });
+    this.options.onChange?.({ type: 'closed', person, code: CLOSE_SIGNED_OUT, reason: SIGNED_OUT_REASON });
     await this.closeRooms(
       this.cardsFor(person).map((card) => card.id),
       person,
       CLOSE_SIGNED_OUT,
-      reason,
+      SIGNED_OUT_REASON,
     );
   }
 
@@ -1804,12 +1826,29 @@ export class Library {
     return !this.orgs.others(this.ownerId() ?? '');
   }
 
-  /** Every name people here go by, their GitHub usernames too, which no AI may take (sign-in.ts, renames). */
-  peopleNames(): string[] {
-    return this.sql
-      .exec('SELECT name, login FROM people')
-      .toArray()
-      .flatMap((row) => [String(row.name), ...(row.login ? [String(row.login)] : [])]);
+  /**
+   * The names no AI of `whose` may take, a person or an organization's own key: those people go by,
+   * their GitHub usernames too (sign-in.ts, nameFor). Only of the people they can see, and the owner,
+   * whom the sign-in page names (since 0.14.0): a name refused for someone else's sake would tell that
+   * they are in this Quillipi.
+   */
+  peopleNames(whose: string): string[] {
+    const org = keyOrg(whose);
+    const people = new Set(org === undefined ? [whose, ...this.peopleSeenBy(whose)] : this.orgs.members(org));
+    const owner = this.ownerId();
+    if (owner) people.add(owner);
+    return [...people].flatMap((id) => {
+      const who = this.person(id);
+      return who ? [who.name, ...(who.login ? [who.login] : [])] : [];
+    });
+  }
+
+  /** Everyone in the organizations a person is in as more than a Guest, and in the notebooks they can open. */
+  private peopleSeenBy(person: string): string[] {
+    const orgs = [...this.orgs.rolesOf(person)].flatMap(([org, role]) => (role === 'guest' ? [] : this.orgs.members(org)));
+    const levelOf = this.levelsOf(person);
+    const inNotebooks = this.cards().flatMap((card) => (levelOf(card) ? [...this.levelsIn(card).keys()] : []));
+    return [...orgs, ...inNotebooks];
   }
 
   /** How many of a person's AI apps and access keys can use the notebooks now: apps not disconnected and used in the last 90 days, and keys not deleted. */
@@ -1835,7 +1874,7 @@ export class Library {
   private async closeRooms(ids: readonly string[], person: string, code: number, reason: string): Promise<void> {
     const close = this.options.rooms.close;
     if (!close) return;
-    await Promise.allSettled(ids.map((id) => close(id, person, code, reason)));
+    await Promise.all(ids.map((id) => reach(id, () => close(id, person, code, reason))));
   }
 
   // Spaces and organizations (since 0.9.0) --------------------------------------------------------
@@ -1945,8 +1984,13 @@ export class Library {
     return this.orgs.of(person);
   }
 
-  /** Whether an organization's address can be had: Make an organization and its settings check as you type. */
-  slugCheck(slug: string): SlugCheck {
+  /**
+   * Whether an organization's address can be had, as it is typed: for the owner, who makes
+   * organizations, and those who run one, who change its address. To anyone else a taken address
+   * would only tell that an organization they aren't in is here (since 0.14.0).
+   */
+  slugCheck(person: string, slug: string): SlugCheck {
+    if (person !== this.ownerId() && ![...this.orgs.rolesOf(person).values()].some(runs)) throw new UserError('Only people who run an organization here choose an address.');
     return this.orgs.check(slug);
   }
 
@@ -1976,8 +2020,10 @@ export class Library {
     if (!canInOrg(role, 'see people', org.rules)) throw new UserError(`Guests of ${org.name} see only the notebooks shared with them.`);
     const looking = this.levelsOf(person);
     const visible = this.cardsIn({ kind: 'org', id }).filter((card) => !card.archived && looking(card) !== undefined);
+    const orgKeys = runs(role) ? this.orgKeysOf(id) : [];
     const people: OrgPerson[] = this.orgs.memberRecords(id).map((member) => {
       const row = this.sql.exec('SELECT login, name, active FROM people WHERE id = ?', member.person).toArray()[0];
+      const keys = orgKeys.filter((key) => key.by.id === member.person).map((key) => key.name);
       return {
         id: member.person,
         ...(row?.login ? { login: String(row.login) } : {}),
@@ -1985,8 +2031,10 @@ export class Library {
         role: member.role,
         joined: member.joined,
         ...(row?.active !== null && row?.active !== undefined ? { active: Number(row.active) } : {}),
+        ...(this.options.isHere?.(member.person) ? { here: true as const } : {}),
         ais: this.aisOf(member.person),
         ...(member.role === 'guest' ? { notebooks: this.sharedWith(member.person, visible) } : {}),
+        ...(keys.length ? { keys } : {}),
       };
     });
     if (!canInOrg(role, 'invite', org.rules)) return { people };
@@ -2222,17 +2270,19 @@ export class Library {
   }
 
 
-  /** An organization's audit log, newest first, for its Owners and Admins. */
   /**
-   * An organization's audit log, newest first. An AI that did something goes with whom it worked
-   * for, by the name they are known by now (since 0.11.0), so someone else's AI reads with its person.
+   * A page of an organization's audit log, newest first, for its Owners and Admins: the entries older
+   * than `before`, or the newest. An AI that did something goes with whom it worked for, by the name
+   * they are known by now (since 0.11.0), so someone else's AI reads with its person.
    */
-  auditLog(person: string, id: string, limit?: number): AuditEntry[] {
-    return this.orgs.audit(person, id, limit).map((entry) => {
+  auditLog(person: string, id: string, before?: number): AuditPage {
+    const { entries, older } = this.orgs.audit(person, id, before);
+    const named = entries.map((entry) => {
       if (entry.who.kind !== 'ai' || !entry.who.person) return entry;
       const name = this.personName(entry.who.person);
       return name ? { ...entry, who: { ...entry.who, personName: name } } : entry;
     });
+    return { entries: named, ...(older ? { older } : {}) };
   }
 
   /**
@@ -2718,7 +2768,7 @@ export class Library {
   private async closeEveryone(rooms: readonly string[], reason: string): Promise<void> {
     const closeAll = this.options.rooms.closeAll;
     if (!closeAll) return;
-    await Promise.allSettled(rooms.map((room) => closeAll(room, CLOSE_NO_ACCESS, reason)));
+    await Promise.all(rooms.map((room) => reach(room, () => closeAll(room, CLOSE_NO_ACCESS, reason))));
   }
 
   /** Of these people, those who can't come in any more: their Home and their own notebooks close, saying why. */
@@ -3143,14 +3193,14 @@ export class Library {
 
   /**
    * Gives a connection the name its work is credited by from now on; commits already made keep the
-   * name they were made with. Never a person's name (`people`), so an AI's work is never taken for
-   * theirs, and never another connection's, so credit stays plain.
+   * name they were made with. Never a person's name, so an AI's work is never taken for theirs, and
+   * never another connection's, so credit stays plain.
    */
-  renameConnection(person: string, id: string, name: string, people: readonly (string | undefined)[]): Connection {
+  renameConnection(person: string, id: string, name: string): Connection {
     const connection = this.connection(person, id);
     if (!connection) throw new UserError('That AI isn’t connected any more.');
     if (connection.via === 'key' && !connection.live) throw new UserError('That key was deleted.');
-    const label = this.nameFor(person, name, people, id);
+    const label = this.nameFor(person, name, id);
     this.sql.exec('UPDATE connections SET label = ? WHERE id = ?', label, id);
     return { ...connection, label };
   }
@@ -3177,11 +3227,11 @@ export class Library {
    * (`secret`: its SHA-256, in hex). The key itself never reaches the library. At most 20 at once.
    * Making one is logged, which rings the bell.
    */
-  makeKey(person: string, name: string, mode: AiMode, secret: string, people: readonly (string | undefined)[]): AccessKey {
+  makeKey(person: string, name: string, mode: AiMode, secret: string): AccessKey {
     if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error('An access key is kept as its SHA-256, in hex.');
     if (!isAiMode(mode)) throw new UserError('Choose Read and write, Commits wait for you, or Read only.');
     if (this.keys(person).length >= MAX_ACCESS_KEYS) throw new UserError(`You can have at most ${MAX_ACCESS_KEYS} access keys. Delete one you no longer use, then make this one.`);
-    const label = this.nameFor(person, name, people);
+    const label = this.nameFor(person, name);
     const id = newId(this.takenIds());
     const made = this.now();
     this.sql.exec(
@@ -3286,13 +3336,13 @@ export class Library {
    * organization's `notebooks`, by ID, or with null all of them, new ones too. At most 20 at once.
    * The audit log says who made it, and what it may do where.
    */
-  makeOrgKey(person: string, id: string, made: { name: string; mode: AiMode; notebooks: readonly string[] | null }, secret: string, people: readonly (string | undefined)[]): OrgKey {
+  makeOrgKey(person: string, id: string, made: { name: string; mode: AiMode; notebooks: readonly string[] | null }, secret: string): OrgKey {
     const org = this.orgs.manage(person, id);
     if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error('An access key is kept as its SHA-256, in hex.');
     if (!isAiMode(made.mode)) throw new UserError('Choose Read and write, Commits wait for review, or Read only.');
     if (this.orgKeysOf(id).length >= MAX_ACCESS_KEYS) throw new UserError(`${org.name} can have at most ${MAX_ACCESS_KEYS} keys. Delete one it no longer uses, then make this one.`);
     const owner = spaceKey({ kind: 'org', id });
-    const label = this.nameFor(owner, made.name, people);
+    const label = this.nameFor(owner, made.name);
     const rooms = made.notebooks === null ? undefined : this.notebookList(made.notebooks, owner);
     const key = newId(this.takenIds());
     this.sql.transaction(() => {
@@ -3320,14 +3370,14 @@ export class Library {
    * notebooks (null for all of the organization's, new ones too), or any of them. Each part that
    * changed goes into the audit log; the key is held to it from its next request.
    */
-  changeOrgKey(person: string, id: string, keyId: string, change: { name?: string; mode?: AiMode; notebooks?: readonly string[] | null }, people: readonly (string | undefined)[]): OrgKey {
+  changeOrgKey(person: string, id: string, keyId: string, change: { name?: string; mode?: AiMode; notebooks?: readonly string[] | null }): OrgKey {
     this.orgs.manage(person, id);
     const owner = spaceKey({ kind: 'org', id });
     const key = this.connection(owner, keyId);
     if (key?.via !== 'key' || !key.live) throw new UserError('That key was deleted.');
     if (change.mode !== undefined && !isAiMode(change.mode)) throw new UserError('Choose Read and write, Commits wait for review, or Read only.');
     // Everything is checked before anything is written, so a refused part changes nothing.
-    const label = change.name === undefined ? key.label : this.nameFor(owner, change.name, people, keyId);
+    const label = change.name === undefined ? key.label : this.nameFor(owner, change.name, keyId);
     const mode = change.mode ?? key.mode;
     const rooms = change.notebooks === undefined ? key.notebooks : change.notebooks === null ? undefined : this.notebookList(change.notebooks, owner);
     const who = this.auditWho(person);
@@ -3412,11 +3462,11 @@ export class Library {
     return connection;
   }
 
-  /** Logs a change to what one person's AI may do, keeping the latest MAX_RIGHTS_KEPT. */
+  /** Logs a change to what one person's AI may do, keeping their latest MAX_RIGHTS_KEPT (since 0.14.0; before, everyone's together, so one person's could push out another's). */
   private logRights(person: string, entry: Omit<RightsChange, 'id' | 'at'>): void {
     const at = this.now();
     this.sql.exec('INSERT INTO rights (at, entry, person) VALUES (?, ?, ?)', at, JSON.stringify({ at, ...entry }), person);
-    this.sql.exec('DELETE FROM rights WHERE id NOT IN (SELECT id FROM rights ORDER BY id DESC LIMIT ?)', MAX_RIGHTS_KEPT);
+    this.sql.exec('DELETE FROM rights WHERE person = ? AND id NOT IN (SELECT id FROM rights WHERE person = ? ORDER BY id DESC LIMIT ?)', person, person, MAX_RIGHTS_KEPT);
     // Whoever did it with their sign-in, they hear of it (since 0.13.1; before, from the bell on their next visit).
     if (entry.what === 'connected' || entry.what === 'key made') this.tell([person], { what: entry.what === 'connected' ? 'ai connected' : 'key made', by: { kind: 'ai', name: entry.ai }, ...(entry.mode ? { mode: entry.mode } : {}) });
   }
@@ -3439,14 +3489,14 @@ export class Library {
   }
 
   /**
-   * A connection's name from what the person typed, tidied: never a person's name (`people`), so an
-   * AI's work is never taken for theirs, and never another connection's, so credit stays plain.
+   * A connection's name from what the person typed, tidied: never a person's name, so an AI's work is
+   * never taken for theirs, and never another connection's, so credit stays plain.
    */
-  private nameFor(person: string, name: string, people: readonly (string | undefined)[], except?: string): string {
+  private nameFor(person: string, name: string, except?: string): string {
     const label = aiName(name);
     if (!label) throw new UserError('Give it a name.');
     if (label.length > MAX_AI_NAME) throw new UserError(`A name can be at most ${MAX_AI_NAME} characters.`);
-    if (isPersonName(label, people)) throw new UserError(`“${label}” is a person’s name. An AI goes by a name of its own, so its work is never taken for a person’s.`);
+    if (isPersonName(label, this.peopleNames(person))) throw new UserError(`“${label}” is a person’s name. An AI goes by a name of its own, so its work is never taken for a person’s.`);
     const other = this.named(person).find((candidate) => candidate.id !== except && candidate.label.toLowerCase() === label.toLowerCase());
     if (other) throw new UserError(`Another AI is already called “${other.label}”.`);
     return label;
@@ -3770,6 +3820,23 @@ function registered(client: string): boolean {
   return !/^https:\/\//i.test(client) && !client.startsWith(KEY_CLIENT);
 }
 
+
+/** Whether a session that began at `issued` is over: its person signed out everywhere since, at `signedOut`. */
+function endedBy(signedOut: unknown, issued: number): boolean {
+  return signedOut !== null && signedOut !== undefined && issued <= Number(signedOut);
+}
+
+/**
+ * Tells a room that someone's access changed, and again if it didn't answer (since 0.14.0), as when it
+ * was just starting anew: a page of theirs would else keep what they no longer have until it closes.
+ */
+async function reach(room: string, tell: () => Promise<unknown>): Promise<void> {
+  try {
+    await tell().catch(tell);
+  } catch (error) {
+    console.error(`Could not tell ${room} that someone’s access changed:`, error);
+  }
+}
 
 /** A name for an AI as people read it: on one line, with its spaces tidied. */
 export function aiName(text: string): string {

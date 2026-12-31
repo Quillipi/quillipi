@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 // The schema's image and drawing views import the editor's API module, which reads the page's address.
 vi.stubGlobal('location', new URL('http://127.0.0.1/n/test'));
 const { blocksToDoc, docToBlocks } = await import('../src/editor/convert');
-const { editorExtensions } = await import('../src/editor/schema');
+const { copiedAttribute, editorExtensions } = await import('../src/editor/schema');
 
 const schema = getSchema(editorExtensions());
 
@@ -54,3 +54,18 @@ describe("agents' text in the editor's form", () => {
   });
 });
 
+describe('a figure pasted from another page (0.14.0)', () => {
+  it('keeps its place, size and shapes when they are ones Quillipi has, else the usual ones', () => {
+    expect(copiedAttribute('wrap', 'left', 'inline')).toBe('left');
+    expect(copiedAttribute('wrap', 'over the text', 'inline')).toBe('inline');
+    expect(copiedAttribute('width', '40', 100)).toBe(40);
+    for (const wide of ['very', '', 'null', '"40"']) expect(copiedAttribute('width', wide, 100)).toBe(100);
+    expect(copiedAttribute('aspect', '1.6', null)).toBe(1.6);
+    expect(copiedAttribute('aspect', 'null', null)).toBeNull();
+    const box = { id: 'k1', kind: 'box', label: 'Start', x: 10, y: 10, w: 112, h: 44 };
+    expect(copiedAttribute('elements', JSON.stringify([box, null, { id: 'k2' }]), [])).toEqual([box]);
+    expect(copiedAttribute('elements', '[{', [])).toEqual([]);
+    expect(copiedAttribute('caption', 'The front "door"', '')).toBe('The front "door"');
+    expect(copiedAttribute('src', null, '')).toBe('');
+  });
+});

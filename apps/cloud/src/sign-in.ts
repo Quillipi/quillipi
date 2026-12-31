@@ -109,8 +109,8 @@ export function callback(request: Request, env: Served): Promise<Response> {
     }
     await shelf.keepPerson({ id: String(user.id), login: user.login, ...(user.name ? { name: user.name } : {}) });
     const app = await oauth.describeConsent(original);
-    // An app may not take a person's name, anyone's here, so its work is never taken for theirs.
-    const agent = agentName(app, [env.OWNER_NAME, github.login, user.login, user.name, ...(await shelf.peopleNames())]);
+    // An app may not take the name of a person here whom they know, so its work is never taken for theirs.
+    const agent = agentName(app, [env.OWNER_NAME, github.login, user.login, user.name, ...(await shelf.peopleNames(String(user.id)))]);
     const props: DoorProps = { agent };
     const scope = original.scope.includes(OFFLINE) ? [SCOPE, OFFLINE] : [SCOPE];
     // The app's connection, with where it signs in from and, if it is new, what it may do; and for

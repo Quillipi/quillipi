@@ -79,18 +79,17 @@ export const door = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (request.method !== 'POST') return Response.json({ error: 'Use POST.' }, { status: 405, headers: { allow: 'POST' } });
     const { caller, byKey } = callerOf(ctx as OAuthResourceContext<DoorProps>);
+    // A sign-in that doesn't say whose it is gets nothing (since 0.14.0): before, it was taken for the owner's.
+    if (!caller) return refuse('This sign-in doesn’t say who it is for. Connect Quillipi again from your app.');
     // What it may do, asked on every request: the tools it is shown depend on it. Someone no longer
     // in this Quillipi, or a key deleted after its check let this request in, is told why.
-    let access: Access | undefined;
-    if (typeof caller !== 'string') {
-      const admitted = await library(env).admit(caller);
-      if ('refused' in admitted) return Response.json({ error: 'invalid_token', error_description: admitted.refused }, { status: 401 });
-      access = admitted.access;
-    }
-    const mode = access?.mode ?? 'edit';
+    const admitted = await library(env).admit(caller);
+    if ('refused' in admitted) return refuse(admitted.refused);
+    const { access } = admitted;
+    const { mode } = access;
     // A call to a tool this connection isn't given, as from an app that kept the tools it listed
     // before its mode changed, is answered here with why, not with "Tool not found".
-    const refused = access && (await refusedCall(request, access));
+    const refused = await refusedCall(request, access);
     if (refused) return Response.json(refused);
     const opening = await openingOf(request);
     // The list of notebooks goes in the instructions, which an app reads once, when it connects.
@@ -98,9 +97,8 @@ export const door = {
     if (opening) {
       text = await instructionsFor(env, access);
       // One line per connection, so Cloudflare's logs show which app came, as what, and how.
-      const who = typeof caller === 'string' ? caller : caller.app;
-      const kind = !byKey ? '' : access?.actor.org ? ` (${access.actor.org.name}’s key)` : ' (access key)';
-      console.log(`Connected: ${who}${kind}${mode === 'edit' ? '' : `, ${mode}`}, as ${describeApp(opening)}.`);
+      const kind = !byKey ? '' : access.actor.org ? ` (${access.actor.org.name}’s key)` : ' (access key)';
+      console.log(`Connected: ${caller.app}${kind}${mode === 'edit' ? '' : `, ${mode}`}, as ${describeApp(opening)}.`);
     }
     // Calls are made as the caller's connection, which the library names (callTool).
     const server = createMcpServer({ call: (tool, args) => callTool(env, caller, tool, args) }, pkg.version, {
@@ -116,6 +114,11 @@ export const door = {
     return transport.handleRequest(acceptingJson(request));
   },
 } satisfies ExportedHandler<Env>;
+
+/** Turns a request away, as an app is told that its sign-in is no good. */
+function refuse(why: string): Response {
+  return Response.json({ error: 'invalid_token', error_description: why }, { status: 401 });
+}
 
 export function library(env: Env) {
   return env.LIBRARY.get(env.LIBRARY.idFromName(LIBRARY_NAME));
@@ -195,8 +198,8 @@ function chosenBy(org: string | undefined): string {
  * AIs read and write too, which the library checks (since 0.11.0). An organization's own key never
  * makes one (since 0.11.2): a new notebook needs a person to set it up and share it.
  */
-function canMakeNotebooks(access: (Pick<Access, 'mode' | 'notebooks'> & { org?: unknown }) | undefined): boolean {
-  return !access || (access.mode === 'edit' && !access.notebooks && access.org === undefined);
+function canMakeNotebooks(access: Pick<Access, 'mode' | 'notebooks'> & { org?: unknown }): boolean {
+  return access.mode === 'edit' && !access.notebooks && access.org === undefined;
 }
 
 interface NewNotebook {
@@ -248,13 +251,13 @@ function room(env: Env, id: string) {
  * Who is calling: the person and the app's client ID, which workers-oauth-provider puts beside
  * every token it checks, those of sign-ins from before 0.6.0 included, and the app's name from its
  * sign-in; or an access key's connection, which its check gives (keys.ts), with whether it may only
- * read. Without either, the app is known by its name alone.
+ * read. Nobody, when neither says.
  */
-function callerOf(ctx: OAuthResourceContext<DoorProps>): { caller: Caller | string; byKey: boolean } {
+function callerOf(ctx: OAuthResourceContext<DoorProps>): { caller?: Caller; byKey: boolean } {
   const { agent, key } = ctx.props;
   if (key) return { caller: { person: key.person, client: key.client, app: agent }, byKey: true };
   const { userId, clientId } = ctx.auth ?? {};
-  return { caller: userId && clientId ? { person: userId, client: clientId, app: agent } : agent, byKey: false };
+  return { ...(userId && clientId ? { caller: { person: userId, client: clientId, app: agent } } : {}), byKey: false };
 }
 
 function whyNoNewNotebooks(mode: AiMode): string {
@@ -273,16 +276,16 @@ function isCaller(who: Caller | AgentRef): who is Caller {
  * that may do less than read and write every notebook is told so last, and not how to make a
  * notebook.
  */
-async function instructionsFor(env: Env, access: Access | undefined): Promise<string> {
+async function instructionsFor(env: Env, access: Access): Promise<string> {
   // Never an organization's notebooks that keep its app, or access keys, out (since 0.11.0); an
   // organization's own key is told of its organization's alone (since 0.11.2).
-  const whose = access?.org !== undefined ? spaceKey({ kind: 'org', id: access.org }) : access?.actor.person?.id;
-  const directory = await library(env).directory(access?.notebooks, whose, access ? { app: access.app, ...(access.key ? { key: true } : {}), ...(access.org !== undefined ? { org: access.org } : {}) } : undefined);
+  const whose = access.org !== undefined ? spaceKey({ kind: 'org', id: access.org }) : access.actor.person?.id;
+  const directory = await library(env).directory(access.notebooks, whose, { app: access.app, ...(access.key ? { key: true } : {}), ...(access.org !== undefined ? { org: access.org } : {}) });
   const text = instructions(notebooksOf(directory));
   const list = directory.notebooks.map((notebook) => `${notebook.name} ("${notebook.title}")`).join(', ');
   const here = list ? `Notebooks here: ${list}. Tools work in ${directory.defaultName} unless you pass \`notebook\`.` : '';
   if (canMakeNotebooks(access)) return `${text}\n\n${here ? `${here} To make a new one, use create_notebook.` : 'Make a notebook with create_notebook.'}`;
-  return [text, here, limits(access!)].filter(Boolean).join('\n\n');
+  return [text, here, limits(access)].filter(Boolean).join('\n\n');
 }
 
 /**

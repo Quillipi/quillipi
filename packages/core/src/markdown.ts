@@ -20,7 +20,7 @@
  */
 import { type Block, type BlockAttrs, type BlockType, type Wrap, plainText } from './blocks.js';
 import { DEFAULT_ASPECT } from './canvas.js';
-import { newId } from './ids.js';
+import { BLOCK_ID, newId } from './ids.js';
 import { isSectionId } from './layout.js';
 
 export interface Section {
@@ -29,16 +29,14 @@ export interface Section {
   frontMatter?: string;
 }
 
-// Reading accepts any 8 lowercase letters and digits, so hand-written IDs work too.
-const ID_CHARS = '[a-z0-9]{8}';
-const ID_AT_END = new RegExp(`(?:^|\\s)\\^(${ID_CHARS})\\s*$`);
-const ID_LINE = new RegExp(`^\\^(${ID_CHARS})\\s*$`);
+const ID_AT_END = new RegExp(`(?:^|\\s)\\^(${BLOCK_ID})\\s*$`);
+const ID_LINE = new RegExp(`^\\^(${BLOCK_ID})\\s*$`);
 // The patterns that end in (.*)$ have the s flag (since 0.8.1): a line is split at \n alone, so it
 // can hold U+2028 or U+2029, which . doesn't match without it. Such a line wasn't read as its
 // block, and a long run of spaces or backticks before one took time growing with its square.
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/s;
 const TABLE_SEPARATOR = /^\s*\|?(\s*:?-+:?\s*\|)+\s*(:?-+:?\s*)?$/;
-const FIGURE = new RegExp(`^!\\[((?:\\\\.|[^\\\\\\]])*)\\]\\(([^\\s)]+)(?:\\s+"([^"]*)")?\\)(?:\\s+\\^(${ID_CHARS}))?\\s*$`);
+const FIGURE = new RegExp(`^!\\[((?:\\\\.|[^\\\\\\]])*)\\]\\(([^\\s)]+)(?:\\s+"([^"]*)")?\\)(?:\\s+\\^(${BLOCK_ID}))?\\s*$`);
 const LIST_KIND: Partial<Record<BlockType, string>> = { li: 'bullet', task: 'bullet', ol: 'ordered' };
 
 function canvasPreviewPath(id: string): string {

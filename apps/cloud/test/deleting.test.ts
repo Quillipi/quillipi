@@ -140,7 +140,7 @@ describe('deleting a notebook', () => {
     expect(library.messageFor(PRIYA.id, changes[1]!)).toBeUndefined();
     // Every page open in it closes, saying why.
     expect(closedAll).toEqual([{ room: roadmap.id, code: CLOSE_NO_ACCESS, reason: 'The Octocat deleted Roadmap. People with Full access to it can restore it within 30 days.' }]);
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ who: { kind: 'person', id: OWNER }, what: 'notebook deleted', name: 'Roadmap' });
+    expect(library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ who: { kind: 'person', id: OWNER }, what: 'notebook deleted', name: 'Roadmap' });
     // Erasing is asked for on its day.
     expect(alarms).toEqual([T0 + 30 * DAY]);
   });
@@ -208,7 +208,7 @@ describe('restoring', () => {
     expect(library.levelOf(PRIYA.id, library.card(roadmap.id)!)).toBe('full');
     expect(changes.map((change) => change.type)).toEqual(['card', 'trash']);
     expect(library.deletedFor(OWNER)).toEqual([]);
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ who: { kind: 'person', id: RAVI.id }, what: 'notebook restored', name: 'Roadmap', now: 'roadmap-2' });
+    expect(library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ who: { kind: 'person', id: RAVI.id }, what: 'notebook restored', name: 'Roadmap', now: 'roadmap-2' });
     // It is gone from Recently deleted, so a second Restore finds nothing.
     await expect(library.restore(RAVI.id, roadmap.id)).rejects.toThrow('That isn’t in your Recently deleted any more.');
   });
@@ -252,7 +252,7 @@ describe('erasing', () => {
     expect(asked).toEqual([{ room: roadmap.id, force: false }]);
     expect(library.deletedFor(OWNER)).toEqual([]);
     expect(changes).toEqual([{ type: 'trash', people: [OWNER, RAVI.id] }]);
-    expect(library.auditLog(OWNER, org.id)[0]).toEqual(expect.objectContaining({ who: { kind: 'quillipi' }, what: 'notebook erased', name: 'Roadmap', now: 'backed up' }));
+    expect(library.auditLog(OWNER, org.id).entries[0]).toEqual(expect.objectContaining({ who: { kind: 'quillipi' }, what: 'notebook erased', name: 'Roadmap', now: 'backed up' }));
     expect(alarms.at(-1)).toBe(T0 + 30 * DAY); // asked for nothing more: nothing waits
     // An AI naming it now hears only what exists.
     expect(() => library.route('acme/roadmap', false, priyasClaude)).toThrow('No notebook "acme/roadmap". The notebooks here are: acme/pricing.');
@@ -272,7 +272,7 @@ describe('erasing', () => {
     await library.eraseDue();
     expect(library.orgs.role(SANA.id, org.id)).toBeUndefined();
     expect(library.standing(SANA.id)).toBe('none');
-    expect(library.auditLog(OWNER, org.id).slice(0, 2)).toEqual([
+    expect(library.auditLog(OWNER, org.id).entries.slice(0, 2)).toEqual([
       expect.objectContaining({ who: { kind: 'quillipi' }, what: 'guest out', about: expect.objectContaining({ id: SANA.id }) }),
       expect.objectContaining({ who: { kind: 'quillipi' }, what: 'notebook erased', name: 'Roadmap' }),
     ]);
@@ -305,7 +305,7 @@ describe('erasing', () => {
     await library.eraseDue();
     expect(asked.at(-1)).toEqual({ room: roadmap.id, force: true });
     expect(library.deletedFor(OWNER)).toEqual([]);
-    expect(library.auditLog(OWNER, library.orgsOf(OWNER)[0]!.id)[0]).toMatchObject({ what: 'notebook erased', now: 'not backed up' });
+    expect(library.auditLog(OWNER, library.orgsOf(OWNER)[0]!.id).entries[0]).toMatchObject({ what: 'notebook erased', now: 'not backed up' });
   });
 
   it('tries a room it couldn’t reach an hour later, and one that fails stops none of the others', async () => {
@@ -336,7 +336,7 @@ describe('erasing', () => {
     await library.setRole(OWNER, org.id, RAVI.id, 'owner');
     clock.now = T0 + 2 * DAY;
     await library.deleteOrg(RAVI.id, org.id, 'Acme');
-    expect(library.slugCheck('acme').free).toBe(false);
+    expect(library.slugCheck(OWNER, 'acme').free).toBe(false);
     clock.now = T0 + 32 * DAY;
     await library.eraseDue();
     expect(asked).toHaveLength(ERASE_PER_RUN);
@@ -348,7 +348,7 @@ describe('erasing', () => {
     expect(new Set(asked.map((ask) => ask.room)).size).toBe(21);
     // Gone for good: its address is free, and an Owner with nowhere else can't come in any more, and is told why.
     expect(library.deletedFor(RAVI.id)).toEqual([]);
-    expect(library.slugCheck('acme')).toEqual({ free: true });
+    expect(library.slugCheck(OWNER, 'acme')).toEqual({ free: true });
     expect(library.standing(RAVI.id)).toBe('none');
     expect(library.standing(PRIYA.id)).toBe('none');
     expect(changes).toContainEqual({ type: 'closed', person: RAVI.id, code: CLOSE_NO_ACCESS, reason: 'Acme was erased after 30 days in Recently deleted, and it was your last organization here.' });
@@ -429,11 +429,11 @@ describe('deleting an organization', () => {
     expect(library.cardsFor(PRIYA.id).map((card) => `${card.address} ${card.access.level}`).sort()).toEqual(['acme/pricing edit', 'acme/roadmap full']);
     expect(library.standing(PRIYA.id)).toBe('member');
     expect(library.inviteView(link.id)?.invite.id).toBe(link.id);
-    expect(library.auditLog(OWNER, org.id).slice(0, 2)).toEqual([
+    expect(library.auditLog(OWNER, org.id).entries.slice(0, 2)).toEqual([
       expect.objectContaining({ what: 'org restored', name: 'Acme' }),
       expect.objectContaining({ what: 'org deleted', name: 'Acme' }),
     ]);
-    expect(library.slugCheck('acme').free).toBe(false);
+    expect(library.slugCheck(OWNER, 'acme').free).toBe(false);
     // Everyone's Home hears of it again.
     expect(library.messagesFor(PRIYA.id, changes[0]!).map((message) => message.type)).toEqual(['orgs', 'cards']);
   });
@@ -538,7 +538,7 @@ describe('the rooms', () => {
     expect(sql.exec('SELECT COUNT(*) AS n FROM commits').toArray()[0]?.n).toBe(0);
     expect(await object.status('roadmap')).toEqual({ exists: false, erased: true });
     await expect(object.runTool('roadmap', 'Claude', 'map', {})).rejects.toThrow('roadmap was deleted, and its copy here erased.');
-    const editor = await object.fetch(withPerson(new Request('https://quillipi.example.workers.dev/api/n/roadmap/repo'), { id: OWNER, name: 'The Octocat', email: 'k@example.com' }, 'full'));
+    const editor = await object.fetch(withPerson(new Request('https://quillipi.example.workers.dev/api/n/roadmap/repo'), { person: { id: OWNER, name: 'The Octocat', email: 'k@example.com' }, issued: Date.now() }, 'full'));
     expect(editor.status).toBe(410);
     expect(await object.erase('roadmap', false)).toEqual({ erased: true, onGitHub: false });
     expect(deleted).toEqual(['alarm', 'all']);
@@ -715,6 +715,7 @@ class FakeSocket {
   deserializeAttachment(): unknown {
     return null;
   }
+  serializeAttachment(): void {}
   send(): void {}
   close(code: number, reason: string): void {
     this.closed = { code, reason };

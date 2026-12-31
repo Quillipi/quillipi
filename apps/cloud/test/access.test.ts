@@ -5,12 +5,12 @@
  * the rooms and to Home, and the library's storage 4. Tested on the library, in a room, and through
  * the Worker as every role and as a stranger.
  */
-import { CLOSE_NO_ACCESS, type Level, type NotebookCard } from '@inklog/core';
+import { CLOSE_NO_ACCESS, CLOSE_SIGNED_OUT, type Level, type NotebookCard } from '@inklog/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { callTool } from '../src/door.js';
 import { claimStorage } from '../src/durable-store.js';
 import { LEVEL_HEADER, withPerson } from '../src/editor-door.js';
-import { LIBRARY_STORAGE, Library, type LibraryChange } from '../src/library.js';
+import { LIBRARY_STORAGE, type LevelNow, Library, type LibraryChange } from '../src/library.js';
 import { NotebookObject } from '../src/notebook-object.js';
 import { Browser, ORIGIN, cloud, owner, post } from './apps.js';
 import { nodeSql } from './node-sql.js';
@@ -100,7 +100,7 @@ describe('levels in the library', () => {
     expect(changes).toEqual([{ type: 'card', card: expect.objectContaining({ id: roadmap.id }), lost: [PRIYA.id] }]);
     expect(library.messageFor(PRIYA.id, changes[0]!)).toEqual({ type: 'removed', id: roadmap.id });
     expect(library.messageFor(RAVI.id, changes[0]!)).toEqual({ type: 'card', card: expect.objectContaining({ access: { level: 'review', people: 1 } }) });
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ what: 'notebook access', name: 'Roadmap', was: 'edit', now: 'none', who: { kind: 'person', id: OWNER } });
+    expect(library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ what: 'notebook access', name: 'Roadmap', was: 'edit', now: 'none', who: { kind: 'person', id: OWNER } });
   });
 
   it('gives a level to one Member, changes and takes it back, each in the audit log, telling the room each time', async () => {
@@ -128,7 +128,7 @@ describe('levels in the library', () => {
     expect(levelOf(library, RAVI.id, roadmap.id)).toBe('review');
     await library.grant(OWNER, roadmap.id, PRIYA.id, null);
     expect(levelOf(library, PRIYA.id, roadmap.id)).toBe('view');
-    expect(library.auditLog(OWNER, org.id).slice(0, 4).map((entry) => [entry.what, entry.about?.name, entry.was, entry.now])).toEqual([
+    expect(library.auditLog(OWNER, org.id).entries.slice(0, 4).map((entry) => [entry.what, entry.about?.name, entry.was, entry.now])).toEqual([
       ['notebook unshared', 'Priya Shah', 'full', undefined],
       ['notebook shared', 'Ravi Rao', undefined, 'review'],
       ['notebook shared', 'Priya Shah', 'edit', 'full'],
@@ -141,7 +141,7 @@ describe('levels in the library', () => {
     await expect(library.setMembers(PRIYA.id, roadmap.id, 'view')).rejects.toThrow('Only people with Full access to Roadmap change who can see it.');
     await expect(library.grant(PRIYA.id, roadmap.id, RAVI.id, 'edit')).rejects.toThrow('Only people with Full access to Roadmap change who can see it.');
     await expect(library.grant(OWNER, roadmap.id, SANA.id, 'view')).rejects.toThrow('Sana Iyer is an Admin of Acme, with Full access to every notebook in it.');
-    await expect(library.grant(OWNER, roadmap.id, '4242', 'view')).rejects.toThrow('isn’t in Acme. Share it with their GitHub username to invite them as a Guest, or invite them to Acme first.');
+    await expect(library.grant(OWNER, roadmap.id, '4242', 'view')).rejects.toThrow('They aren’t in Acme. Share it with their GitHub username to invite them as a Guest, or invite them to Acme first.');
     await expect(library.grant(OWNER, roadmap.id, PRIYA.id, 'everything' as never)).rejects.toThrow('Choose Can view, Can edit, Can review, Full access, or none.');
     await expect(library.setMembers(OWNER, roadmap.id, 'all' as never)).rejects.toThrow('Choose Can edit, Can view, No access.');
     const diary = await library.create({ title: 'Diary', by: 'Priya Shah', person: PRIYA.id });
@@ -172,13 +172,13 @@ describe('the Members’ rules', () => {
     expect(changes).toContainEqual({ type: 'org', id: org.id });
     expect(library.orgsOf(PRIYA.id)[0]!.rules).toEqual(after.rules);
     await expect(library.create({ title: 'Plan', by: 'Priya Shah', person: PRIYA.id, space: { kind: 'org', id: org.id } })).rejects.toThrow('Only Owners and Admins make notebooks in Acme.');
-    expect(library.auditLog(OWNER, org.id).slice(0, 2).map((entry) => [entry.what, entry.rule, entry.was, entry.now])).toEqual([
+    expect(library.auditLog(OWNER, org.id).entries.slice(0, 2).map((entry) => [entry.what, entry.rule, entry.was, entry.now])).toEqual([
       ['org rules', 'newNotebooks', 'edit', 'none'],
       ['org rules', 'makeNotebooks', 'on', 'off'],
     ]);
     // Asking for what is already so changes nothing and logs nothing.
     library.setRules(OWNER, org.id, { makeNotebooks: false });
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ rule: 'newNotebooks' });
+    expect(library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ rule: 'newNotebooks' });
   });
 
   it('lets Members invite when the rules say so: by username, as Members, seeing and cancelling their own invites alone', async () => {
@@ -334,7 +334,8 @@ describe('a room at each level (0.10.0)', () => {
   const PRIYA_PERSON = { id: PRIYA.id, login: 'priya', name: 'Priya Shah', email: '9001+priya@users.noreply.github.com' };
 
   /** A room's Durable Object in Node, with hibernating sockets that keep their attachments. */
-  function roomObject() {
+  /** A room as Cloudflare runs it, whose library says `levelNow` when a connection that just opened asks again. */
+  function roomObject(levelNow: (...asked: unknown[]) => LevelNow = () => ({ level: 'edit' })) {
     const sql = nodeSql();
     const sockets: { tags: string[]; attachment: unknown; sent: string[]; closed?: [number, string] }[] = [];
     const socketOf = (entry: (typeof sockets)[number]) => ({
@@ -355,6 +356,7 @@ describe('a room at each level (0.10.0)', () => {
           return { get: (key: string) => kept.get(key), put: (key: string, value: unknown) => void kept.set(key, value), delete: (key: string) => kept.delete(key) };
         })(),
       },
+      waitUntil: () => {},
       acceptWebSocket: (socket: unknown, tags: string[]) => {
         const entry = { tags, attachment: null, sent: [] as string[] };
         sockets.push(entry);
@@ -363,10 +365,17 @@ describe('a room at each level (0.10.0)', () => {
       getWebSockets: (tag?: string) => sockets.filter((entry) => !tag || entry.tags.includes(tag)).map(socketOf),
       getTags: () => ['gym'],
     };
-    const library = { idFromName: (name: string) => name, get: () => ({ settings: async () => ({}), instructions: async () => '', update: async () => {}, here: async () => {} }) };
+    const library = { idFromName: (name: string) => name, get: () => ({ settings: async () => ({}), instructions: async () => '', update: async () => {}, here: async () => {}, levelNow: async (...asked: unknown[]) => levelNow(...asked) }) };
     const env = { LIBRARY: library, OWNER_NAME: 'Karan', OWNER_EMAIL: KARAN.email, GITHUB_USER_ID: KARAN.id, GITHUB_USER_LOGIN: KARAN.login };
     vi.stubGlobal('WebSocketPair', function WebSocketPair() {
-      const pair = { serializeAttachment: (value: unknown) => void (handles.get(pair)!.attachment = value) };
+      // The room's own side, as acceptWebSocket kept it.
+      const entry = () => handles.get(pair)!;
+      const pair = {
+        serializeAttachment: (value: unknown) => void (entry().attachment = value),
+        deserializeAttachment: () => entry().attachment,
+        send: (text: string) => void entry().sent.push(text),
+        close: (code: number, reason: string) => void (entry().closed = [code, reason]),
+      };
       return { 0: {}, 1: pair };
     });
     return { object: new NotebookObject(ctx as never, env as never), sockets };
@@ -377,20 +386,20 @@ describe('a room at each level (0.10.0)', () => {
 
   it('does nothing above the level the Worker says, and reads it as Can view when it says none', async () => {
     const { object } = roomObject();
-    const denied = await object.fetch(withPerson(sections(), PRIYA_PERSON, 'view'));
+    const denied = await object.fetch(withPerson(sections(), { person: PRIYA_PERSON, issued: Date.now() }, 'view'));
     expect(denied.status).toBe(403);
     expect(await denied.json()).toEqual({ error: 'You can view this notebook only, so you can’t change it.', denied: true });
-    const unsaid = new Request(sections(), { headers: { ...Object.fromEntries(withPerson(sections(), PRIYA_PERSON).headers), [LEVEL_HEADER]: 'everything' } });
+    const unsaid = new Request(sections(), { headers: { ...Object.fromEntries(withPerson(sections(), { person: PRIYA_PERSON, issued: Date.now() }).headers), [LEVEL_HEADER]: 'everything' } });
     expect((await object.fetch(unsaid)).status).toBe(403);
-    expect((await object.fetch(withPerson(sections(), PRIYA_PERSON, 'edit'))).status).toBe(200);
-    expect(((await (await object.fetch(withPerson(call('repo'), PRIYA_PERSON, 'edit'))).json()) as { level: string }).level).toBe('edit');
+    expect((await object.fetch(withPerson(sections(), { person: PRIYA_PERSON, issued: Date.now() }, 'edit'))).status).toBe(200);
+    expect(((await (await object.fetch(withPerson(call('repo'), { person: PRIYA_PERSON, issued: Date.now() }, 'edit'))).json()) as { level: string }).level).toBe('edit');
   });
 
   it('keeps each live connection’s level, changes it when the library says, and closes it when the person has none', async () => {
     const { object, sockets } = roomObject();
-    await object.fetch(withPerson(call('repo'), KARAN, 'full'));
+    await object.fetch(withPerson(call('repo'), { person: KARAN, issued: Date.now() }, 'full'));
     const ws = () => call('ws', { headers: { upgrade: 'websocket' } });
-    await object.fetch(withPerson(ws(), PRIYA_PERSON, 'edit')).catch(() => undefined);
+    await object.fetch(withPerson(ws(), { person: PRIYA_PERSON, issued: Date.now() }, 'edit')).catch(() => undefined);
     expect(sockets[0]).toMatchObject({ tags: ['gym', `person:${PRIYA.id}`], attachment: { person: PRIYA_PERSON, level: 'edit' } });
     await object.accessFor(PRIYA.id, 'view', 'unused');
     expect(sockets[0]!.attachment).toMatchObject({ level: 'view' });
@@ -400,6 +409,70 @@ describe('a room at each level (0.10.0)', () => {
     expect(sent.at(-1)).toMatchObject({ type: 'presence' });
     await object.accessFor(PRIYA.id, undefined, 'Karan changed who can see Gym, so you can’t open it any more.');
     expect(sockets[0]!.closed).toEqual([CLOSE_NO_ACCESS, 'Karan changed who can see Gym, so you can’t open it any more.']);
+  });
+
+  it('asks the library again as a connection opens, since what the Worker heard may have changed on the way (0.14.0)', async () => {
+    const ws = () => call('ws', { headers: { upgrade: 'websocket' } });
+    const opened = async (levelNow: Parameters<typeof roomObject>[0]) => {
+      const { object, sockets } = roomObject(levelNow);
+      await object.fetch(withPerson(ws(), { person: PRIYA_PERSON, issued: 1234 }, 'edit')).catch(() => undefined);
+      await vi.waitFor(() => expect(asked).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return { object, socket: sockets[0]! };
+    };
+    const asked: unknown[][] = [];
+    const says = (now: LevelNow | Error) => {
+      asked.length = 0;
+      return (...what: unknown[]) => {
+        asked.push(what);
+        if (now instanceof Error) throw now;
+        return now;
+      };
+    };
+    // Nothing changed: she stays as she was. The library was asked of her, her sign-in and this notebook.
+    const { socket: same } = await opened(says({ level: 'edit' }));
+    expect(asked).toEqual([[PRIYA.id, 1234, 'gym']]);
+    expect(same.attachment).toMatchObject({ level: 'edit' });
+    expect(same.closed).toBeUndefined();
+    // Lowered while it opened: from now on she only views.
+    const { socket: lowered } = await opened(says({ level: 'view' }));
+    await vi.waitFor(() => expect(lowered.attachment).toMatchObject({ level: 'view' }));
+    expect(lowered.closed).toBeUndefined();
+    // Removed, or signed out everywhere, while it opened: it closes, and is nobody's.
+    expect((await opened(says({}))).socket).toMatchObject({ closed: [CLOSE_NO_ACCESS, 'You can’t open this notebook any more.'], attachment: null });
+    expect((await opened(says({ signedOut: true }))).socket).toMatchObject({ closed: [CLOSE_SIGNED_OUT, 'You signed out everywhere. Sign in again to go on.'], attachment: null });
+    // The library can't say: it closes, and her page opens another, rather than go on unchecked.
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect((await opened(says(new Error('The library is down.')))).socket).toMatchObject({ closed: [1013, 'Quillipi is starting anew. Open the notebook again.'], attachment: null });
+    quiet.mockRestore();
+  });
+
+  it('takes a connection whose level it can’t read for one that only views (0.14.0)', async () => {
+    const { object, sockets } = roomObject();
+    await object.fetch(withPerson(call('ws', { headers: { upgrade: 'websocket' } }), { person: PRIYA_PERSON, issued: Date.now() }, 'edit')).catch(() => undefined);
+    const save = async () => {
+      await object.webSocketMessage(object['ctx'].getWebSockets()[0]!, JSON.stringify({ type: 'save', request: 1, section: 'overview', base: '', blocks: [] }));
+      return JSON.parse(sockets[0]!.sent.at(-1)!) as { type: string; denied?: boolean };
+    };
+    expect(await save()).toMatchObject({ type: 'saved' });
+    sockets[0]!.attachment = { ...(sockets[0]!.attachment as object), level: 'everything' };
+    expect(await save()).toMatchObject({ type: 'error', denied: true });
+  });
+
+  it('hears no more from a page it closed, though the page goes on sending (0.14.0)', async () => {
+    const { object, sockets } = roomObject();
+    await object.fetch(withPerson(call('ws', { headers: { upgrade: 'websocket' } }), { person: PRIYA_PERSON, issued: Date.now() }, 'edit')).catch(() => undefined);
+    const section = async () => (await (await object.fetch(withPerson(call('section?id=overview'), { person: KARAN, issued: Date.now() }, 'full'))).json()) as { version: string; blocks: unknown[] };
+    const before = await section();
+    const socket = object['ctx'].getWebSockets()[0]!;
+    await object.closeFor(PRIYA.id, CLOSE_NO_ACCESS, 'You’re no longer in Acme: an Owner or Admin removed you.');
+    const told = sockets[0]!.sent.length;
+    await object.webSocketMessage(socket, JSON.stringify({ type: 'save', request: 1, section: 'overview', base: before.version, blocks: [...before.blocks, { id: 'aaaa1111', type: 'p', text: 'Still here.' }] }));
+    await object.webSocketMessage(socket, JSON.stringify({ type: 'here', section: 'overview', active: true }));
+    expect(await section()).toEqual(before);
+    // Nor is she told anything more, or shown to the others.
+    await object.runTool('gym', 'Claude', 'patch', { path: 'overview', ops: [{ op: 'insert', after: null, type: 'p', text: 'Without her.' }] });
+    expect(sockets[0]!.sent).toHaveLength(told);
   });
 });
 

@@ -52,6 +52,8 @@ export class FakeCloud {
   readonly levels: { room: string; person: string; level: Level | undefined; reason: string }[] = [];
   /** Rooms whose every live connection the library closed, saying why (since 0.10.3): their notebook was deleted. */
   readonly closedAll: { room: string; code: number; reason: string }[] = [];
+  /** The library's database, as `library`, and each room's, by its ID. */
+  readonly databases = new Map<string, ReturnType<typeof nodeSql>>();
   /** Rooms erased, in order, and the times the library asked its alarm for (since 0.10.3). */
   readonly erased: string[] = [];
   readonly libraryAlarms: number[] = [];
@@ -61,7 +63,7 @@ export class FakeCloud {
     const { github } = options;
     this.clock = options.clock ?? { now: Date.now() };
     if (github) this.app = new GitHubApp({ appId: github.appId, privateKey: github.privateKey, owner: github.owner, fetch: github.fetch, now: this.now });
-    this.library = new Library(nodeSql(), {
+    this.library = new Library(this.database('library'), {
       rooms: {
         create: (id, details) => this.room(id).host.create(details),
         adopt: (id) => this.room(id).host.adopt(),
@@ -106,12 +108,25 @@ export class FakeCloud {
     return { ...OWNER, ...(id ? { id } : {}), ...(login ? { login } : {}) };
   }
 
+  private database(name: string): ReturnType<typeof nodeSql> {
+    const made = nodeSql();
+    this.databases.set(name, made);
+    return made;
+  }
+
+  /** How many rows have been written so far, in the library and every room: the same after a call that changed nothing. */
+  writes(): number {
+    let rows = 0;
+    for (const sql of this.databases.values()) rows += Number(sql.exec('SELECT total_changes() AS n').toArray()[0]!.n);
+    return rows;
+  }
+
   /** A room, made on first use as Cloudflare makes a Durable Object. */
   room(id: string): Room {
     let room = this.rooms.get(id);
     if (!room) {
       const owner = this.owner;
-      const store = new DurableStore(nodeSql(), OWNER);
+      const store = new DurableStore(this.database(id), OWNER);
       const alarms: number[] = [];
       const broadcasts: Room['broadcasts'] = [];
       const schedule = async (time: number) => void alarms.push(time);
@@ -243,7 +258,7 @@ function libraryStub(library: Library) {
     openFor: async (person: string, address: string) => library.openFor(person, address),
     cardsFor: async (person: string) => library.cardsFor(person),
     orgsOf: async (person: string) => library.orgsOf(person),
-    slugCheck: async (slug: string) => library.slugCheck(slug),
+    slugCheck: async (person: string, slug: string) => library.slugCheck(person, slug),
     makeOrg: async (...args: Parameters<Library['makeOrg']>) => library.makeOrg(...args),
     changeOrg: async (...args: Parameters<Library['changeOrg']>) => library.changeOrg(...args),
     deleteOrg: (...args: Parameters<Library['deleteOrg']>) => library.deleteOrg(...args),
@@ -289,10 +304,11 @@ function libraryStub(library: Library) {
     standing: async (person: string) => library.standing(person),
     lastOrgDeleted: async (person: string) => library.lastOrgDeleted(person),
     session: async (...args: Parameters<Library['session']>) => library.session(...args),
+    levelNow: async (...args: Parameters<Library['levelNow']>) => library.levelNow(...args),
     keepPerson: async (...args: Parameters<Library['keepPerson']>) => library.keepPerson(...args),
     signOutEverywhere: (person: string) => library.signOutEverywhere(person),
     alone: async () => library.alone(),
-    peopleNames: async () => library.peopleNames(),
+    peopleNames: async (whose: string) => library.peopleNames(whose),
     aisOf: async (person: string) => library.aisOf(person),
     orgPeople: async (...args: Parameters<Library['orgPeople']>) => library.orgPeople(...args),
     invitePeople: async (...args: Parameters<Library['invitePeople']>) => library.invitePeople(...args),

@@ -61,6 +61,7 @@ export function Inbox() {
         <Context
           icon={<InboxIcon className="size-[19px] text-muted-foreground" />}
           title="Inbox"
+          heading
           figure={
             known && (count || unread ? (
               <>

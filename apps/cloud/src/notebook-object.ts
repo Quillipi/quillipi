@@ -8,8 +8,8 @@
  * whose request it is and their level here, editor-door.ts): its calls through fetch, and its live
  * connection as a WebSocket that hibernates. Each live connection keeps its person through a nap (its
  * attachment) and is tagged with them, so one person's connections can be found (since 0.8.0), and
- * keeps their level, which the library changes at once when their access changes (since 0.10.0),
- * so nothing above it is ever saved. While a room
+ * keeps their level, which the library changes at once when their access changes (since 0.10.0), and
+ * says again as the connection opens (since 0.14.0), so nothing above it is ever saved. While a room
  * naps, its memory goes but the connections stay open; the next message wakes it and the engine
  * opens again, and saves based on versions from before are answered as stale (engine.ts), so no
  * words are lost.
@@ -25,14 +25,14 @@
  * room passes on between pages who is where, their text cursors and their live words (presence.ts),
  * before any of it reaches the notebook's engine, which those messages never need.
  */
-import { type AgentRef, CLOSE_NO_ACCESS, type Caret, type Level, type Person, type ServerMessage, isLevel, parseMeta, readLiveMessage } from '@inklog/core';
+import { type AgentRef, CLOSE_NO_ACCESS, CLOSE_SIGNED_OUT, type Caret, type Level, type Person, type ServerMessage, isLevel, parseMeta, readLiveMessage } from '@inklog/core';
 import { LAYOUT, type Update } from '@inklog/engine';
 import { DurableObject } from 'cloudflare:workers';
 import { DurableStore, durableSql } from './durable-store.js';
-import { answerEditor, asPerson, levelFrom, personFrom } from './editor-door.js';
+import { answerEditor, asPerson, issuedFrom, levelFrom, personFrom } from './editor-door.js';
 import type { Env } from './env.js';
 import { GitHubApp } from './github.js';
-import { type EraseResult, LIBRARY_NAME, closeReason } from './library.js';
+import { type EraseResult, LIBRARY_NAME, SIGNED_OUT_REASON, closeReason } from './library.js';
 import { Mirror } from './mirror.js';
 import { ERASED_KEY, type NewNotebookDetails, NotebookHost, type NotebookStatus, type RoomContext } from './notebook-host.js';
 import { type Page, type PageSocket, RoomPresence } from './presence.js';
@@ -95,11 +95,29 @@ export class NotebookObject extends DurableObject<Env> {
       const conn = pageId();
       server.serializeAttachment({ person, level, conn, id: conn, since: Date.now() } satisfies Attachment);
       this.presenceFor(notebook).opened(this.pageSocket(server));
+      this.ctx.waitUntil(this.askAgain(notebook, server, person, level, issuedFrom(request)));
       return new Response(null, { status: 101, webSocket: client });
     }
     // A person's AI instructions for every notebook are theirs alone (since 0.9.1), so the editor shows each person their own,
     // with the organization's and each signed (since 0.11.0), as their AIs get them.
     return answerEditor(host, request, person, level, () => this.library().hostInstructionsFor(person.id ?? '', notebook));
+  }
+
+  /**
+   * Asks the library what the person of a live connection that just opened may do here (since 0.14.0).
+   * The Worker asked before it opened, and a change made in between was told to the connections open
+   * then, not to this one, which would have kept what they no longer have. If the library can't say,
+   * it closes, and the page opens another.
+   */
+  private async askAgain(notebook: string, socket: WebSocket, person: Person, level: Level, issued: number): Promise<void> {
+    try {
+      const now = await this.library().levelNow(person.id ?? '', issued, notebook);
+      if (now.signedOut) endConnection(socket, CLOSE_SIGNED_OUT, SIGNED_OUT_REASON);
+      else if (now.level !== level) await this.accessFor(person.id ?? '', now.level, 'You can’t open this notebook any more.');
+    } catch (error) {
+      console.error('Could not ask again what someone may do here:', error);
+      endConnection(socket, 1013, 'Quillipi is starting anew. Open the notebook again.');
+    }
   }
 
   /**
@@ -134,24 +152,12 @@ export class NotebookObject extends DurableObject<Env> {
    * keeps their unsaved words on the device.
    */
   async closeFor(person: string, code: number, reason: string): Promise<void> {
-    for (const socket of this.ctx.getWebSockets(`person:${person}`)) {
-      try {
-        socket.close(code, closeReason(reason));
-      } catch {
-        // already closed
-      }
-    }
+    for (const socket of this.ctx.getWebSockets(`person:${person}`)) endConnection(socket, code, reason);
   }
 
   /** Closes every live connection here, saying why (since 0.10.3): its notebook was deleted. Their editors keep unsaved words on the device. */
   async closeAll(code: number, reason: string): Promise<void> {
-    for (const socket of this.ctx.getWebSockets()) {
-      try {
-        socket.close(code, closeReason(reason));
-      } catch {
-        // already closed
-      }
-    }
+    for (const socket of this.ctx.getWebSockets()) endConnection(socket, code, reason);
   }
 
   /**
@@ -183,15 +189,14 @@ export class NotebookObject extends DurableObject<Env> {
    * A message from an open editor: a save, answered on the same connection, or the typing signal, as
    * its person; or (since 0.12.0) where its page is, its person's cursor or their live words, which
    * the room passes on to the others without opening the notebook (presence.ts). The typing signal
-   * goes to both: the others' pages, and the engine, which keeps AIs off the block. A connection
-   * without a person, which only a release before 0.8.0 could have opened, is closed, and the
-   * editor opens a new one.
+   * goes to both: the others' pages, and the engine, which keeps AIs off the block. A connection that
+   * was closed is nobody's (endConnection), so what a page still sends on it is heard no more.
    */
   override async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const [notebook] = this.ctx.getTags(socket);
     if (!notebook) return;
     const person = personOf(socket);
-    if (!person) return socket.close(1008, 'Open the notebook again.');
+    if (!person) return endConnection(socket, 1008, 'Open the notebook again.');
     const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
     const parsed = parseJson(text) as { type?: unknown; section?: unknown; blocks?: unknown } | undefined;
     const live = readLiveMessage(parsed);
@@ -377,7 +382,20 @@ function attachmentOf(socket: WebSocket): Partial<Attachment> {
   return (socket.deserializeAttachment() as Partial<Attachment> | null) ?? {};
 }
 
-/** A live connection's person, from its attachment; undefined for one opened before 0.8.0. */
+/**
+ * Closes a live connection for good: it is nobody's from then on (since 0.14.0). A page closes its side
+ * in answer, but a program made to look like one may not, and would else go on as the person it was.
+ */
+function endConnection(socket: WebSocket, code: number, reason: string): void {
+  try {
+    socket.serializeAttachment(null);
+    socket.close(code, closeReason(reason));
+  } catch {
+    // already closed
+  }
+}
+
+/** A live connection's person, from its attachment; undefined for one that was closed. */
 function personOf(socket: WebSocket): Person | undefined {
   return asPerson(attachmentOf(socket).person);
 }
@@ -419,13 +437,10 @@ function parseJson(text: string): unknown {
   }
 }
 
-/**
- * A live connection's level, from its attachment. One opened before 0.10.0, when everyone who could
- * open a notebook could write in it, keeps that until it reconnects and the Worker says its level.
- */
+/** A live connection's level, from its attachment; with nothing a level could be, only reading, so a slip never gives more. */
 function levelOf(socket: WebSocket): Level {
   const level = attachmentOf(socket).level;
-  return isLevel(level) ? level : 'edit';
+  return isLevel(level) ? level : 'view';
 }
 
 /** The tag that finds one person's live connections: their GitHub number, or their email where they have none. */

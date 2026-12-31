@@ -40,7 +40,7 @@
 }
 
 :where(.canvas-editor, .figure) :is(input, select, textarea) {
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--field);
   border-radius: 10px;
   background: var(--paper);
   padding: 6px 10px;
@@ -185,11 +185,20 @@
 
 .ProseMirror [data-type='task'] input {
   /* A set size, so the text and its placeholder start at a known place. */
-  flex: none;
+  display: block;
   width: 1em;
   height: 1em;
-  margin: 0.3em 0 0;
+  margin: 0;
   accent-color: var(--accent);
+}
+
+/* A checkbox answers a press a little beside it too, and a finger on 44 px. */
+.ProseMirror .item-tick {
+  --around: 4px;
+  flex: none;
+  margin: calc(0.3em - var(--around)) calc(var(--around) * -1) calc(var(--around) * -1);
+  padding: var(--around);
+  cursor: pointer;
 }
 
 .ProseMirror [data-type='task'] .item-text {
@@ -241,6 +250,11 @@
 
 .ProseMirror a {
   color: var(--accent);
+}
+
+/* Beside its colour, for anyone who doesn't see the difference. */
+.ProseMirror a:is(:hover, :focus-visible) {
+  text-decoration: underline;
 }
 
 .ProseMirror hr {
@@ -356,6 +370,7 @@
 
 .figure figcaption input {
   width: 100%;
+  min-height: 24px;
   padding: 0;
   border: none;
   background: transparent;
@@ -402,10 +417,19 @@
   bottom: 30px;
   width: 12px;
   height: 12px;
+  padding: 0;
+  border: none;
   border-radius: 3px;
   background: var(--accent);
   cursor: ew-resize;
   opacity: 0;
+}
+
+/* Easier to take hold of than it looks. */
+.resize-handle::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
 }
 
 .resize-handle.on-left {
@@ -424,10 +448,11 @@
   position: relative;
 }
 
+/* The button is wider than its bar, so it is easy to press. */
 .margin .mark {
   position: absolute;
-  right: 6px;
-  width: 14px;
+  right: 1px;
+  width: 24px;
   padding: 0;
   border: none;
   border-radius: 0;
@@ -437,7 +462,7 @@
 .margin .mark::before {
   content: '';
   position: absolute;
-  inset: 0 5px;
+  inset: 0 10px;
   border-radius: 2px;
   background: var(--kind);
 }
@@ -455,7 +480,7 @@
 }
 
 .mark.mark-removed::before {
-  inset: 0 3px 0 4px;
+  inset: 0 8px 0 9px;
   border-radius: 0;
   background: none;
   border-left: 7px solid var(--removed);
@@ -471,7 +496,7 @@
   content: '✦';
   position: absolute;
   top: -3px;
-  right: 14px;
+  right: 19px;
   color: var(--agent-mark);
   font-size: 11px;
 }
@@ -505,6 +530,13 @@
 .margin .kept-clip:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 1px;
+}
+
+/* Both answer a press a little beside them too. */
+.margin :is(.kept-clip, .hold-mark)::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
 }
 
 /* A paragraph held for AIs after an edit war: a ⏸ in the clip's place, in the AI's orange, until AIs may change it again. */
@@ -555,6 +587,10 @@
   box-shadow: var(--shadow);
 }
 
+.change-card:focus {
+  outline: none;
+}
+
 .change-card header {
   display: flex;
   align-items: baseline;
@@ -592,13 +628,13 @@
 }
 
 ins {
-  background: color-mix(in srgb, var(--added) 15%, transparent);
+  background: color-mix(in srgb, var(--added) 10%, transparent);
   color: var(--added);
   text-decoration: none;
 }
 
 del {
-  background: color-mix(in srgb, var(--removed) 13%, transparent);
+  background: color-mix(in srgb, var(--removed) 9%, transparent);
   color: var(--removed);
 }
 
@@ -673,7 +709,7 @@ del {
   word-break: break-word;
 }
 
-.agent-view h3 {
+.agent-view h2 {
   margin: 24px 0 8px;
   font-size: 14px;
 }
@@ -707,7 +743,7 @@ del {
   border-radius: 10px;
 }
 
-.remote-access h3 {
+.remote-access h2 {
   margin: 0 0 6px;
 }
 
@@ -813,6 +849,21 @@ del {
 
 .canvas-board [data-handle] {
   cursor: nwse-resize;
+}
+
+/* A shape for the keyboard: an empty button laid over it, which the pointer goes through to the board. */
+.canvas-key {
+  position: absolute;
+  padding: 0;
+  border: none;
+  background: transparent;
+  pointer-events: none;
+}
+
+.canvas-key:focus-visible {
+  border-radius: 8px;
+  outline: 2.5px solid var(--accent);
+  outline-offset: 8px;
 }
 
 .label-input {
@@ -1157,4 +1208,42 @@ del {
 .review-address {
   font: 0.8em var(--mono);
   word-break: break-all;
+}
+
+/* A finger gets 44 px to press, on the document's own tools as on the app's (since 0.14.0). */
+@media (pointer: coarse) {
+  :where(.change-card, .figure-tools, .canvas-editor, .selection-menu, .agent-view, .banner) button:not(.canvas-key) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .figure figcaption input,
+  .selection-menu input {
+    min-height: 44px;
+  }
+
+  .resize-handle::after {
+    inset: -16px;
+  }
+
+  .ProseMirror .item-tick {
+    --around: 13px;
+  }
+
+  /* In the margin the button reaches to the page's edge, its bar staying where it is; a clip's reaches around it. */
+  .margin .mark {
+    width: 44px;
+  }
+
+  .margin .mark::before {
+    left: 30px;
+  }
+
+  .mark.mark-removed::before {
+    left: 29px;
+  }
+
+  .margin :is(.kept-clip, .hold-mark)::after {
+    inset: -13px;
+  }
 }

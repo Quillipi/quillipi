@@ -12,8 +12,10 @@
 import { type InviteRole, MAX_INVITES_AT_ONCE, type Org, type OrgInvite, type OrgPeople, ROLE_TEXT, isGitHubLogin } from '@inklog/core';
 import { Check, Copy, ExternalLink, Link2, RefreshCw, TriangleAlert, X } from 'lucide-react';
 import { type ClipboardEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { Said } from '../aloud';
 import { api } from '../api';
 import { cn } from '../lib/cn';
+import { copy } from '../lib/copy';
 import { Button } from '../ui/Button';
 import { Dialog, DialogActions } from '../ui/Dialog';
 import { Face } from '../ui/Marks';
@@ -113,7 +115,7 @@ export function Invite({ org, onClose, onChanged }: { org: Org; onClose(): void;
               </label>
               {/* The chips and the box they are typed in look like one field. */}
               <div
-                className="flex min-h-11 flex-wrap items-center gap-1.5 rounded-xl border border-input bg-background px-2 py-1.5 transition-[border-color,box-shadow] focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand/15"
+                className="flex min-h-11 flex-wrap items-center gap-1.5 rounded-xl border border-field bg-background px-2 py-1.5 transition-[border-color,box-shadow] focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand/15"
                 onClick={() => input.current?.focus()}
               >
                 {names.map((name) => (
@@ -130,7 +132,7 @@ export function Invite({ org, onClose, onChanged }: { org: Org; onClose(): void;
                         event.stopPropagation();
                         setNames((current) => current.filter((each) => each !== name));
                       }}
-                      className="grid size-6 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-black/[0.06] hover:text-foreground touch:size-8"
+                      className="grid size-6 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-black/[0.06] hover:text-foreground touch:size-8 touch:tap"
                     >
                       <X className="size-3.5" aria-hidden="true" />
                     </button>
@@ -223,9 +225,9 @@ function Sent({ org, invites, app, onMore, onClose }: { org: Org; invites: OrgIn
   const lines = invites.map((invite) => `@${invite.for?.login ?? ''}: Join ${org.name} on Quillipi: ${invite.link}`).join('\n');
   return (
     <div className="flex flex-col gap-4">
-      <p className="flex items-center gap-2 text-[14px] font-medium text-added" role="status">
+      <Said as="p" className="flex items-center gap-2 text-[14px] font-medium text-added">
         <Check className="size-4" strokeWidth={2.6} aria-hidden="true" /> {invites.length === 1 ? 'Invited 1 person' : `Invited ${invites.length} people`}
-      </p>
+      </Said>
       <p className="text-[13.5px] leading-relaxed text-muted-foreground">Quillipi sends no email yet, so send each of them their link. It works only for their GitHub account, for 7 days.</p>
       <PrivateApp app={app} />
       <ul className="flex flex-col divide-y divide-border rounded-2xl border border-border">
@@ -262,6 +264,8 @@ export function InviteLink({ org, link, onChanged, titled = true }: { org: Org; 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [resetting, setResetting] = useState(false);
+  /** The button that asks to reset it, which gets the keyboard back when the answer is no. */
+  const asks = useRef<HTMLButtonElement>(null);
   const live = link && link.ends > Date.now() ? link : undefined;
   const make = async (reset: boolean) => {
     setBusy(true);
@@ -277,7 +281,7 @@ export function InviteLink({ org, link, onChanged, titled = true }: { org: Org; 
     }
   };
   return (
-    <section aria-label="Invite link">
+    <div>
       {titled && (
         <h3 className="mb-1 flex items-center gap-1.5 text-[13.5px] font-semibold">
           <Link2 className="size-4 text-muted-foreground" aria-hidden="true" /> Or share a link
@@ -290,10 +294,10 @@ export function InviteLink({ org, link, onChanged, titled = true }: { org: Org; 
             {live.joined ? ` · ${live.joined === 1 ? '1 person' : `${live.joined} people`} joined with it` : ''}.
           </p>
           <div className="mt-2.5 flex items-center gap-2 max-sm:flex-col max-sm:items-stretch">
-            <input readOnly value={live.link} aria-label="Invite link" onFocus={(event) => event.target.select()} className="h-9 min-w-0 flex-1 rounded-xl border border-input bg-surface px-3 font-mono text-[12.5px] text-muted-foreground outline-none touch:h-11" />
+            <input readOnly value={live.link} aria-label="Invite link" onFocus={(event) => event.target.select()} className="h-9 min-w-0 flex-1 rounded-xl border border-input bg-surface px-3 font-mono text-[12.5px] text-muted-foreground outline-none max-sm:flex-none touch:h-11" />
             <span className="flex gap-2">
               <CopyButton text={live.link} label="Copy" />
-              <Button onClick={() => setResetting(true)} disabled={busy}>
+              <Button ref={asks} onClick={() => setResetting(true)} disabled={busy}>
                 <RefreshCw className="size-3.5" aria-hidden="true" /> Reset
               </Button>
             </span>
@@ -302,7 +306,14 @@ export function InviteLink({ org, link, onChanged, titled = true }: { org: Org; 
             <div className="mt-3 rounded-xl border border-removed/25 bg-removed/[0.04] p-3" role="alertdialog" aria-label="Reset the invite link?">
               <p className="text-[13px]">The old link stops at once, wherever it was sent. Anyone who joined with it stays.</p>
               <div className="mt-2.5 flex justify-end gap-2">
-                <Button size="sm" onClick={() => setResetting(false)}>
+                <Button
+                  size="sm"
+                  autoFocus
+                  onClick={() => {
+                    setResetting(false);
+                    asks.current?.focus();
+                  }}
+                >
                   Keep it
                 </Button>
                 <Button size="sm" variant="danger" onClick={() => void make(true)} disabled={busy}>
@@ -325,7 +336,7 @@ export function InviteLink({ org, link, onChanged, titled = true }: { org: Org; 
           {error}
         </p>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -343,14 +354,14 @@ export function CopyButton({ text, label, name, size = 'md' }: { text: string; l
       // A name of its own where several copy buttons share a dialog (since 0.10.2), as each Guest's invite does.
       aria-label={name}
       onClick={() =>
-        void navigator.clipboard.writeText(text).then(
+        void copy(text).then(
           () => setCopied(true),
           () => setCopied(false),
         )
       }
     >
       {copied ? <Check className="size-3.5 text-added" strokeWidth={2.6} aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
-      <span aria-live="polite">{copied ? 'Copied' : label}</span>
+      {copied ? 'Copied' : label}
     </Button>
   );
 }

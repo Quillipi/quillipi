@@ -12,6 +12,7 @@ import { ArrowDown, ArrowUp, Bold, ChevronDown, Highlighter, Italic, List, ListC
 import { useRef } from 'react';
 import { api } from '../api';
 import { type BlockStyle, STYLE_NAMES, currentStyle, insertBlock, moveBlock, setStyle, toggleStyle } from '../editor/commands';
+import { chooseByKeys, tabStop } from '../lib/choose';
 import { type View, useApp } from '../store';
 import { MenuButton } from '../ui/Menu';
 import { Tooltip } from '../ui/Tooltip';
@@ -42,19 +43,20 @@ export function Toolbar({ editor, onError, readOnly = false }: { editor?: Editor
       </div>
       <MenuButton
         label="Show"
-        className="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-input bg-background px-2.5 text-[13px] font-medium outline-none @3xl:hidden touch:h-10"
+        className="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-input bg-background px-2.5 text-[13px] font-medium outline-none @3xl:hidden touch:h-11"
         align="end"
         items={VIEWS.map((entry) => ({ label: entry.label, hint: entry.hint, onSelect: () => useApp.getState().setView(entry.view) }))}
       >
         {VIEWS.find((entry) => entry.view === view)?.label} <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
       </MenuButton>
-      <div className="flex shrink-0 gap-0.5 rounded-[10px] bg-secondary p-0.5 @max-3xl:hidden" role="radiogroup" aria-label="Show">
+      <div className="flex shrink-0 gap-0.5 rounded-[10px] bg-secondary p-0.5 @max-3xl:hidden" role="radiogroup" aria-label="Show" onKeyDown={chooseByKeys}>
         {VIEWS.map((entry) => (
           <button
             key={entry.view}
             type="button"
             role="radio"
             aria-checked={view === entry.view}
+            tabIndex={tabStop(view === entry.view)}
             title={entry.hint}
             onClick={() => useApp.getState().setView(entry.view)}
             className="h-7 rounded-lg px-2.5 text-[12.5px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-checked:bg-background aria-checked:text-foreground aria-checked:shadow-tile"
@@ -99,7 +101,7 @@ function Formatting({ editor, onError }: { editor: Editor; onError(message?: str
       <Tool icon={Undo2} label="Undo" keys="Ctrl+Z" disabled={!state.canUndo} run={() => editor.chain().focus().undo().run()} />
       <Tool icon={Redo2} label="Redo" keys="Ctrl+Shift+Z" disabled={!state.canRedo} run={() => editor.chain().focus().redo().run()} />
       <Divider />
-      <select aria-label="Paragraph style" className="h-8 w-[118px] shrink-0 cursor-pointer rounded-lg border border-input bg-background px-2 text-[13px] font-medium outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring touch:h-10" value={styleKnown ? state.style : ''} onChange={(event) => setStyle(editor, event.target.value as BlockStyle)}>
+      <select aria-label="Paragraph style" className="h-8 w-[118px] shrink-0 cursor-pointer rounded-lg border border-field bg-background px-2 text-[13px] font-medium outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring touch:h-11" value={styleKnown ? state.style : ''} onChange={(event) => setStyle(editor, event.target.value as BlockStyle)}>
         {!styleKnown && <option value="">{state.style ? STYLE_NAMES[state.style] : 'Style'}</option>}
         {STYLE_CHOICES.map((style) => (
           <option key={style} value={style}>
@@ -121,7 +123,7 @@ function Formatting({ editor, onError }: { editor: Editor; onError(message?: str
       <Divider />
       <MenuButton
         label="Insert"
-        className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[13px] font-medium text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent aria-expanded:text-foreground touch:h-10"
+        className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[13px] font-medium text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent aria-expanded:text-foreground touch:h-11"
         items={[
           { label: 'Drawing', onSelect: () => insertBlock(editor, { type: 'canvas', attrs: { title: '', wrap: 'right', width: 46, aspect: 1.6, elements: [] } }) },
           { label: 'Image…', onSelect: () => imagePicker.current?.click() },
@@ -153,7 +155,7 @@ function Tool({ icon: Shape, label, keys, pressed, disabled, run }: { icon: Luci
         // The caret stays in the text while a tool is pressed.
         onMouseDown={(event) => event.preventDefault()}
         onClick={run}
-        className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-35 aria-pressed:bg-brand-soft aria-pressed:text-brand touch:size-10"
+        className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-35 aria-pressed:bg-brand-soft aria-pressed:text-brand touch:size-11"
       >
         <Shape className="size-[17px]" strokeWidth={1.9} aria-hidden="true" />
       </button>

@@ -5,7 +5,7 @@
  *   and its colour; and the danger zone, deleting it, for its Owners: since 0.10.3 whatever it holds,
  *   its notebooks and people waiting with it 30 days in Recently deleted (before, only an empty one).
  * - People (since 0.9.1, at #people; Design: Teams, chosen from previews on 2026-12-12): everyone in
- *   it, with their role, when they were last active and how many AIs they have; for its Owners and
+ *   it, with their role, whether they are here now or when last, and how many AIs they have; for its Owners and
  *   Admins, Invite, the invite link, the invites waiting, roles and Remove. Every member sees People,
  *   and can Leave.
  * - Notebooks (since 0.10.0, at #notebooks; step T3a of Design: Teams, TD18): what everyone gets in
@@ -19,7 +19,7 @@
  *   every AI there gets after its person's own and before each notebook's.
  * - Plan: the Teams plan, since when, and how much of it is in use.
  * - Audit log: every change to it, to where its notebooks are, to who can see them and to who is in
- *   it, newest first, which nobody can edit (Design: Teams, TD15).
+ *   it, newest first and to its first entry (since 0.14.0), which nobody can edit (Design: Teams, TD15).
  *
  * General, Notebooks, Plan and Audit log are for its Owners and Admins, who also choose in People
  * whether Members invite people (since 0.10.0). Members see People, and AIs and Instructions read-only.
@@ -30,6 +30,7 @@
  * Settings: they see only the notebooks shared with them, and leave from the organization's Home.
  */
 import {
+  ACTIVE_EVERY_MS,
   AI_RULE_WORDS,
   type AiMode,
   type AiRules,
@@ -43,7 +44,6 @@ import {
   nameTyped,
   MAX_ORG_NAME,
   MAX_ORG_SLUG,
-  NOTEBOOK_COLOURS,
   type NotebookCard,
   type Org,
   type OrgInvite,
@@ -61,6 +61,7 @@ import {
 import { Check, ChevronDown, Ellipsis, Eye, Hourglass, KeyRound, LogOut, PencilLine, Plus, ShieldCheck, Trash2, UserMinus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { NoOrgHere, Notice, Problem } from '../App';
+import { Said } from '../aloud';
 import { api } from '../api';
 import { auditText } from '../audit';
 import { aloneLine, orgEraseLine, orgLosesLine, orgNotBackedUp, orgWaitsLine } from '../deleting';
@@ -75,11 +76,13 @@ import { SpaceChip } from '../frame/SpaceSwitcher';
 import { Band, TopBar } from '../frame/TopBar';
 import { cn } from '../lib/cn';
 import { MEMBERS_CHOICES, shareText } from '../levels';
+import { listed } from '../makers';
 import { orgKeyReach } from '../rights';
 import { navigate } from '../router';
 import { inSpace, rememberSpace } from '../spaces';
 import { loadHome, useShelf } from '../store';
 import { Button } from '../ui/Button';
+import { Colours } from '../ui/Colours';
 import { Dialog, DialogActions, Field, inputStyles } from '../ui/Dialog';
 import { AgentMark, Ago, Face, Pill } from '../ui/Marks';
 import { type MenuItem, MenuButton } from '../ui/Menu';
@@ -116,10 +119,10 @@ export function OrgSettings({ slug }: { slug: string }) {
 
   const org = orgs.find((each) => each.slug === slug);
   if (error) return <Problem error={error} />;
-  if (!org) return loaded ? <NoOrgHere slug={slug} /> : <Notice>Opening…</Notice>;
+  if (!org) return loaded ? <NoOrgHere slug={slug} /> : <Notice bar>Opening…</Notice>;
   if (org.role === 'guest') {
     return (
-      <Notice title="Guests see only what is shared with them">
+      <Notice title="Guests see only what is shared with them" bar>
         <p>{org.name}’s settings and people are for its own people. The notebooks shared with you are on its Home, where its ··· also holds Leave.</p>
         <p>
           <a href={`/o/${encodeURIComponent(org.slug)}`}>Go to {org.name}’s Home</a>
@@ -150,7 +153,7 @@ export function OrgSettings({ slug }: { slug: string }) {
           <span className="text-muted-foreground" aria-hidden="true">
             /
           </span>
-          <span aria-current="page">Settings</span>
+          <h1 aria-current="page">Settings</h1>
         </nav>
       </Band>
       <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto">
@@ -231,7 +234,7 @@ function General({ org }: { org: Org }) {
           </Field>
           <div>
             <Field label="Address">
-              <span className="flex h-10 items-center rounded-xl border border-input bg-background pl-3 transition-[border-color,box-shadow] focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand/15 touch:h-11">
+              <span className="flex h-10 items-center rounded-xl border border-field bg-background pl-3 transition-[border-color,box-shadow] focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand/15 touch:h-11">
                 <span className="shrink-0 text-[13.5px] text-muted-foreground select-none">{location.host}/o/</span>
                 <input
                   value={slug}
@@ -256,28 +259,13 @@ function General({ org }: { org: Org }) {
               idle={slug === org.slug ? 'Change it, and the old one still reaches it for 90 days, for links and AIs.' : ''}
             />
           </div>
-          <fieldset>
-            <legend className="mb-2 text-[13px] font-medium">Colour</legend>
-            <div className="flex flex-wrap gap-2">
-              {NOTEBOOK_COLOURS.map((option) => (
-                <label key={option} title={option} className="relative grid size-8 cursor-pointer place-items-center rounded-full ring-offset-2 transition-transform hover:scale-110 has-checked:ring-2 has-checked:ring-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring touch:size-10" style={{ background: option }}>
-                  <input
-                    type="radio"
-                    name="settings-colour"
-                    value={option}
-                    checked={colour === option}
-                    onChange={() => {
-                      setColour(option);
-                      setSaved(false);
-                    }}
-                    aria-label={`Colour ${option}`}
-                    className="peer sr-only"
-                  />
-                  <Check className="size-4 text-white opacity-0 peer-checked:opacity-100" strokeWidth={3} aria-hidden="true" />
-                </label>
-              ))}
-            </div>
-          </fieldset>
+          <Colours
+            value={colour}
+            onChange={(chosen) => {
+              setColour(chosen);
+              setSaved(false);
+            }}
+          />
           {error && (
             <p className="text-[13px] text-removed" role="alert">
               {error}
@@ -285,9 +273,9 @@ function General({ org }: { org: Org }) {
           )}
           <div className="flex items-center justify-end gap-3">
             {saved && !changed && (
-              <span className="flex items-center gap-1 text-[13px] font-medium text-added" role="status">
+              <Said className="flex items-center gap-1 text-[13px] font-medium text-added">
                 <Check className="size-3.5" strokeWidth={2.6} aria-hidden="true" /> Saved
-              </span>
+              </Said>
             )}
             <Button type="submit" variant="primary" disabled={!ready || busy}>
               {busy ? 'Saving…' : 'Save'}
@@ -461,7 +449,7 @@ function People({ org }: { org: Org }) {
                     <span className="block truncate text-[12px] text-muted-foreground">
                       {/* The username, unless it is already the name shown above (an account with no name on GitHub). */}
                       {!person.login ? 'GitHub account · ' : person.login.toLowerCase() === person.name.toLowerCase() ? '' : `@${person.login} · `}
-                      {you ? 'Here now' : person.active ? <>Active <Ago at={person.active} /></> : <>Joined <Ago at={person.joined} /></>}
+                      <LastHere person={person} you={you} />
                       {person.ais ? ` · ${person.ais === 1 ? '1 AI' : `${person.ais} AIs`}` : ''}
                     </span>
                   </span>
@@ -492,7 +480,7 @@ function People({ org }: { org: Org }) {
                     <span className="block truncate text-[13.5px] font-medium">{person.name}</span>
                     <span className="block truncate text-[12px] text-muted-foreground">
                       {!person.login || person.login.toLowerCase() === person.name.toLowerCase() ? '' : `@${person.login} · `}
-                      {person.active ? <>Active <Ago at={person.active} /></> : <>Joined <Ago at={person.joined} /></>}
+                      <LastHere person={person} />
                     </span>
                     <SharedLine notebooks={person.notebooks} />
                   </span>
@@ -519,10 +507,20 @@ function People({ org }: { org: Org }) {
           </ul>
         </Card>
       )}
-      {removing && <RemovePerson org={org} person={removing} onClose={() => setRemoving(undefined)} onDone={load} />}
+      {removing && <RemovePerson org={org} person={removing} link={link !== undefined} onClose={() => setRemoving(undefined)} onDone={load} />}
       {leaving && <LeaveOrg org={org} onClose={() => setLeaving(false)} />}
     </div>
   );
+}
+
+/**
+ * When a person last used Quillipi: now, while they have it open (since 0.14.0), and before that no
+ * more exactly than Quillipi writes it down, which is at most once an hour.
+ */
+function LastHere({ person, you = false }: { person: OrgPerson; you?: boolean }) {
+  if (you || person.here) return 'Here now';
+  if (person.active === undefined) return <>Joined <Ago at={person.joined} /></>;
+  return Date.now() - person.active < ACTIVE_EVERY_MS ? 'Active in the last hour' : <>Active <Ago at={person.active} /></>;
 }
 
 /** Whether Members invite people too (since 0.10.0): by username, as Members; the role and the invite link stay with Owners and Admins. */
@@ -647,7 +645,7 @@ function RoleControl({ org, person, owners, onChange }: { org: Org; person: OrgP
     onSelect: () => role !== person.role && onChange(role),
   }));
   return (
-    <MenuButton label={`${person.name}’s role: ${ROLE_WORDS[person.role]}. Change it`} items={items} align="end" className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-input px-2.5 text-[12.5px] font-medium outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-muted touch:h-10">
+    <MenuButton label={`${person.name}’s role: ${ROLE_WORDS[person.role]}. Change it`} items={items} align="end" className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-input px-2.5 text-[12.5px] font-medium outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-muted touch:h-11">
       {ROLE_WORDS[person.role]}
       <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
     </MenuButton>
@@ -721,10 +719,11 @@ function Waiting({ org, invite, onChanged }: { org: Org; invite: OrgInvite; onCh
 }
 
 /** Removing someone says what happens before it does. */
-function RemovePerson({ org, person, onClose, onDone }: { org: Org; person: OrgPerson; onClose(): void; onDone(): void }) {
+function RemovePerson({ org, person, link, onClose, onDone }: { org: Org; person: OrgPerson; link: boolean; onClose(): void; onDone(): void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const ais = person.ais === 1 ? 'their AI' : person.ais ? `their ${person.ais} AIs` : '';
+  const { keys } = person;
   const remove = async () => {
     setBusy(true);
     setError(undefined);
@@ -742,7 +741,20 @@ function RemovePerson({ org, person, onClose, onDone }: { org: Org; person: OrgP
       <p className="text-[14px] leading-relaxed">
         {person.name} loses access to {org.name}’s notebooks now{ais ? `, and so do ${ais}` : ''}; any of them open on a screen close. Their uncommitted changes there stay, credited to them, for others to commit or undo.
       </p>
-      <p className="mt-2 text-[13px] text-muted-foreground">Nothing of theirs is deleted. To bring them back, invite them again.</p>
+      {person.role !== 'guest' && (
+        <p className="mt-2 text-[14px] leading-relaxed">
+          The invites they sent end too{link ? ', and so does the invite link, which they may have kept. Make a new one when you need it' : ''}.
+        </p>
+      )}
+      {keys && (
+        <p className="mt-3 flex gap-2.5 rounded-xl border border-[#b45309]/25 bg-[#fff7ed] px-3.5 py-3 text-[13px] leading-snug text-[#92400e]">
+          <KeyRound className="mt-px size-4 shrink-0" aria-hidden="true" />
+          <span>
+            They made {org.name}’s {keys.length === 1 ? 'key' : 'keys'} {listed(keys)}, which {keys.length === 1 ? 'goes' : 'go'} on working. If they may have kept {keys.length === 1 ? 'it, delete it' : 'them, delete them'} in AIs.
+          </span>
+        </p>
+      )}
+      <p className="mt-2 text-[13px] text-muted-foreground">Nothing of theirs is deleted. To bring them back, invite them by their GitHub username.</p>
       {error && (
         <p className="mt-3 text-[13px] text-removed" role="alert">
           {error}
@@ -943,7 +955,7 @@ function Ais({ org }: { org: Org }) {
                     const on = listed.includes(app);
                     return (
                       <li key={app}>
-                        <label className={cn('flex h-8 items-center gap-2 rounded-full border px-3 text-[13px] transition-colors has-focus-visible:ring-2 has-focus-visible:ring-ring touch:h-10', on ? 'border-brand-tint bg-background' : 'border-input text-muted-foreground', locked ? 'cursor-default' : 'cursor-pointer')}>
+                        <label className={cn('flex h-8 items-center gap-2 rounded-full border px-3 text-[13px] transition-colors has-focus-visible:ring-2 has-focus-visible:ring-ring touch:h-11', on ? 'border-brand-tint bg-background' : 'border-input text-muted-foreground', locked ? 'cursor-default' : 'cursor-pointer')}>
                           <input type="checkbox" checked={on} onChange={() => change({ apps: on ? listed.filter((each) => each !== app) : [...listed, app] })} className="size-3.5 accent-[var(--accent)]" />
                           <AgentMark label="" />
                           {app}
@@ -1104,19 +1116,28 @@ function OrgInstructionsTab({ org }: { org: Org }) {
 function Audit({ org }: { org: Org }) {
   const me = useShelf((state) => state.me);
   const [entries, setEntries] = useState<AuditEntry[]>();
+  const [older, setOlder] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  useEffect(() => {
-    api.audit(org.id).then(
-      ({ entries: found }) => setEntries(found),
-      (failure: Error) => setError(failure.message),
-    );
-  }, [org.id, org.name, org.slug, org.colour]);
+  /** The newest page, or with `before` the one that goes under those shown. */
+  const load = async (shown: AuditEntry[] = []) => {
+    setBusy(true);
+    try {
+      const page = await api.audit(org.id, shown.at(-1)?.id);
+      setEntries([...shown, ...page.entries]);
+      setOlder(page.older === true);
+      setError(undefined);
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => void load(), [org.id, org.name, org.slug, org.colour]);
   return (
     <Card title="Audit log" text="Every change to this organization, to its rules for AIs and its instructions, to where its notebooks are and to who is in it, newest first, for 90 days. Nobody can edit it. Changes to the notebooks’ words are in each notebook’s History.">
-      {error ? (
-        <p className="text-[13.5px] text-removed">{error}</p>
-      ) : !entries ? (
-        <p className="text-[13.5px] text-muted-foreground">Opening…</p>
+      {!entries ? (
+        !error && <p className="text-[13.5px] text-muted-foreground">Opening…</p>
       ) : (
         <ol aria-label="Audit log" className="flex flex-col">
           {entries.map((entry) => (
@@ -1128,6 +1149,16 @@ function Audit({ org }: { org: Org }) {
             </li>
           ))}
         </ol>
+      )}
+      {error && (
+        <p className="mt-3 text-[13px] text-removed" role="alert">
+          {error}
+        </p>
+      )}
+      {entries && older && (
+        <Button className="mt-4 w-full" onClick={() => void load(entries)} disabled={busy}>
+          {busy ? 'Opening…' : 'Show older'}
+        </Button>
       )}
     </Card>
   );

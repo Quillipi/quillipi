@@ -36,6 +36,7 @@ import {
   type AiRules,
   AUDIT_DAYS,
   type AuditEntry,
+  type AuditPage,
   type AuditWho,
   INVITE_DAYS,
   type InviteAs,
@@ -72,8 +73,14 @@ import { UserError } from '@inklog/engine';
 import { type SqlDatabase, type SqlValue, addColumns } from './durable-store.js';
 
 const DAY_MS = 24 * 60 * 60_000;
-/** The audit entries one organization keeps at most, besides the 90 days, so a runaway client can't fill the library. */
-const AUDIT_KEPT = 5000;
+/**
+ * The audit entries one organization keeps at most, besides the 90 days, so a runaway client can't
+ * fill the library. High enough (since 0.14.0; before, 5,000) that nobody hides what they did by
+ * changing something back and forth until it is gone: that would be all of a day's requests.
+ */
+const AUDIT_KEPT = 100_000;
+/** The audit log comes a page at a time. */
+const AUDIT_PAGE = 200;
 
 /** An organization as the library keeps it. */
 export interface OrgRecord {
@@ -738,17 +745,21 @@ export class Orgs {
     if (!row) throw new UserError('That invite has already ended.');
     const invite = inviteOf(row);
     if (!manager && (invite.kind === 'link' || invite.by !== person)) throw new UserError(`Only Owners and Admins of ${org.name} cancel invites someone else sent.`);
-    this.sql.transaction(() => {
-      this.sql.exec('DELETE FROM invites WHERE id = ?', inviteId);
-      this.log(id, who, { what: 'invite cancelled', name: org.name, ...(invite.kind === 'person' ? { about: { id: invite.person!, name: invite.name ?? invite.login ?? invite.person!, ...(invite.login ? { login: invite.login } : {}) } } : {}) });
-    });
+    this.sql.transaction(() => this.endInvite(org, who, invite));
+  }
+
+  /** An invite ends before its time, so its link opens nothing, and the audit log says so. */
+  private endInvite(org: OrgRecord, who: AuditWho, invite: InviteRecord): void {
+    this.sql.exec('DELETE FROM invites WHERE id = ?', invite.id);
+    this.log(org.id, who, { what: 'invite cancelled', name: org.name, ...(invite.kind === 'person' ? { about: { id: invite.person!, name: invite.name ?? invite.login ?? invite.person!, ...(invite.login ? { login: invite.login } : {}) } } : {}) });
   }
 
   /**
    * Joins the person to an invite's organization, in the invite's role: a person's invite only for
    * the account it waits for, a link for anyone, until the organization's plan has no more room.
    * A person's invite goes once used; a link counts who joined with it. Someone already in it stays
-   * as they are. `inviter` is who sent it, by name, for the audit log.
+   * as they are, and someone who was removed comes back only by an invite of their own (since 0.14.0).
+   * `inviter` is who sent it, by name, for the audit log.
    */
   accept(person: string, who: AuditWho, invite: InviteRecord, inviter: string, also?: () => void): { org: OrgRecord; role: OrgRole; already: boolean } {
     const org = this.record(invite.org);
@@ -758,6 +769,9 @@ export class Orgs {
     if (role) {
       if (invite.kind === 'person') this.sql.exec('DELETE FROM invites WHERE id = ?', invite.id);
       return { org, role, already: true };
+    }
+    if (invite.kind === 'link' && this.departure(org.id, person)?.how === 'removed') {
+      throw new UserError(`You were removed from ${org.name}, so its invite link doesn’t let you back in. Ask ${inviter} to invite you by your GitHub username.`);
     }
     if (invite.role === 'guest') {
       // A Guest's invite holds a guest place (since 0.10.2).
@@ -798,12 +812,13 @@ export class Orgs {
    * who its Owners are, and the last Owner stays one. Since 0.10.2 a Guest can be made a Member (or
    * more) while a Member's place is free, and someone made a Guest while a guest place is; the
    * library first checks that a new Guest keeps a notebook shared with them, and `also` runs its own
-   * part (their levels) in the same transaction.
+   * part (their levels) in the same transaction. The invites they sent end where they could send them
+   * no more (since 0.14.0): an Admin's to Admins, and all of a new Guest's.
    */
   setRole(person: string, who: AuditWho, id: string, target: { id: string; name: string; login?: string }, role: OrgRole, also?: () => void): boolean {
     const org = this.manage(person, id);
     const theirs = this.role(target.id, id);
-    if (!theirs) throw new UserError(`${target.name} isn’t in ${org.name} any more.`);
+    if (!theirs) throw new UserError(notInOrg(org));
     if (!isRole(role)) throw new UserError('Choose Owner, Admin, Member or Guest.');
     if (role === theirs) return false;
     if ((theirs === 'owner' || role === 'owner') && this.role(person, id) !== 'owner') throw new UserError(`Only an Owner of ${org.name} can change who its Owners are.`);
@@ -820,6 +835,9 @@ export class Orgs {
     this.sql.transaction(() => {
       this.sql.exec('UPDATE members SET role = ? WHERE org = ? AND person = ?', role, id, target.id);
       this.log(id, who, { what: 'role changed', name: org.name, about: target, was: theirs, now: role });
+      if (role === 'member' || role === 'guest') {
+        for (const invite of this.sentBy(id, target.id)) if (role === 'guest' || invite.role === 'admin') this.endInvite(org, who, invite);
+      }
       also?.();
     });
     return true;
@@ -827,19 +845,29 @@ export class Orgs {
 
   /**
    * Takes someone out of the organization: its Owners and Admins, but only Owners remove an Owner.
-   * Who was removed is kept 90 days, so their AIs are told why they can't reach it.
+   * Who was removed is kept 90 days, so their AIs are told why they can't reach it, and what could
+   * bring them back, or somebody they'd send, ends with them (since 0.14.0): the invites they sent,
+   * and, unless they were a Guest, who never sees it, the invite link, which they may have kept.
    */
   remove(person: string, who: AuditWho, id: string, target: { id: string; name: string; login?: string }): void {
     const org = this.manage(person, id);
     if (target.id === person) throw new UserError(`To leave ${org.name}, use Leave.`);
     const theirs = this.role(target.id, id);
-    if (!theirs) throw new UserError(`${target.name} isn’t in ${org.name} any more.`);
+    if (!theirs) throw new UserError(notInOrg(org));
     if (theirs === 'owner' && this.role(person, id) !== 'owner') throw new UserError(`Only an Owner can remove an Owner of ${org.name}.`);
+    const link = theirs === 'guest' ? undefined : this.linkOf(id);
     this.sql.transaction(() => {
       this.sql.exec('DELETE FROM members WHERE org = ? AND person = ?', id, target.id);
       this.depart(id, target.id, 'removed');
       this.log(id, who, { what: 'removed', name: org.name, about: target, was: theirs });
+      for (const invite of this.sentBy(id, target.id)) this.endInvite(org, who, invite);
+      if (link && link.ends > this.now()) this.endInvite(org, who, link);
     });
+  }
+
+  /** The invites waiting that somebody sent to people by name. */
+  private sentBy(id: string, person: string): InviteRecord[] {
+    return this.sql.exec("SELECT * FROM invites WHERE org = ? AND kind = 'person' AND by = ? AND ends > ?", id, person, this.now()).toArray().map(inviteOf);
   }
 
   /** The person leaves the organization, unless they are its last Owner. */
@@ -925,13 +953,16 @@ export class Orgs {
     this.onEntry(org, { who, ...entry });
   }
 
-  /** An organization's audit log, newest first: its Owners and Admins only. */
-  audit(person: string, id: string, limit = 200): AuditEntry[] {
+  /**
+   * A page of an organization's audit log, newest first, for its Owners and Admins only: the entries
+   * older than `before`, or the newest. `older` says that there are more (since 0.14.0; before, only
+   * the newest could be read).
+   */
+  audit(person: string, id: string, before?: number): AuditPage {
     this.manage(person, id);
-    return this.sql
-      .exec('SELECT id, at, entry FROM audit WHERE space = ? ORDER BY id DESC LIMIT ?', `org:${id}`, Math.max(1, Math.min(limit, 500)))
-      .toArray()
-      .map((row) => ({ ...(JSON.parse(String(row.entry)) as Omit<AuditEntry, 'id' | 'at'>), id: Number(row.id), at: Number(row.at) }));
+    const rows = this.sql.exec('SELECT id, at, entry FROM audit WHERE space = ? AND id < ? ORDER BY id DESC LIMIT ?', `org:${id}`, before ?? Number.MAX_SAFE_INTEGER, AUDIT_PAGE + 1).toArray();
+    const entries = rows.slice(0, AUDIT_PAGE).map((row) => ({ ...(JSON.parse(String(row.entry)) as Omit<AuditEntry, 'id' | 'at'>), id: Number(row.id), at: Number(row.at) }));
+    return { entries, ...(rows.length > AUDIT_PAGE ? { older: true } : {}) };
   }
 
   // Inside ------------------------------------------------------------------------------
@@ -1045,6 +1076,11 @@ function recordOf(row: Record<string, unknown>): OrgRecord {
     rules: rulesOf(typeof row.rules === 'string' ? safeJson(row.rules) : undefined),
     ai: aiRulesOf(typeof row.ai === 'string' ? safeJson(row.ai) : undefined),
   };
+}
+
+/** Someone who isn't in the organization, never by name: they may be in another one here, which is nobody's business in this one. */
+function notInOrg(org: OrgRecord): string {
+  return `They aren’t in ${org.name} any more.`;
 }
 
 /** Two app lists the same, or both every app. */

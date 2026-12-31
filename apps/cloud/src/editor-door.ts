@@ -8,7 +8,9 @@
  * Worker reaches a room. Every call and live connection is then that person's. Since 0.10.0 it also
  * tells the room their level there, in LEVEL_HEADER, the same way, and the room does nothing above
  * it (Design: Teams, TD19: checked where the data is). And since 0.13.0 whose commits need review
- * there, in REVIEW_HEADER, so the room has a commit that rule covers wait.
+ * there, in REVIEW_HEADER, so the room has a commit that rule covers wait. Since 0.14.0 also when
+ * their browser signed in, in SESSION_HEADER, so a live connection's keeper can ask whether that
+ * sign-in still stands.
  */
 import { type HostInstructions, type Level, type Person, type ReviewRule, isLevel, isReviewRule } from '@inklog/core';
 import { type EditorCall, MAX_IMAGE_BYTES, UserError } from '@inklog/engine';
@@ -20,15 +22,24 @@ export const PERSON_HEADER = 'quillipi-person';
 export const LEVEL_HEADER = 'quillipi-level';
 /** The header that says whose commits need review there, `ais`, `everyone` or `none` (since 0.13.0), from the Worker to a room. */
 export const REVIEW_HEADER = 'quillipi-review';
+/** The header that says when their browser signed in (since 0.14.0), from the Worker to a room and the library. */
+export const SESSION_HEADER = 'quillipi-session';
+
+/** The person signed in, as the Worker passes them on: who they are, and when their browser signed in. */
+export interface SignedIn {
+  person: Person;
+  issued: number;
+}
 
 /**
- * The request as the Worker passes it on: the same, saying it is `person`'s, and to a room their
- * `level` there and the notebook's `review` rule, whatever the browser sent in those headers.
+ * The request as the Worker passes it on: the same, saying whose it is, and to a room their `level`
+ * there and the notebook's `review` rule, whatever the browser sent in those headers.
  */
-export function withPerson(request: Request, person: Person, level?: Level, review?: ReviewRule): Request {
+export function withPerson(request: Request, { person, issued }: SignedIn, level?: Level, review?: ReviewRule): Request {
   const headers = new Headers(request.headers);
   // Encoded, since a header holds only Latin-1, and a name may not be.
   headers.set(PERSON_HEADER, encodeURIComponent(JSON.stringify({ id: person.id, login: person.login, name: person.name, email: person.email })));
+  headers.set(SESSION_HEADER, String(issued));
   if (level) headers.set(LEVEL_HEADER, level);
   else headers.delete(LEVEL_HEADER);
   if (level) headers.set(REVIEW_HEADER, review ?? 'none');
@@ -41,6 +52,11 @@ export function reviewFrom(request: Request): ReviewRule | undefined {
   const rule = request.headers.get(REVIEW_HEADER);
   if (rule === 'none') return undefined;
   return isReviewRule(rule) ? rule : 'everyone';
+}
+
+/** When their browser signed in, as the Worker said; else long ago, so a slip is taken for a sign-in that has ended. */
+export function issuedFrom(request: Request): number {
+  return Number(request.headers.get(SESSION_HEADER)) || 0;
 }
 
 /** What the Worker said they may do; with nothing a level could be, only reading, so a slip never gives more. */

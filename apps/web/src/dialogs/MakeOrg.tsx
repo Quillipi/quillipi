@@ -6,14 +6,15 @@
  * and that the price is kept for life, and Start free, which makes it, with you as its Owner, and
  * opens its Home.
  */
-import { MAX_ORG_NAME, MAX_ORG_SLUG, NOTEBOOK_COLOURS, colourFor, orgName, orgSlug, slugProblem } from '@inklog/core';
-import { ArrowLeft, ArrowRight, Check } from 'lucide-react';
+import { MAX_ORG_NAME, MAX_ORG_SLUG, colourFor, orgName, orgSlug, slugProblem } from '@inklog/core';
+import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../api';
 import { navigate } from '../router';
 import { rememberSpace } from '../spaces';
 import { useShelf } from '../store';
 import { Button } from '../ui/Button';
+import { Colours } from '../ui/Colours';
 import { Dialog, DialogActions, Field, inputStyles } from '../ui/Dialog';
 import { AddressNote, useAddressCheck } from './address';
 import { PlanCard } from '../ui/PlanCard';
@@ -54,7 +55,7 @@ export function MakeOrg({ onClose }: { onClose(): void }) {
   };
 
   return (
-    <Dialog title="Make an organization" description={step === 1 ? 'A space of its own for a team’s notebooks, with its own Home and settings.' : 'Step 2 of 2: its plan.'} onClose={onClose} className="w-[min(640px,calc(100vw-32px))]">
+    <Dialog title="Make an organization" description={step === 1 ? 'A space of its own for a team’s notebooks, with its own Home and settings.' : 'Step 2 of 2: its plan.'} onClose={onClose} className="w-[min(680px,calc(100vw-32px))]">
       {step === 1 ? (
         <form
           onSubmit={(event) => {
@@ -69,7 +70,7 @@ export function MakeOrg({ onClose }: { onClose(): void }) {
               </Field>
               <div>
                 <Field label="Address">
-                  <span className="flex h-10 items-center rounded-xl border border-input bg-background pl-3 transition-[border-color,box-shadow] focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand/15 touch:h-11">
+                  <span className="flex h-10 items-center rounded-xl border border-field bg-background pl-3 transition-[border-color,box-shadow] focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand/15 touch:h-11">
                     <span className="shrink-0 text-[13.5px] text-muted-foreground select-none">{location.host}/o/</span>
                     <input
                       value={slug}
@@ -84,17 +85,7 @@ export function MakeOrg({ onClose }: { onClose(): void }) {
                 </Field>
                 <AddressNote id="org-address-check" slug={slug} problem={problem} check={check} onUse={setTyped} idle="Its Home is at this address. You can change it later." />
               </div>
-              <fieldset>
-                <legend className="mb-2 text-[13px] font-medium">Colour</legend>
-                <div className="flex flex-wrap gap-2">
-                  {NOTEBOOK_COLOURS.map((option) => (
-                    <label key={option} title={option} className="relative grid size-8 cursor-pointer place-items-center rounded-full ring-offset-2 transition-transform hover:scale-110 has-checked:ring-2 has-checked:ring-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring touch:size-10" style={{ background: option }}>
-                      <input type="radio" name="org-colour" value={option} checked={colour === option} onChange={() => setChosen(option)} aria-label={`Colour ${option}`} className="peer sr-only" />
-                      <Check className="size-4 text-white opacity-0 peer-checked:opacity-100" strokeWidth={3} aria-hidden="true" />
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
+              <Colours value={colour} onChange={setChosen} />
             </div>
             <div className="flex flex-col items-center gap-3 rounded-2xl bg-surface px-4 py-6 text-center ring-1 ring-border max-sm:hidden" aria-hidden="true">
               <OrgTile org={{ name: tidy || 'Organization', colour }} size={64} />

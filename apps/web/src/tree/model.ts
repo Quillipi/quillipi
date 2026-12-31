@@ -1,7 +1,7 @@
 /**
  * The notebook's tree as the panel works with it, with no React and no browser, so it is tested in
  * Node: where a dragged row lands as an organize op, where a section or folder may move to, which
- * folders lead to a section, and the order of the tabs.
+ * folders lead to a section, what a folder is called, and the order of the tabs.
  */
 import type { TreeItem } from '@inklog/core';
 
@@ -35,6 +35,14 @@ export function itemsOf(tree: readonly TreeItem[], folder: string): readonly Tre
     items = found.items;
   }
   return items;
+}
+
+/** A folder's name as it was given, which its path spells in small letters; the path itself when there is no such folder. */
+export function folderName(tree: readonly TreeItem[], path: string): string {
+  const [first, ...rest] = path.split('/');
+  const found = tree.find((item) => typeof item !== 'string' && item.folder === first);
+  if (!found || typeof found === 'string') return path;
+  return rest.length ? folderName(found.items, rest.join('/')) : found.name;
 }
 
 /** The folder a section is in ("" for the top), or undefined if it isn't in the tree. */

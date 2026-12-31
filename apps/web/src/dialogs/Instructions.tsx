@@ -23,7 +23,9 @@
 import { MAX_INSTRUCTIONS, type Org, can, estimateTokens, renderInstructions, renderLayers } from '@inklog/core';
 import { Check, Eye, PencilLine, Plus, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { Said } from '../aloud';
 import { api } from '../api';
+import { chooseByKeys, tabStop } from '../lib/choose';
 import { cn } from '../lib/cn';
 import { cardAt } from '../spaces';
 import { useApp, useLevel, useShelf } from '../store';
@@ -171,7 +173,7 @@ export function InstructionsEditor({ scope, org, onDone }: { scope: Instructions
   return (
     <>
       <div className="mb-3 flex items-center gap-2">
-        <div role="tablist" aria-label="Instructions" className="flex gap-0.5 rounded-[10px] bg-secondary p-0.5">
+        <div role="tablist" aria-label="Instructions" onKeyDown={chooseByKeys} className="flex gap-0.5 rounded-[10px] bg-secondary p-0.5">
           {(
             [
               ['write', 'Write', PencilLine],
@@ -183,8 +185,9 @@ export function InstructionsEditor({ scope, org, onDone }: { scope: Instructions
               type="button"
               role="tab"
               aria-selected={tab === key}
+              tabIndex={tabStop(tab === key)}
               onClick={() => setTab(key)}
-              className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-tile touch:h-9"
+              className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-tile touch:h-11"
             >
               <Shape className="size-3.5" aria-hidden="true" />
               {label}
@@ -214,8 +217,8 @@ export function InstructionsEditor({ scope, org, onDone }: { scope: Instructions
               setDone(false);
             }}
             className={cn(
-              'scroll-quiet block h-[min(40vh,340px)] w-full resize-none rounded-xl border border-input bg-background px-3.5 py-3 font-mono text-[13px] leading-relaxed outline-none transition-[border-color,box-shadow] placeholder:text-faint focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:text-[16px]',
-              readOnly && 'bg-surface focus:border-input focus:ring-0',
+              'scroll-quiet block h-[min(40vh,340px)] w-full resize-none rounded-xl border border-field bg-background px-3.5 py-3 font-mono text-[13px] leading-relaxed outline-none transition-[border-color,box-shadow] placeholder:text-faint focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:text-[16px]',
+              readOnly && 'bg-surface focus:border-field focus:ring-0',
             )}
           />
           {!readOnly && (
@@ -253,9 +256,9 @@ export function InstructionsEditor({ scope, org, onDone }: { scope: Instructions
         </p>
         <span className="flex shrink-0 items-center justify-end gap-2">
           {done && !dirty && (
-            <span className="flex items-center gap-1 text-[13px] font-medium text-added" role="status">
+            <Said className="flex items-center gap-1 text-[13px] font-medium text-added">
               <Check className="size-3.5" strokeWidth={2.6} aria-hidden="true" /> Saved
-            </span>
+            </Said>
           )}
           {onDone && <Button onClick={onDone}>{readOnly ? 'Close' : 'Cancel'}</Button>}
           {!readOnly && (
@@ -336,7 +339,7 @@ function Suggestions({ label, items, onAdd }: { label: string; items: string[]; 
           key={item}
           type="button"
           onClick={() => onAdd(item)}
-          className="flex h-7 items-center gap-1 rounded-full border border-border bg-background pr-2.5 pl-1.5 text-[12.5px] outline-none transition-colors hover:border-brand-tint hover:bg-brand-soft hover:text-brand focus-visible:ring-2 focus-visible:ring-ring touch:h-9"
+          className="flex h-7 items-center gap-1 rounded-full border border-border bg-background pr-2.5 pl-1.5 text-[12.5px] outline-none transition-colors hover:border-brand-tint hover:bg-brand-soft hover:text-brand focus-visible:ring-2 focus-visible:ring-ring touch:h-11"
         >
           <Plus className="size-3 opacity-60" aria-hidden="true" />
           {item}

@@ -41,7 +41,7 @@ async function acmeWithAis() {
   const diary = await library.create({ title: 'Diary', by: 'Priya Shah', person: PRIYA.id });
   const claude = { person: PRIYA.id, client: CLAUDE, app: 'Claude via claude.ai' };
   library.signedIn(claude, 'web', [CLAUDE]);
-  const key = library.makeKey(PRIYA.id, 'n8n', 'edit', 'a'.repeat(64), []);
+  const key = library.makeKey(PRIYA.id, 'n8n', 'edit', 'a'.repeat(64));
   const bot = { person: PRIYA.id, client: `key:${key.id}`, app: 'n8n' };
   return { library, org, roadmap, diary, claude, bot, key };
 }
@@ -55,7 +55,7 @@ describe('an organization’s rules for AIs', () => {
     expect(library.orgsOf(PRIYA.id)[0]!.ai).toEqual({ mode: 'review', apps: ['Claude via claude.ai'], keys: false });
     // Nothing changed, nothing logged.
     library.setAiRules(SANA.id, org.id, { mode: 'review' });
-    const log = library.auditLog(OWNER, org.id).filter((entry) => entry.what === 'ai rules');
+    const log = library.auditLog(OWNER, org.id).entries.filter((entry) => entry.what === 'ai rules');
     expect(log.map(({ rule, was, now, who }) => ({ rule, was, now, who: who.kind === 'person' ? who.name : '' }))).toEqual([
       { rule: 'keys', was: 'on', now: 'off', who: 'Sana Iyer' },
       { rule: 'apps', was: 'every app', now: 'Claude via claude.ai', who: 'Sana Iyer' },
@@ -111,7 +111,7 @@ describe('an organization’s rules for AIs', () => {
     library.setAiRules(OWNER, org.id, { apps: null });
     expect(await library.create({ title: 'Plan', by: ai.name, byAgent: true, person: PRIYA.id, space: { kind: 'org', id: org.id }, ai })).toMatchObject({ id: 'acme-plan' });
     // The audit log names the AI with whom it worked for, by the name they are known by now.
-    expect(library.auditLog(OWNER, org.id)[0]).toMatchObject({ what: 'notebook made', name: 'Plan', who: { kind: 'ai', name: 'Claude via claude.ai', person: PRIYA.id, personName: 'Priya Shah' } });
+    expect(library.auditLog(OWNER, org.id).entries[0]).toMatchObject({ what: 'notebook made', name: 'Plan', who: { kind: 'ai', name: 'Claude via claude.ai', person: PRIYA.id, personName: 'Priya Shah' } });
   });
 });
 
@@ -127,7 +127,7 @@ describe('a notebook’s own rule for AIs', () => {
     library.setNotebookAi(SANA.id, roadmap.id, 'review');
     expect(library.route('acme/roadmap', false, claude)).toMatchObject({ mode: 'review', limits: ['notebook'] });
     expect(library.setNotebookAi(SANA.id, roadmap.id, null)).not.toHaveProperty('ai');
-    expect(library.auditLog(OWNER, org.id).filter((entry) => entry.what === 'notebook ai rule').map(({ was, now }) => `${was} → ${now}`)).toEqual(['review → none', 'read → review', 'none → read']);
+    expect(library.auditLog(OWNER, org.id).entries.filter((entry) => entry.what === 'notebook ai rule').map(({ was, now }) => `${was} → ${now}`)).toEqual(['review → none', 'read → review', 'none → read']);
     // In Priya's own notebook, Priya decides, and nothing is logged anywhere else.
     library.setNotebookAi(PRIYA.id, diary.id, 'read');
     expect(library.route('diary', false, claude)).toMatchObject({ mode: 'read', limits: ['notebook'] });
@@ -146,7 +146,7 @@ describe('an organization’s instructions for every notebook in it', () => {
     expect(() => library.orgInstructions('4242', org.id)).toThrow('No such organization.');
     // The same text again changes nothing and logs nothing.
     library.setOrgInstructions(SANA.id, org.id, 'Write in British English.');
-    expect(library.auditLog(OWNER, org.id).filter((entry) => entry.what === 'org instructions')).toHaveLength(1);
+    expect(library.auditLog(OWNER, org.id).entries.filter((entry) => entry.what === 'org instructions')).toHaveLength(1);
     library.setInstructions('Write completely and correctly.', PRIYA.id);
     expect(library.route('acme/roadmap', false, claude).shared).toEqual({
       address: 'acme/roadmap',

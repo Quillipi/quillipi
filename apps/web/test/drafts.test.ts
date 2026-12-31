@@ -174,6 +174,39 @@ describe('taking drafts back', () => {
   });
 });
 
+describe('a computer several people use (0.14.0)', () => {
+  const KARAN = '583231';
+  const PRIYA = '9001';
+
+  it('gives words back only to whoever wrote them, and one person’s never write over another’s in the same window', async () => {
+    const store = shelf();
+    const { drafts } = windowOn(store, 'w1');
+    drafts.of('acme/roadmap', 'plan', KARAN).keep({ base, blocks: [p('aaaaaaaa', 'Karan’s words.')], pins: [] });
+    expect(await drafts.toTakeBack('acme/roadmap', 'plan', PRIYA)).toEqual([]);
+    expect(unsavedWords(store, 'acme/roadmap', PRIYA)).toEqual([]);
+    // Priya signs in after him, in the same window, and writes in the same section.
+    drafts.of('acme/roadmap', 'plan', PRIYA).keep({ base, blocks: [p('aaaaaaaa', 'Priya’s words.')], pins: [] });
+    const words = async (person?: string) => (await drafts.toTakeBack('acme/roadmap', 'plan', person)).map((draft) => draft.blocks[0]!.text);
+    expect(await words(KARAN)).toEqual(['Karan’s words.']);
+    expect(await words(PRIYA)).toEqual(['Priya’s words.']);
+    expect(unsavedWords(store, 'acme/roadmap', KARAN)).toEqual([{ section: 'plan', text: 'Karan’s words.' }]);
+    // They follow a notebook that moves, each still their own.
+    moveDrafts(store, 'acme/roadmap', 'roadmap');
+    expect((await drafts.toTakeBack('roadmap', 'plan', KARAN)).map((draft) => draft.blocks[0]!.text)).toEqual(['Karan’s words.']);
+    // Once Quillipi has his, only hers are left.
+    drafts.of('roadmap', 'plan', KARAN).drop();
+    expect([...store.items.keys()]).toEqual([`inklog:draft:roadmap:plan:w1:${PRIYA}`]);
+  });
+
+  it('still gives back words kept before 0.14.0, which don’t say whose they are', async () => {
+    const store = shelf();
+    const { drafts } = windowOn(store, 'w1');
+    drafts.of('inklog', 'plan').keep({ base, blocks: page, pins: [] });
+    expect(await drafts.toTakeBack('inklog', 'plan', KARAN)).toHaveLength(1);
+    expect(unsavedWords(store, 'inklog', KARAN)).toHaveLength(1);
+  });
+});
+
 describe('words a notebook never got, when access ends (0.9.1)', () => {
   it('gives every window’s new and changed words in the notebook, section by section, as plain text', () => {
     const store = shelf();

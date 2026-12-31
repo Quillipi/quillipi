@@ -16,16 +16,17 @@ import { type AnsweredCommit, type NotebookAccess, type ReviewPage, type Waiting
 import { Check, ChevronRight, CornerUpLeft, Undo2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Notice } from '../App';
+import { Said } from '../aloud';
 import { AnswerError, api, untilAnswered } from '../api';
 import { LayoutChanges, SectionChanges } from '../components/ReviewChanges';
 import { SendBack } from '../dialogs/SendBack';
-import { folderName } from '../frame/NotebookTree';
 import { follow } from '../frame/Rail';
 import { cn } from '../lib/cn';
 import { alsoBy, asks, cutsText, holdsText, whoCanReview, youMayAnswer } from '../review';
 import { href } from '../router';
 import { cardAt } from '../spaces';
 import { useApp, useLevel, useReviewRule, useShelf, useWaitingForYou } from '../store';
+import { folderName } from '../tree/model';
 import { Button } from '../ui/Button';
 import { Ago, Face } from '../ui/Marks';
 
@@ -139,7 +140,7 @@ export function Review({ id }: { id: string }) {
     <main className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border px-5 py-2 text-[14px] max-md:px-3">
         <nav aria-label="Where you are" className="flex min-w-0 flex-1 items-center gap-1.5 font-medium">
-          <a href={back} onClick={follow} className="truncate rounded-md px-1 py-0.5 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+          <a href={back} onClick={follow} className="truncate rounded-md px-1 py-0.5 touch:py-3 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
             {info.name}
           </a>
           <span className="text-muted-foreground" aria-hidden="true">
@@ -161,9 +162,9 @@ export function Review({ id }: { id: string }) {
               <section aria-label="What waits for review" className="rounded-[20px] border border-border bg-background p-5 shadow-[0_1px_2px_rgb(27_24_38/4%)] max-md:p-4">
                 <Asked waiting={waiting} me={me} />
                 {first.current !== undefined && waiting.version > first.current && (
-                  <p className="mt-3 rounded-xl bg-brand-soft px-3 py-2 text-[13px] leading-snug" role="status">
+                  <Said as="p" className="mt-3 rounded-xl bg-brand-soft px-3 py-2 text-[13px] leading-snug">
                     It was asked again, with newer words, while you had this open. The page shows them now.
-                  </p>
+                  </Said>
                 )}
                 <Newer waiting={waiting} may={may} busy={busy} onAskAgain={() => void run(() => api.askAgain(id))} />
                 {error && (
@@ -185,7 +186,7 @@ export function Review({ id }: { id: string }) {
             </>
           ) : (
             answered && (
-              <section ref={after} tabIndex={-1} aria-label="How it was answered" className="rounded-[20px] border border-border bg-background p-6 outline-none max-md:p-4" role="status">
+              <section ref={after} tabIndex={-1} aria-label="How it was answered" className="rounded-[20px] border border-border bg-background p-6 outline-none max-md:p-4">
                 <Answered answered={answered} me={me} sent={sent} />
               </section>
             )

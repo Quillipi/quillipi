@@ -4,6 +4,14 @@
  * for people working offline to almost never collide; merges rename the rare clash.
  */
 const ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789';
+/** Any 8 lowercase letters and digits, so hand-written IDs work too. */
+export const BLOCK_ID = '[a-z0-9]{8}';
+const WHOLE_ID = new RegExp(`^${BLOCK_ID}$`);
+
+/** Whether a section's file would read this back as a block's ID. */
+export function isBlockId(id: string): boolean {
+  return WHOLE_ID.test(id);
+}
 
 // Browsers and Node both provide this global. Declared here so core needs neither DOM nor Node types.
 declare const crypto: { getRandomValues<T extends Uint8Array>(array: T): T };

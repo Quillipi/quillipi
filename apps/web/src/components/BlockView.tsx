@@ -3,7 +3,7 @@
  * waiting commit can hold a hundred changes, and each would otherwise be an editor of its own. They use
  * the page's own styles (editor.css), so a heading, a list or a drawing looks as it will once it is in.
  */
-import { type Block, DEFAULT_ASPECT, type Mark, type Run, parseInline, renderCanvasSvg } from '@inklog/core';
+import { type Block, DEFAULT_ASPECT, type Mark, type Run, canvasWords, parseInline, renderCanvasSvg } from '@inklog/core';
 import { type CSSProperties, Fragment, type ReactNode } from 'react';
 import { fileUrl } from '../api';
 import { SCREEN_PALETTE } from '../editor/palette';
@@ -100,7 +100,7 @@ export function BlockView({ block, children }: { block: Block; children?: ReactN
         <Figure width={attrs.width} caption={block.text}>
           <div className="canvas-preview">
             {/* Core's own drawing of it, every label and colour escaped there, as in the page (FigureView.tsx). */}
-            <div role="img" aria-label={`Drawing${block.text ? `: ${block.text}` : ''}`} dangerouslySetInnerHTML={{ __html: renderCanvasSvg(attrs.elements ?? [], { aspect: attrs.aspect ?? DEFAULT_ASPECT, palette: SCREEN_PALETTE, imageUrl: fileUrl }) }} />
+            <div role="img" aria-label={`Drawing${block.text ? ` “${block.text}”` : ''}. ${canvasWords(attrs.elements ?? [])}`} dangerouslySetInnerHTML={{ __html: renderCanvasSvg(attrs.elements ?? [], { aspect: attrs.aspect ?? DEFAULT_ASPECT, palette: SCREEN_PALETTE, imageUrl: fileUrl }) }} />
           </div>
         </Figure>
       );

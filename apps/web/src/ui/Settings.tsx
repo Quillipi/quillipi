@@ -3,13 +3,24 @@
  * 0.10.0): the row of tabs, a card per subject, and a switch for a rule that is on or off.
  */
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { chooseByKeys, tabStop } from '../lib/choose';
 import { cn } from '../lib/cn';
 import { useRoute } from '../router';
 
-/** The tabs, as a track with the one shown raised. Each tab names the panel under it, `settings-panel`; the Inbox's (since 0.13.1) count what waits in them. */
+/**
+ * The tabs, as a track with the one shown raised. Each tab names the panel under it, `settings-panel`; the Inbox's (since 0.13.1) count what waits in them.
+ * Where they don't fit, as on a phone, the track scrolls to the one shown (since 0.14.0): a link to the last of them opened its panel under tabs that didn't show which.
+ */
 export function SettingsTabs<T extends string>({ tabs, shown, onChoose, label: name = 'Settings' }: { tabs: readonly { tab: T; label: string; count?: number }[]; shown: T; onChoose(tab: T): void; label?: string }) {
+  const track = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = track.current;
+    const tab = element?.querySelector<HTMLElement>('[aria-selected=true]');
+    // Sideways here only: scrollIntoView would move the page too.
+    if (element && tab) element.scrollLeft = tab.offsetLeft - (element.clientWidth - tab.offsetWidth) / 2;
+  }, [shown, tabs.length]);
   return (
-    <div className="no-scrollbar flex max-w-full gap-0.5 self-start overflow-x-auto rounded-xl bg-secondary p-1" role="tablist" aria-label={name}>
+    <div ref={track} className="no-scrollbar relative flex max-w-full gap-0.5 self-start overflow-x-auto rounded-xl bg-secondary p-1" role="tablist" aria-label={name} onKeyDown={chooseByKeys}>
       {tabs.map(({ tab, label, count }) => (
         <button
           key={tab}
@@ -18,8 +29,9 @@ export function SettingsTabs<T extends string>({ tabs, shown, onChoose, label: n
           id={`settings-${tab}`}
           aria-selected={shown === tab}
           aria-controls="settings-panel"
+          tabIndex={tabStop(shown === tab)}
           onClick={() => onChoose(tab)}
-          className="flex h-8 shrink-0 items-center rounded-[9px] px-3.5 text-[13px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-tile touch:h-10"
+          className="flex h-8 shrink-0 items-center rounded-[9px] px-3.5 text-[13px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-tile touch:h-11"
         >
           {label}
           {count ? <span className="ml-1.5 rounded-md bg-brand-soft px-1.5 text-[11.5px] font-semibold text-brand">{count}</span> : null}
@@ -117,8 +129,8 @@ export function SwitchRow({ label, hint, on, disabled = false, onChange }: { lab
         disabled={disabled}
         onClick={() => onChange(!on)}
         className={cn(
-          'relative mt-0.5 inline-flex h-6 w-10 shrink-0 items-center rounded-full outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50 touch:h-7 touch:w-12',
-          on ? 'bg-brand' : 'bg-input',
+          'relative mt-0.5 inline-flex h-6 w-10 shrink-0 items-center rounded-full outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50 touch:h-7 touch:w-12 touch:tap',
+          on ? 'bg-brand' : 'bg-field',
         )}
       >
         <span className={cn('inline-block size-5 rounded-full bg-white shadow-[0_1px_2px_rgb(27_24_38/25%)] transition-transform touch:size-6', on ? 'translate-x-[18px] touch:translate-x-[22px]' : 'translate-x-0.5')} />

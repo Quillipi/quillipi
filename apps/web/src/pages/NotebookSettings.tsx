@@ -23,7 +23,6 @@ import {
   AI_RULE_WORDS,
   MAX_ABOUT,
   MAX_NOTEBOOK_TITLE,
-  NOTEBOOK_COLOURS,
   NOTEBOOK_RULE_WORDS,
   type NotebookAccess,
   type NotebookAiRule,
@@ -38,6 +37,7 @@ import {
 import { Archive, Check, ExternalLink, Eye, FolderInput, GitCommitHorizontal, Hourglass, PencilLine, RefreshCw, ShieldCheck, Sparkles, Trash2, Users } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Notice } from '../App';
+import { Said } from '../aloud';
 import { api } from '../api';
 import { settingsDeleteText } from '../deleting';
 import { InstructionsEditor } from '../dialogs/Instructions';
@@ -48,6 +48,7 @@ import { href } from '../router';
 import { cardAt, placesToMove } from '../spaces';
 import { useApp, useLevel, useShelf } from '../store';
 import { Button, ButtonLink } from '../ui/Button';
+import { Colours } from '../ui/Colours';
 import { Field, inputStyles } from '../ui/Dialog';
 import { BackupLine } from '../ui/Marks';
 import { NotebookTile } from '../ui/NotebookTile';
@@ -106,13 +107,13 @@ export function NotebookSettings() {
     <main className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border px-5 py-2 text-[14px] max-md:px-3">
         <nav aria-label="Where you are" className="flex min-w-0 items-center gap-1.5 font-medium">
-          <a href={back} onClick={follow} className="truncate rounded-md px-1 py-0.5 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+          <a href={back} onClick={follow} className="truncate rounded-md px-1 py-0.5 touch:py-3 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
             {info.name}
           </a>
           <span className="text-muted-foreground" aria-hidden="true">
             /
           </span>
-          <span aria-current="page">Settings</span>
+          <h1 aria-current="page">Settings</h1>
         </nav>
       </div>
       <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto">
@@ -335,29 +336,15 @@ function General({ info, card }: { info: RepoInfo; card: NotebookCard }) {
               className={inputStyles}
             />
           </Field>
-          <fieldset>
-            <legend className="mb-2 text-[13px] font-medium">Colour</legend>
-            <div className="flex flex-wrap items-center gap-2">
-              {NOTEBOOK_COLOURS.map((option) => (
-                <label key={option} title={option} className="relative grid size-8 cursor-pointer place-items-center rounded-full ring-offset-2 transition-transform hover:scale-110 has-checked:ring-2 has-checked:ring-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring touch:size-10" style={{ background: option }}>
-                  <input
-                    type="radio"
-                    name="notebook-colour"
-                    value={option}
-                    checked={colour === option}
-                    onChange={() => {
-                      setColour(option);
-                      setSaved(false);
-                    }}
-                    aria-label={`Colour ${option}`}
-                    className="peer sr-only"
-                  />
-                  <Check className="size-4 text-white opacity-0 peer-checked:opacity-100" strokeWidth={3} aria-hidden="true" />
-                </label>
-              ))}
-              <NotebookTile colour={colour} size={32} className="ml-2" />
-            </div>
-          </fieldset>
+          <Colours
+            value={colour}
+            onChange={(chosen) => {
+              setColour(chosen);
+              setSaved(false);
+            }}
+          >
+            <NotebookTile colour={colour} size={32} className="ml-2" />
+          </Colours>
           {error && (
             <p className="text-[13px] text-removed" role="alert">
               {error}
@@ -365,9 +352,9 @@ function General({ info, card }: { info: RepoInfo; card: NotebookCard }) {
           )}
           <div className="flex items-center justify-end gap-3">
             {saved && !changed && (
-              <span className="flex items-center gap-1 text-[13px] font-medium text-added" role="status">
+              <Said className="flex items-center gap-1 text-[13px] font-medium text-added">
                 <Check className="size-3.5" strokeWidth={2.6} aria-hidden="true" /> Saved and committed
-              </span>
+              </Said>
             )}
             <Button type="submit" variant="primary" disabled={!changed || !notebookTitle(name) || busy}>
               {busy ? 'Saving…' : 'Save'}
@@ -448,9 +435,9 @@ function Backup({ info, card }: { info: RepoInfo; card: NotebookCard }) {
             <RefreshCw className="size-4" aria-hidden="true" /> {trying ? 'Trying…' : 'Try again'}
           </Button>
           {said && (
-            <p className="min-w-0 flex-1 text-[12.5px] text-muted-foreground" role="status">
+            <Said as="p" className="min-w-0 flex-1 text-[12.5px] text-muted-foreground">
               {said}
-            </p>
+            </Said>
           )}
         </div>
       )}

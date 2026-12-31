@@ -42,18 +42,23 @@ import {
 } from '@inklog/core';
 import { ArrowLeftRight, ArrowUpDown, BadgeCheck, Check, ChevronRight, ChevronsRight, Copy, CornerUpLeft, Ellipsis, Eye, FileText, ExternalLink, FolderTree, type LucideIcon, Minus, PenLine, Plus, Search, Settings2, Sparkles, Undo2, X } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { Said } from '../aloud';
 import { api, untilAnswered } from '../api';
 import { saveOpenSections } from '../editor/sync';
+import { chooseByKeys, tabStop } from '../lib/choose';
 import { cn } from '../lib/cn';
+import { copy } from '../lib/copy';
+import { useMatches } from '../lib/media';
+import { goBack, goTo, opener } from '../lib/way-back';
 import { aiParts, aisIn, creditOf, isYou, listed, madeBy, othersThan, ownerOf } from '../makers';
 import { plural } from '../news';
 import { alsoBy, asks, cutsText, holdsText, sentBackLine, uncommittedIn, waitsLine, wouldWait } from '../review';
-import { folderName } from './NotebookTree';
 import { follow } from './Rail';
 import { href, navigate, useRoute } from '../router';
 import { openAtBlock } from '../show-block';
 import { cardAt } from '../spaces';
 import { useApp, useLevel, useReviewRule, useShelf, useWaitingForYou } from '../store';
+import { folderName } from '../tree/model';
 import { Button, ButtonLink } from '../ui/Button';
 import { Ago, AgentMark, BackupLine, Face, Pill, Who } from '../ui/Marks';
 import { MenuButton } from '../ui/Menu';
@@ -73,10 +78,27 @@ const KINDS: Record<PendingChange['change'], { label: string; icon: LucideIcon; 
 /** How many commits the history shows before "Show older". */
 const PAGE = 60;
 
+/** Below this the panel lies over the page (Tailwind's `lg`). */
+export const HISTORY_OVER = '(max-width: 1023.98px)';
+
 export function HistoryPanel() {
   const open = useApp((state) => state.historyOpen);
   const info = useApp((state) => state.info);
   const close = () => useApp.getState().setHistoryOpen(false);
+  const panel = useRef<HTMLElement>(null);
+  // Over the page it takes the keyboard as it opens, Escape closes it, and what opened it has the keyboard again (since 0.14.0).
+  const over = useMatches(HISTORY_OVER) && open;
+  useEffect(() => {
+    if (!over) return;
+    const from = opener();
+    if (!panel.current?.contains(document.activeElement)) goTo(panel.current);
+    const keys = (event: KeyboardEvent) => event.key === 'Escape' && !event.defaultPrevented && panel.current?.contains(event.target as Node) && close();
+    window.addEventListener('keydown', keys);
+    return () => {
+      window.removeEventListener('keydown', keys);
+      goBack(from);
+    };
+  }, [over]);
 
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
@@ -93,7 +115,7 @@ export function HistoryPanel() {
   // Over the page (a narrow screen), the panel has done its job once you have gone somewhere.
   const route = useRoute();
   useEffect(() => {
-    if (matchMedia('(max-width: 1023.98px)').matches) useApp.getState().setHistoryOpen(false);
+    if (matchMedia(HISTORY_OVER).matches) useApp.getState().setHistoryOpen(false);
   }, [route]);
 
   if (!open || !info) return null;
@@ -101,9 +123,11 @@ export function HistoryPanel() {
     <>
       <div className="absolute inset-0 z-30 animate-fade bg-[#14111b]/40 lg:hidden" aria-hidden="true" onClick={close} />
       <aside
+        ref={panel}
+        tabIndex={-1}
         aria-label="History"
         className={cn(
-          'z-40 flex w-[352px] shrink-0 flex-col border-l border-border bg-[#fbfafd]',
+          'z-40 flex w-[352px] shrink-0 flex-col border-l border-border bg-[#fbfafd] outline-none',
           'max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:max-w-[92vw] max-lg:shadow-pop',
           'max-md:inset-x-0 max-md:top-auto max-md:h-[min(80dvh,calc(100%-56px))] max-md:w-full max-md:max-w-none max-md:animate-sheet max-md:rounded-t-[22px] max-md:border-l-0',
         )}
@@ -135,6 +159,7 @@ function Panel({ info, onClose }: { info: RepoInfo; onClose(): void }) {
   const [filter, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
+  const finds = useRef<HTMLButtonElement>(null);
   const [message, setMessage] = useState('');
   const section = route.page === 'section' ? route.section : undefined;
   const shown = info.commits.find((commit) => commit.oid === (viewing ?? compareWith));
@@ -148,7 +173,7 @@ function Panel({ info, onClose }: { info: RepoInfo; onClose(): void }) {
       <header className="flex h-12 shrink-0 items-center gap-1 pr-2 pl-4">
         <h2 className="flex-1 text-[15px] font-semibold tracking-[-0.01em]">History</h2>
         <Tooltip label="Search the commit messages">
-          <button type="button" aria-label="Search the commit messages" aria-pressed={searching} className={ICON_BUTTON} onClick={() => (setSearching(!searching), setQuery(''))}>
+          <button ref={finds} type="button" aria-label="Search the commit messages" aria-pressed={searching} className={ICON_BUTTON} onClick={() => (setSearching(!searching), setQuery(''))}>
             <Search className="size-4" aria-hidden="true" />
           </button>
         </Tooltip>
@@ -187,7 +212,7 @@ function Panel({ info, onClose }: { info: RepoInfo; onClose(): void }) {
 
         <div className="mt-5 mb-1 flex items-center gap-1">
           {searching ? (
-            <label className="flex h-8 flex-1 items-center gap-2 rounded-lg border border-input bg-background px-2.5 text-muted-foreground focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand/15">
+            <label className="flex h-8 flex-1 items-center gap-2 rounded-lg border border-field bg-background px-2.5 text-muted-foreground focus-within:border-brand focus-within:ring-[3px] focus-within:ring-brand/15">
               <Search className="size-3.5 shrink-0" aria-hidden="true" />
               <input
                 autoFocus
@@ -196,12 +221,19 @@ function Panel({ info, onClose }: { info: RepoInfo; onClose(): void }) {
                 placeholder="Search messages, or #12"
                 aria-label="Search the commit messages"
                 onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => event.key === 'Escape' && (setSearching(false), setQuery(''))}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Escape') return;
+                  // This closes the search alone, and its button has the keyboard again.
+                  event.preventDefault();
+                  setSearching(false);
+                  setQuery('');
+                  finds.current?.focus();
+                }}
                 className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-faint touch:text-[16px]"
               />
             </label>
           ) : (
-            <div role="radiogroup" aria-label="Which commits" className="flex min-w-0 flex-1 gap-0.5 rounded-[10px] bg-secondary p-0.5">
+            <div role="radiogroup" aria-label="Which commits" onKeyDown={chooseByKeys} className="flex min-w-0 flex-1 gap-0.5 rounded-[10px] bg-secondary p-0.5">
               {(
                 [
                   ['all', 'All'],
@@ -215,8 +247,9 @@ function Panel({ info, onClose }: { info: RepoInfo; onClose(): void }) {
                   type="button"
                   role="radio"
                   aria-checked={filter === value}
+                  tabIndex={tabStop(filter === value)}
                   onClick={() => setFilter(value)}
-                  className="h-7 min-w-0 flex-1 truncate rounded-lg px-2 text-[12.5px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-checked:bg-background aria-checked:text-foreground aria-checked:shadow-tile touch:h-9"
+                  className="h-7 min-w-0 flex-auto truncate rounded-lg px-2 text-[12.5px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-checked:bg-background aria-checked:text-foreground aria-checked:shadow-tile touch:h-11"
                 >
                   {label}
                 </button>
@@ -240,7 +273,7 @@ function Panel({ info, onClose }: { info: RepoInfo; onClose(): void }) {
       <footer className="flex shrink-0 items-center gap-2 border-t border-border px-4 py-2.5">
         {info.backup ? <BackupLine backup={info.backup} className="min-w-0 flex-1" /> : <p className="min-w-0 flex-1 text-[12.5px] text-muted-foreground">History is real Git, in this notebook’s folder.</p>}
         {info.backup && repo && (
-          <a className="flex shrink-0 items-center gap-1 text-[12.5px] font-medium text-brand outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" href={repo} target="_blank" rel="noopener noreferrer">
+          <a className="flex shrink-0 items-center gap-1 rounded-sm text-[12.5px] font-medium text-brand outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring touch:-my-3 touch:py-3" href={repo} target="_blank" rel="noopener noreferrer">
             <ExternalLink className="size-3.5" aria-hidden="true" />
             GitHub
           </a>
@@ -251,7 +284,7 @@ function Panel({ info, onClose }: { info: RepoInfo; onClose(): void }) {
 }
 
 const ICON_BUTTON =
-  'grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-brand-soft aria-pressed:text-brand touch:size-10';
+  'grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-brand-soft aria-pressed:text-brand touch:size-11';
 
 /** A name for a pending change's group: its section, or what it stands for when it has none. */
 function groupOf(change: PendingChange): string {
@@ -559,20 +592,20 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
                             label={`More for ${owner.name}’s changes`}
                             align="end"
                             items={[{ label: `Undo ${owner.name}’s changes…`, hint: 'Shows what goes back first', icon: <Undo2 />, onSelect: () => setUndoing(owner.name) }]}
-                            className="grid size-7 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent touch:size-10"
+                            className="grid size-7 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-accent touch:size-11"
                           >
                             <Ellipsis className="size-4" aria-hidden="true" />
                           </MenuButton>
                         )}
                       </div>
                       {working && (
-                        <p className="flex items-center gap-1.5 pb-1 pl-[42px] text-[12px] text-agent" role="status">
+                        <p className="flex items-center gap-1.5 pb-1 pl-[42px] text-[12px] text-agent">
                           <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-agent-mark" aria-hidden="true" />
                           {whose}still working here · {working}
                         </p>
                       )}
                       {idle && (
-                        <p className="flex items-center gap-1.5 pb-1 pl-[42px] text-[12px] text-muted-foreground" role="status">
+                        <p className="flex items-center gap-1.5 pb-1 pl-[42px] text-[12px] text-muted-foreground">
                           <span className="size-1.5 shrink-0 rounded-full bg-faint" aria-hidden="true" />
                           {whose}chat idle · {idle}
                         </p>
@@ -615,29 +648,30 @@ function Now({ info, notebook, message, setMessage, rights }: { info: RepoInfo; 
                   void commit();
                 }
               }}
-              className="block w-full resize-none rounded-xl border border-input bg-background px-3 py-2 text-[13.5px] leading-snug outline-none transition-[border-color,box-shadow] placeholder:text-faint focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:text-[16px]"
+              className="block w-full resize-none rounded-xl border border-field bg-background px-3 py-2 text-[13.5px] leading-snug outline-none transition-[border-color,box-shadow] placeholder:text-faint focus:border-brand focus:ring-[3px] focus:ring-brand/15 touch:text-[16px]"
             />
             <Button variant="primary" className="mt-2 w-full" disabled={busy || !included.length} onClick={() => void commit()}>
               {!included.length ? 'Nothing is ticked' : waits ? `Ask for review of ${plural(included.length, 'change')}` : `Commit ${plural(included.length, 'change')}`}
-              {included.length > 0 && <kbd className="ml-1 font-sans text-[11.5px] font-normal text-white/70 touch:hidden">Ctrl ↵</kbd>}
+              {included.length > 0 && <kbd className="ml-1 font-sans text-[11.5px] font-normal text-white touch:hidden">Ctrl ↵</kbd>}
             </Button>
             {waits && <p className="mt-2 px-1 text-[12.5px] leading-snug text-muted-foreground">{waitsLine(included, rule)}</p>}
           </div>
           )}
         </>
       )}
-      {asked && (
-        <p className="px-3.5 pb-3 text-[12.5px] leading-snug text-muted-foreground" role="status">
+      {/* Until someone answers it, when it waits above no more (since 0.14.0). */}
+      {asked && info.waiting?.some((commit) => commit.id === asked) && (
+        <Said as="p" className="px-3.5 pb-3 text-[12.5px] leading-snug text-muted-foreground">
           Asked for a review. It waits above, until someone who can review it answers.{' '}
           <a href={href({ page: 'review', id: notebook, review: asked })} onClick={follow} className="rounded-sm font-medium text-brand outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
             See it
           </a>
-        </p>
+        </Said>
       )}
       {note && (
-        <p className="px-3.5 pb-3 text-[12.5px] leading-snug text-muted-foreground" role="status">
+        <Said as="p" className="px-3.5 pb-3 text-[12.5px] leading-snug text-muted-foreground">
           {note}
-        </p>
+        </Said>
       )}
       {error && <ErrorLine className="px-3.5 pb-3">{error}</ErrorLine>}
     </section>
@@ -684,7 +718,7 @@ function SectionRow({
           type="button"
           aria-expanded={real ? open : undefined}
           onClick={() => real && onToggle()}
-          className={cn('flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1.5 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring', !real && 'cursor-default')}
+          className={cn('flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1.5 touch:min-h-11 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring', !real && 'cursor-default')}
         >
           {real ? <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /> : group === ` ${INSTRUCTIONS_CHANGE.key}` ? <Sparkles className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /> : <FolderTree className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
           <span className="min-w-0 truncate font-medium">{title}</span>
@@ -904,7 +938,7 @@ function Counts({ counts }: { counts: Record<PendingChange['change'], number> })
 /** A tick box that can also be half ticked, with a target big enough for a finger. */
 function Tick({ checked, mixed = false, disabled, label, onChange, small = false }: { checked: boolean; mixed?: boolean; disabled?: boolean; label: string; onChange(checked: boolean): void; small?: boolean }) {
   return (
-    <label className={cn('grid shrink-0 cursor-pointer place-items-center touch:size-10', small ? 'size-7' : 'size-8')}>
+    <label className={cn('grid shrink-0 cursor-pointer place-items-center touch:size-11', small ? 'size-7' : 'size-8')}>
       <input
         type="checkbox"
         checked={checked}
@@ -1009,7 +1043,7 @@ function Timeline({
                 <a
                   href={href({ page: 'review', id: notebook, review: waiting.id })}
                   onClick={follow}
-                  className={cn('rounded-md pl-2 text-left text-[12.5px] leading-snug break-words outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring', agent ? 'text-agent' : 'text-muted-foreground')}
+                  className={cn('rounded-md pl-2 touch:min-h-11 text-left text-[12.5px] leading-snug break-words outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring', agent ? 'text-agent' : 'text-muted-foreground')}
                 >
                   {who} {verb} to commit “{firstLine(waiting.message)}” · waits for {mine.includes(waiting) ? 'you' : 'review'}
                 </a>
@@ -1278,7 +1312,7 @@ function CommitOpen({
                   disabled={!exists}
                   onClick={() => view(section.id)}
                   title={exists ? `See ${section.title} as it was in #${commit.number}` : undefined}
-                  className="flex min-h-7 w-full items-center gap-1.5 rounded-md px-1 text-left outline-none enabled:hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default touch:min-h-10"
+                  className="flex min-h-7 w-full items-center gap-1.5 rounded-md px-1 text-left outline-none enabled:hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default touch:min-h-11"
                 >
                   <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="min-w-0 truncate">
@@ -1341,7 +1375,7 @@ function CommitOpen({
           <Action
             icon={copied ? Check : Copy}
             onClick={() =>
-              void navigator.clipboard.writeText(commit.oid).then(() => {
+              void copy(commit.oid).then(() => {
                 setCopied(true);
                 setTimeout(() => setCopied(false), 1500);
               })
@@ -1362,7 +1396,7 @@ function CommitOpen({
   );
 }
 
-const ACTION = 'flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] font-medium text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring touch:h-10';
+const ACTION = 'flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] font-medium text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring touch:h-11';
 
 function Action({ icon: Shape, onClick, children }: { icon: LucideIcon; onClick(): void; children: ReactNode }) {
   return (

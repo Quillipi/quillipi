@@ -75,7 +75,7 @@ describe('what a connection may do, in the library', () => {
     expect(() => library.setRights(OWNER, id, { mode: 'admin' as never })).toThrow('Choose Read and write, Commits wait for you, or Read only.');
     expect(() => library.setRights('9001', id, { mode: 'read' })).toThrow('That AI isn’t connected any more.');
 
-    const key = library.makeKey(OWNER, 'n8n', 'read', 'a'.repeat(64), []);
+    const key = library.makeKey(OWNER, 'n8n', 'read', 'a'.repeat(64));
     library.setRights(OWNER, key.id, { mode: 'edit', notebooks: ['plan'] });
     expect(library.keys(OWNER)).toEqual([expect.objectContaining({ name: 'n8n', mode: 'edit', notebooks: ['plan'] })]);
     library.deleteKey(OWNER, key.id);
@@ -125,7 +125,7 @@ describe('what a connection may do, in the library', () => {
     clock.now += 1_000;
     library.setRights(OWNER, id, { mode: 'read' });
     library.signedIn(codex, 'computer', [codex.client]);
-    library.makeKey(OWNER, 'n8n', 'edit', 'a'.repeat(64), []);
+    library.makeKey(OWNER, 'n8n', 'edit', 'a'.repeat(64));
     expect(library.inbox(OWNER).letters.map(({ by, what, mode }) => `${by?.name}: ${what}, ${mode}`)).toEqual(['n8n: key made, edit', 'Codex: ai connected, edit', 'ChatGPT: ai connected, edit']);
     for (let n = 0; n < MAX_RIGHTS_KEPT; n++) library.setRights(OWNER, id, { mode: n % 2 ? 'read' : 'edit' });
     expect(library.rights(1000)).toHaveLength(MAX_RIGHTS_KEPT);

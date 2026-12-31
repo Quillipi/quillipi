@@ -264,7 +264,7 @@ interface ShelfState {
   invites: WaitingInvite[];
   /** Your Inbox's newest letters (since 0.13.1), kept live by the library's connection; missing until it has told of them. */
   inbox?: InboxNow;
-  /** How many of your AI apps and keys can use the notebooks, for an organization's Connect your AI card (since 0.9.1). */
+  /** How many of your AI apps and keys can use the notebooks, for an organization's Connect your AI card (since 0.9.1); one that connects counts at once (since 0.14.0). */
   ais?: number;
   /** The organization whose Invite dialog is open, from its Home or People (since 0.9.1). */
   inviting?: Org;
@@ -342,7 +342,13 @@ export const useShelf = create<ShelfState>()((set) => ({
   setInviting: (inviting) => set({ inviting }),
   setClosed: (closed) => set({ closed }),
   setDeleted: (deleted) => set({ deleted }),
-  setInbox: (inbox) => set({ inbox }),
+  setInbox: (inbox) =>
+    set((state) => {
+      // An AI of yours that connected, or a key you made, since the letters this page had counts at once (since 0.14.0).
+      const last = state.inbox ? (state.inbox.letters[0]?.id ?? 0) : Infinity;
+      const more = inbox.letters.filter((letter) => letter.id > last && (letter.what === 'ai connected' || letter.what === 'key made')).length;
+      return { inbox, ...(more && state.ais !== undefined ? { ais: state.ais + more } : {}) };
+    }),
   setInvites: (invites) => set({ invites }),
   dropDeleted: (id) => set((state) => ({ deleted: state.deleted.filter((item) => item.id !== id) })),
   addDeleted: (item) => set((state) => ({ deleted: [item, ...state.deleted.filter((other) => other.id !== item.id)] })),

@@ -15,8 +15,8 @@
  * On a drawing (since 0.12.1) each person's pointer shows, and while someone has it open in the
  * drawing editor, its shapes as they are there, as live words that no save has until they press Done.
  */
-import { type Block, TEXT_TYPES, byId, sameContent } from './blocks.js';
-import { canvasElements } from './canvas.js';
+import { type Block, byId, sameContent } from './blocks.js';
+import { readBlock } from './read-blocks.js';
 
 /**
  * At most this often a typing page sends its words while someone else is in the section (Karan's
@@ -398,10 +398,10 @@ export function readLiveMessage(value: unknown): LiveClientMessage | undefined {
     }
     case 'live': {
       if (!isSection(message.section) || typeof message.base !== 'string' || message.base.length > MAX_SECTION) return undefined;
-      const blocks = message.blocks;
-      if (!Array.isArray(blocks) || blocks.length > MAX_LIVE_BLOCKS || !blocks.every(isBlock)) return undefined;
-      if (JSON.stringify(blocks).length > MAX_LIVE_BYTES) return undefined;
-      const words: LiveMessage = { type: 'live', section: message.section, base: message.base, blocks: blocks.map(plainBlock) };
+      if (!Array.isArray(message.blocks) || message.blocks.length > MAX_LIVE_BLOCKS || JSON.stringify(message.blocks).length > MAX_LIVE_BYTES) return undefined;
+      const blocks = message.blocks.map((block) => readBlock(block, (id) => ID.test(id)));
+      if (!blocks.every((block) => block !== undefined)) return undefined;
+      const words: LiveMessage = { type: 'live', section: message.section, base: message.base, blocks };
       if (message.after !== undefined) {
         if (!message.after || typeof message.after !== 'object' || Array.isArray(message.after)) return undefined;
         const entries = Object.entries(message.after as Record<string, unknown>);
@@ -457,38 +457,4 @@ function readSpot(value: unknown): Spot | undefined {
   const { block, offset } = value as Record<string, unknown>;
   if (typeof block !== 'string' || !ID.test(block) || typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0 || offset > MAX_OFFSET) return undefined;
   return { block, offset };
-}
-
-const BLOCK_TYPES: ReadonlySet<string> = new Set([...TEXT_TYPES, 'code', 'hr', 'table', 'image', 'canvas']);
-
-/**
- * A block as an editor could have made it: a known type, and each of its attributes of the right
- * kind, so a page that shows it can't be broken by what another page sent.
- */
-function isBlock(value: unknown): value is Block {
-  if (!value || typeof value !== 'object') return false;
-  const block = value as Record<string, unknown>;
-  if (typeof block.id !== 'string' || !ID.test(block.id) || typeof block.type !== 'string' || !BLOCK_TYPES.has(block.type) || typeof block.text !== 'string') return false;
-  if (block.attrs === undefined) return true;
-  if (!block.attrs || typeof block.attrs !== 'object' || Array.isArray(block.attrs)) return false;
-  const attrs = block.attrs as Record<string, unknown>;
-  const is = (name: string, check: (field: unknown) => boolean) => attrs[name] === undefined || check(attrs[name]);
-  return (
-    is('done', (field) => typeof field === 'boolean') &&
-    is('language', (field) => typeof field === 'string') &&
-    is('kind', (field) => typeof field === 'string') &&
-    is('rows', (field) => Array.isArray(field) && field.every((row) => Array.isArray(row) && row.every((cell) => typeof cell === 'string'))) &&
-    is('src', (field) => typeof field === 'string') &&
-    is('wrap', (field) => field === 'left' || field === 'right' || field === 'inline') &&
-    is('width', (field) => typeof field === 'number' && Number.isFinite(field)) &&
-    is('aspect', (field) => typeof field === 'number' && Number.isFinite(field)) &&
-    is('elements', (field) => Array.isArray(field) && field.every((element) => element !== null && typeof element === 'object'))
-  );
-}
-
-/** Only a block's own fields, so nothing else a page sent is passed on, and a drawing's elements as a file's are read (canvas.ts). */
-function plainBlock(block: Block): Block {
-  if (!block.attrs) return { id: block.id, type: block.type, text: block.text };
-  const attrs = block.attrs.elements === undefined ? block.attrs : { ...block.attrs, elements: canvasElements(block.attrs.elements) };
-  return { id: block.id, type: block.type, text: block.text, attrs };
 }

@@ -70,7 +70,7 @@ export function UpdateButton() {
     <Tooltip label={unsaved ? 'Your latest words aren’t saved yet. Try again once Quillipi is connected.' : 'A new version of Quillipi is ready. What you have open is saved first.'}>
       <button
         type="button"
-        className={cn(ROUND_BUTTON, 'flex w-auto items-center gap-1.5 border-brand-tint bg-brand-soft px-3 text-[13px] font-medium text-brand hover:bg-brand-tint hover:text-brand touch:w-auto max-md:px-2.5')}
+        className={cn(ROUND_BUTTON, 'flex w-auto items-center gap-1.5 border-brand-tint bg-brand-soft px-3 text-[13px] font-medium text-brand hover:bg-brand-tint hover:text-brand-strong touch:w-auto max-md:px-2.5')}
         onClick={async () => setUnsaved(!(await update()))}
       >
         <RefreshCw className="size-[15px]" aria-hidden="true" />
@@ -100,7 +100,7 @@ export function Account() {
     ? [
         ...installing,
         ...(installing.length ? ['divider' as const] : []),
-        { label: 'Sign out', onSelect: () => signOut() },
+        { label: 'Sign out', onSelect: () => void signOut() },
         // Since 0.9.1: every other browser and installed app too, at once.
         { label: 'Sign out everywhere…', hint: 'Every browser and app signed in as you', onSelect: () => setEverywhere(true) },
       ]
@@ -110,12 +110,12 @@ export function Account() {
       <MenuButton
         label={`You: ${name}`}
         title="You"
-        className="shrink-0 rounded-full outline-none transition-shadow hover:shadow-[0_0_0_3px_var(--accent-tint)] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+        className="shrink-0 rounded-full outline-none transition-shadow hover:shadow-[0_0_0_3px_var(--accent-tint)] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 touch:tap"
         align="end"
         header={
           <>
             <strong className="font-semibold">{me?.name ?? person ?? name}</strong>
-            <span className="text-[12.5px] text-[#6c6980]">{cloud ? `Signed in with GitHub as ${name}` : 'Quillipi on this computer'}</span>
+            <span className="text-[12.5px] text-[#6a677d]">{cloud ? `Signed in with GitHub as ${name}` : 'Quillipi on this computer'}</span>
           </>
         }
         items={items}
@@ -129,7 +129,7 @@ export function Account() {
           <p className="mt-2 text-[13px] text-muted-foreground">Your AIs stay connected. To end one, disconnect it on the Agents page.</p>
           <DialogActions>
             <Button onClick={() => setEverywhere(false)}>Cancel</Button>
-            <Button variant="danger" onClick={() => signOut(true)}>
+            <Button variant="danger" onClick={() => void signOut(true)}>
               Sign out everywhere
             </Button>
           </DialogActions>

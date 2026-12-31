@@ -278,6 +278,15 @@ export interface AuditEntry {
   commit?: { message: string; by: string; number?: number; note?: string };
 }
 
+/** A page of an organization's audit log, newest first; `older` when there are entries before these (since 0.14.0). */
+export interface AuditPage {
+  entries: AuditEntry[];
+  older?: true;
+}
+
+/** How often, at most, Quillipi writes down that someone uses it, so a time younger than this only says that they did lately. */
+export const ACTIVE_EVERY_MS = 60 * 60_000;
+
 /** A person in an organization, as its People list shows them (T2b). */
 export interface OrgPerson {
   /** Their GitHub account's number, by which Quillipi knows them. */
@@ -286,12 +295,16 @@ export interface OrgPerson {
   name: string;
   role: OrgRole;
   joined: number;
-  /** When they last used Quillipi, to the hour; missing until they have since 0.9.1. */
+  /** When they last used Quillipi, written at most every ACTIVE_EVERY_MS; missing until they have since 0.9.1. */
   active?: number;
+  /** Whether they have Quillipi open now (since 0.14.0). */
+  here?: true;
   /** How many of their AI apps and access keys can use this Quillipi now. */
   ais: number;
   /** For a Guest (since 0.10.2): the notebooks shared with them, of those the person looking may see. */
   notebooks?: SharedNotebook[];
+  /** For its Owners and Admins (since 0.14.0): its own keys this person made, by name, which go on working when they are gone. */
+  keys?: string[];
 }
 
 /** An invite waiting, as People lists it for Owners and Admins (T2b). */
@@ -425,6 +438,33 @@ export function orgInitials(name: string): string {
   }
   const next = [...words[1]!].find((char) => /[\p{L}\p{N}]/u.test(char)) ?? '';
   return `${first}${next}`.toUpperCase();
+}
+
+/**
+ * What an organization's tile is painted with, behind its initials in white: its colour, or where that
+ * is too light for them, such as amber, as much darker as they need to be easy to read (4.5 to 1; since
+ * 0.14.0). Quillipi's violet when the colour isn't one.
+ */
+export function tileGround(colour: string): string {
+  let ground = /^#[0-9a-f]{6}$/i.test(colour) ? [1, 3, 5].map((at) => parseInt(colour.slice(at, at + 2), 16)) : [115, 80, 242];
+  while (whiteOn(ground) < 4.7) ground = ground.map((part) => part * 0.97);
+  const shade = (by: number) => `rgb(${ground.map((part) => Math.round(part * by)).join(' ')})`;
+  return `linear-gradient(145deg, ${shade(1)}, ${shade(0.84)})`;
+}
+
+/** How well white words stand out on a colour, as WCAG measures it: from 1, not at all, to 21, on black. */
+function whiteOn(colour: readonly number[]): number {
+  const [red, green, blue] = colour.map((part) => (part / 255 <= 0.03928 ? part / 255 / 12.92 : ((part / 255 + 0.055) / 1.055) ** 2.4)) as [number, number, number];
+  return 1.05 / (0.2126 * red + 0.7152 * green + 0.0722 * blue + 0.05);
+}
+
+/**
+ * Where everything in someone's Quillipi is kept, as it is told to the people they invite (since 0.14.0):
+ * the accounts are its owner's, who can read there what Quillipi shows to nobody else, other people's own
+ * notebooks included.
+ */
+export function whereKept(owner = 'its owner'): string {
+  return `Everything here is kept in the Cloudflare and GitHub accounts of ${owner}, who can read it there.`;
 }
 
 /** A notebook's address (see above), given its organization's address when it is in one; its room when that is unknown. */

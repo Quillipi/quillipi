@@ -15,6 +15,7 @@ import { Check, ChevronsUpDown, Plus } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { type ReactNode, useState } from 'react';
 import { cn } from '../lib/cn';
+import { passedOn } from '../lib/way-back';
 import { lookAgain, navigate, useRoute } from '../router';
 import { type Here, homeOf, lastSpace, orgRoleLine, rememberSpace, spaceHere, spaceName } from '../spaces';
 import { useShelf } from '../store';
@@ -56,7 +57,7 @@ export function RailSwitcher() {
         </Popover.Trigger>
       </Tooltip>
       <Popover.Portal>
-        <Popover.Content side="right" align="start" sideOffset={12} collisionPadding={8} aria-label="Spaces" className="z-[60] w-[300px] max-w-[calc(100vw-16px)] animate-pop rounded-2xl bg-white p-1.5 text-[#1b1826] shadow-pop outline-none">
+        <Popover.Content side="right" align="start" sideOffset={12} collisionPadding={8} aria-label="Spaces" onCloseAutoFocus={(event) => passedOn() && event.preventDefault()} className="z-[60] w-[300px] max-w-[calc(100vw-16px)] animate-pop rounded-2xl bg-white p-1.5 text-[#1b1826] shadow-pop outline-none">
           <SpaceList here={here} onDone={() => setOpen(false)} />
         </Popover.Content>
       </Popover.Portal>
@@ -93,7 +94,7 @@ export function SpaceChip({ here, children }: { here: Here; children?: ReactNode
       <Popover.Root open={open} onOpenChange={(next) => setOpen(next && !matchMedia(PHONE).matches)}>
         <Popover.Trigger asChild>{chip}</Popover.Trigger>
         <Popover.Portal>
-          <Popover.Content align="start" sideOffset={6} collisionPadding={8} aria-label="Spaces" className="z-[60] w-[300px] max-w-[calc(100vw-16px)] animate-pop rounded-2xl bg-white p-1.5 text-[#1b1826] shadow-pop outline-none">
+          <Popover.Content align="start" sideOffset={6} collisionPadding={8} aria-label="Spaces" onCloseAutoFocus={(event) => passedOn() && event.preventDefault()} className="z-[60] w-[300px] max-w-[calc(100vw-16px)] animate-pop rounded-2xl bg-white p-1.5 text-[#1b1826] shadow-pop outline-none">
             <SpaceList here={here} onDone={() => setOpen(false)} />
           </Popover.Content>
         </Popover.Portal>
@@ -174,7 +175,7 @@ function Row({ current, onClick, tile, title, text }: { current: boolean; onClic
         {tile}
         <span className="flex min-w-0 flex-1 flex-col">
           <span className={cn('truncate text-[13.5px]', current ? 'font-semibold' : 'font-medium')}>{title}</span>
-          <span className="truncate text-[12px] text-[#6c6980]">{text}</span>
+          <span className="truncate text-[12px] text-[#6a677d]">{text}</span>
         </span>
         {current && <Check className="size-4 shrink-0 text-brand" strokeWidth={2.4} aria-label="You are here" />}
       </button>

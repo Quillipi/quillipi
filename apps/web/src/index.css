@@ -17,6 +17,20 @@
 @custom-variant dark (&:where(.dark, .dark *));
 /* A phone or tablet: fingers need bigger targets than a mouse. */
 @custom-variant touch (@media (pointer: coarse));
+/* A control drawn smaller than 44 px that answers a finger on 44 px all the same (since 0.14.0): its hit area reaches past it, into the gap beside it. */
+@utility tap {
+  position: relative;
+
+  &::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    translate: -50% -50%;
+  }
+}
 
 :root {
   /* The ground the rail sits on, and the page. */
@@ -26,10 +40,13 @@
   --surface-2: #efeef5;
   --hover: #f2f0f8;
   --ink: #1b1826;
-  --muted: #6c6980;
-  --faint: #9390a6;
+  --muted: #6a677d;
+  /* The lightest grey that is still easy to read: 4.5 to 1 on the page and on a row that is pointed at (since 0.14.0; before, #9390a6, 3 to 1). */
+  --faint: #6e6b82;
   --line: #eceaf2;
   --line-strong: #dcd9e6;
+  /* The edge of a box to type in, or of a switch that is off: 3 to 1, so it is seen as one (since 0.14.0). */
+  --field: #8a879d;
   /* The accent: you, your selection, the main action. */
   --accent: #7350f2;
   --accent-strong: #6340e6;
@@ -37,10 +54,10 @@
   --accent-tint: #e5defd;
   --on-accent: #ffffff;
   /* Kinds of change. */
-  --added: #1f8a5b;
-  --edited: #7350f2;
-  --moved: #2f6feb;
-  --removed: #d93a3f;
+  --added: #1a7a50;
+  --edited: #6b47ee;
+  --moved: #2a63d4;
+  --removed: #c72f35;
   /* An AI's work: the mark, and the darker one for words. */
   --agent: #c2410c;
   --agent-mark: #ea580c;
@@ -88,6 +105,7 @@
   --border: rgb(255 255 255 / 9%);
   --input: rgb(255 255 255 / 14%);
   --ring: #a48fff;
+  --faint: #9390a6;
   color: var(--foreground);
 }
 
@@ -111,6 +129,7 @@
   --color-destructive: var(--destructive);
   --color-border: var(--border);
   --color-input: var(--input);
+  --color-field: var(--field);
   --color-ring: var(--ring);
 
   --color-desk: var(--desk);

@@ -18,7 +18,7 @@ import { useHere } from '../here';
 import { href, navigate, notebookOf, useRoute } from '../router';
 import { useApp, useCan } from '../store';
 import { TreeBranch, TreeFolder, TreeItem, TreeSection, TreeView } from '../tree/AnimatedTree';
-import { type Drop, type Row, dropOp, findSections, folderOfSection, foldersTo, itemsOf, parentOf } from '../tree/model';
+import { type Drop, type Row, dropOp, findSections, folderName, folderOfSection, foldersTo, itemsOf, parentOf } from '../tree/model';
 import { cn } from '../lib/cn';
 import { stillness } from '../lib/motion';
 import { aiNames, aisIn } from '../makers';
@@ -160,19 +160,21 @@ export function NotebookTree() {
         <TreeView selectedId={selected ?? undefined} activeColor="text-[#a48fff]" aria-label="Sections and folders" className="px-0">
           {searching ? (
             found.length ? (
-              found.map((section) => (
-                <TreeItem
-                  key={section.id}
-                  id={section.id}
-                  label={section.title}
-                  icon={FileText}
-                  end={section.folder ? <span className="truncate text-[12px] font-normal text-muted-foreground/70">{folderName(info.tree, section.folder)}</span> : undefined}
-                  onClick={() => {
-                    navigate({ page: 'section', id, section: section.id });
-                    setQuery('');
-                  }}
-                />
-              ))
+              <div role="tree" aria-label="Sections found" className="flex flex-col gap-0.5">
+                {found.map((section) => (
+                  <TreeItem
+                    key={section.id}
+                    id={section.id}
+                    label={section.title}
+                    icon={FileText}
+                    end={section.folder ? <span className="truncate text-[12px] font-normal text-muted-foreground">{folderName(info.tree, section.folder)}</span> : undefined}
+                    onPress={() => {
+                      navigate({ page: 'section', id, section: section.id });
+                      setQuery('');
+                    }}
+                  />
+                ))}
+              </div>
             ) : (
               <p className="px-2.5 py-2 text-[13px] text-muted-foreground">No section is called “{query.trim()}”.</p>
             )
@@ -208,7 +210,7 @@ export function NotebookTree() {
   );
 }
 
-const HEAD_BUTTON = 'grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring touch:size-10';
+const HEAD_BUTTON = 'grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring touch:size-11';
 
 function SectionRow({ id, notebook, title, mark, headings, menu, onDrop, tree, movable }: {
   id: string;
@@ -238,7 +240,7 @@ function SectionRow({ id, notebook, title, mark, headings, menu, onDrop, tree, m
       onPress={() => navigate({ page: 'section', id: notebook, section: id })}
     >
       {headings.map((heading) => (
-        <TreeItem key={heading.id} id={`h:${heading.id}`} label={heading.text} onClick={() => goToHeading(heading.id)} />
+        <TreeItem key={heading.id} id={`h:${heading.id}`} label={heading.text} onPress={() => goToHeading(heading.id)} />
       ))}
     </TreeBranch>
   );
@@ -271,7 +273,7 @@ function RowMenu({ label, items, folder = false }: { label: string; items: (Menu
       align="start"
       side="right"
       className={cn(
-        'absolute top-1/2 z-20 grid size-6 -translate-y-1/2 place-items-center rounded-md bg-[#2b2540] text-muted-foreground opacity-0 outline-none transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/row:opacity-100 aria-expanded:opacity-100 touch:size-10 touch:bg-transparent touch:opacity-100',
+        'absolute top-1/2 z-20 grid size-6 -translate-y-1/2 place-items-center rounded-md bg-[#2b2540] text-muted-foreground opacity-0 outline-none transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/row:opacity-100 aria-expanded:opacity-100 touch:size-11 touch:bg-transparent touch:opacity-100',
         folder ? 'right-7 touch:right-8' : 'right-1',
       )}
     >
@@ -294,14 +296,14 @@ function dragProps(row: Row, tree: readonly Item[], onDrop: (op: object | undefi
   };
   const clear = (element: HTMLElement) => delete element.dataset.drop;
   const menu = {
-    onContextMenu: (event: React.MouseEvent<HTMLButtonElement>) => {
+    onContextMenu: (event: React.MouseEvent<HTMLElement>) => {
       event.preventDefault();
-      openMenu(event.currentTarget.parentElement?.querySelector('[aria-haspopup=menu]'));
+      openMenu(event.currentTarget.querySelector('[aria-haspopup=menu]'));
     },
-    onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
       if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
         event.preventDefault();
-        openMenu(event.currentTarget.parentElement?.querySelector('[aria-haspopup=menu]'));
+        openMenu(event.currentTarget.querySelector('[aria-haspopup=menu]'));
       }
     },
   };
@@ -309,18 +311,18 @@ function dragProps(row: Row, tree: readonly Item[], onDrop: (op: object | undefi
   return {
     ...menu,
     draggable: true,
-    onDragStart: (event: React.DragEvent<HTMLButtonElement>) => {
+    onDragStart: (event: React.DragEvent<HTMLElement>) => {
       event.dataTransfer.setData(ROW_TYPE, JSON.stringify(row));
       event.dataTransfer.effectAllowed = 'move';
     },
-    onDragOver: (event: React.DragEvent<HTMLButtonElement>) => {
+    onDragOver: (event: React.DragEvent<HTMLElement>) => {
       if (!event.dataTransfer.types.includes(ROW_TYPE)) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = 'move';
       event.currentTarget.dataset.drop = where(event);
     },
-    onDragLeave: (event: React.DragEvent<HTMLButtonElement>) => clear(event.currentTarget),
-    onDrop: (event: React.DragEvent<HTMLButtonElement>) => {
+    onDragLeave: (event: React.DragEvent<HTMLElement>) => clear(event.currentTarget),
+    onDrop: (event: React.DragEvent<HTMLElement>) => {
       event.preventDefault();
       const drop = where(event);
       clear(event.currentTarget);
@@ -347,11 +349,4 @@ export function goToHeading(id: string): void {
 
 function join(folder: string, name: string): string {
   return folder ? `${folder}/${name}` : name;
-}
-
-export function folderName(tree: readonly Item[], path: string): string {
-  const [first, ...rest] = path.split('/');
-  const found = tree.find((item) => typeof item !== 'string' && item.folder === first);
-  if (!found || typeof found === 'string') return path;
-  return rest.length ? folderName(found.items, rest.join('/')) : found.name;
 }
