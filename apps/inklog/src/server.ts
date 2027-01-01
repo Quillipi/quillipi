@@ -171,7 +171,8 @@ export async function startServer(engine: Engine, options: ServerOptions): Promi
   };
   const stopListening = editor.listen(broadcast);
 
-  const webSockets = new WebSocketServer({ noServer: true, maxPayload: MAX_JSON_BYTES });
+  // As much as Cloudflare takes in one message, so that a save over Quillipi's own limit is answered in words.
+  const webSockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024 });
   const httpServer = http.createServer((request, response) => {
     handle(request, response).catch((error) => sendError(response, error));
   });
@@ -186,6 +187,8 @@ export async function startServer(engine: Engine, options: ServerOptions): Promi
     webSockets.handleUpgrade(request, socket, head, (ws) => {
       sockets.add(ws);
       ws.on('close', () => sockets.delete(ws));
+      // What isn't a message closes its own connection; if nobody listened, Node would stop the program (since 0.14.1).
+      ws.on('error', () => undefined);
       ws.on('message', (data) => {
         const reply = editor.receive(String(data), ws, engine.owner);
         if (reply) ws.send(JSON.stringify(reply));

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { PIN_FILE, makeConfig, parseJsonc, readPin, sha256 } from '../../../deploy/build.mjs';
+import { newer } from '../../../deploy/update.mjs';
 import { OWN_WORKER, checkStatus, deployedAddresses, makeOwnCopy } from '../scripts/deploy.mjs';
 import { changelogNotes, checkSource, publish } from '../scripts/publish.mjs';
 import { COPY_FILES, KEPT_FILES, filesUnder, makeRelease, releaseConfig, storageVersion } from '../scripts/release.mjs';
@@ -90,6 +91,18 @@ describe('what keeps the release honest', () => {
     expect(json('deploy/package.json').devDependencies.wrangler).toBe(lock['node_modules/wrangler'].version);
     expect(json('deploy/package-lock.json').packages['node_modules/wrangler'].version).toBe(lock['node_modules/wrangler'].version);
     expect(read('deploy/.node-version')).toBe(read('.node-version'));
+  });
+
+  it('puts the mended ws in the place of the one Wrangler asks for, here and in copies, for as long as it asks for an older one (0.14.1)', () => {
+    const { ws } = json('package.json').overrides.miniflare;
+    expect(json('deploy/package.json').overrides).toEqual(json('package.json').overrides);
+    for (const path of ['package-lock.json', 'deploy/package-lock.json']) {
+      const packages: Record<string, { version: string; dependencies?: Record<string, string> }> = json(path).packages;
+      const installed = Object.entries(packages).filter(([name]) => name.endsWith('node_modules/ws'));
+      expect(installed.map(([, { version }]) => version), path).toEqual([ws]);
+      // Once Wrangler asks for this one or a newer one itself, the override only holds it back: take it out of both.
+      expect(newer(ws, packages['node_modules/miniflare']!.dependencies!.ws!), path).toBe(true);
+    }
   });
 
   it("no one's own values in the repository: no address, owner, App or resource ID", () => {

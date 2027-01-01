@@ -15,6 +15,11 @@
   "devDependencies": {
     "wrangler": "4.172.1"
   },
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.4"
+    }
+  },
   "cloudflare": {
     "bindings": {
       "OAUTH_KV": {

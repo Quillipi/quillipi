@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import type { Socket } from 'node:net';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { blockHash } from '@inklog/core';
-import { runTool } from '@inklog/engine';
+import { MAX_JSON_BYTES, runTool } from '@inklog/engine';
 import { Engine } from '@inklog/engine';
 import { createMcpServer } from '@inklog/engine';
 import { APP_HEADERS, type Server, startServer } from '../src/server.js';
@@ -177,6 +178,30 @@ describe('server', () => {
     await until(() => editor.messages.some((message) => message.request === 3));
     expect(editor.messages.find((message) => message.request === 3)).toMatchObject({ type: 'error', error: 'That save was not a list of blocks.' });
     editor.socket.close();
+  });
+
+  it('refuses a save that is too large in words, and goes on after what is no message at all (0.14.1)', async () => {
+    const { engine, base, cookie } = await start();
+    const other = await live(base, cookie);
+    const editor = await live(base, cookie);
+    const { version } = engine.section('overview')!;
+    editor.socket.send(JSON.stringify({ type: 'save', request: 1, section: 'overview', base: version, blocks: [{ id: 'aaaaaaaa', type: 'p', text: 'x'.repeat(MAX_JSON_BYTES) }] }));
+    await until(() => editor.messages.some((message) => message.request === 1));
+    expect(editor.messages.find((message) => message.request === 1)).toMatchObject({ type: 'error', error: 'That section is too large to save; the limit is 5 MB.' });
+
+    // Bytes no WebSocket sends, and a message beyond what any page may send: each closes its own connection only.
+    const closed = (socket: WebSocket) => new Promise<number>((resolve) => socket.on('close', resolve));
+    const bytes = closed(editor.socket);
+    (editor.socket as unknown as { _socket: Socket })._socket.write(Buffer.from([0xff, 0xff, 0xff, 0xff]));
+    expect(await bytes).toBe(1002);
+    const large = await live(base, cookie);
+    const tooLarge = closed(large.socket);
+    large.socket.send('x'.repeat(33 * 1024 * 1024));
+    expect(await tooLarge).toBe(1009);
+
+    other.socket.send(JSON.stringify({ type: 'save', request: 2, section: 'overview', base: version, blocks: [{ id: 'aaaaaaaa', type: 'p', text: 'Still here' }] }));
+    await until(() => other.messages.some((message) => message.type === 'saved'));
+    other.socket.close();
   });
 
   it('hears the typing signal on the WebSocket, answers nothing, and keeps AIs off that block; the conflict calls answer too', async () => {

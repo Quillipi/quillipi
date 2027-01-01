@@ -1,7 +1,7 @@
 {
   "name": "quillipi-monorepo",
   "private": true,
-  "version": "0.14.0",
+  "version": "0.14.1",
   "description": "Documents with history, written by people and AI agents together.",
   "homepage": "https://quillipi.app",
   "repository": {
@@ -34,5 +34,10 @@
     "typescript": "7.0.2",
     "vitest": "5.0.4",
     "vite": "8.4.4"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.4"
+    }
   }
 }

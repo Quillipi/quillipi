@@ -4,6 +4,18 @@ What is new in each version of Quillipi, called InkLog until 0.4.0. Each version
 release notes on GitHub, and a Quillipi made with the Deploy to Cloudflare button shows them in
 the issue that says it is ready.
 
+## 0.14.1 (2026-12-31)
+
+A security update of `ws`, the package that carries live connections on a computer, for every alert
+Dependabot raised on 0.14.0. A Quillipi on Cloudflare doesn't use it: there Cloudflare carries them.
+Nothing to set up, and storage stays as it was.
+
+- `ws` 8.23.4, for four advisories with which bad messages could stop a program or keep it busy. The
+  program for your own computer uses it, and so does Wrangler, which builds and deploys Quillipi; no
+  Wrangler asks for the mended version yet, so Quillipi puts it in its place.
+- On your own computer, a save over 5 MB is refused in words, as it is on Cloudflare since 0.14.0. It
+  stopped the program, and so did bytes that aren't a message.
+
 ## 0.14.0 (2026-12-30)
 
 **Ready for teams** (Teams, step T7): a security review, every call tried as every role and as a

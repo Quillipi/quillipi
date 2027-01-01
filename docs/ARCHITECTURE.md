@@ -2535,7 +2535,11 @@ runs.
 - **The deploy form** asks for what `deploy/wrangler.jsonc` leaves open: the Worker's name, the
   KV namespace (the button makes it and writes its ID into the copy) and `GITHUB_USER_LOGIN`, with
   the words in `package.json`'s `cloudflare.bindings`. Workers Builds installs Wrangler from the
-  copy's own lockfile, the same version this repository uses (a test keeps them equal).
+  copy's own lockfile, the same version this repository uses (a test keeps them equal). Where a
+  package Wrangler asks for has an advisory that no Wrangler has caught up with, `overrides` in both
+  `package.json` files puts the mended one in its place (`ws`, since 0.14.1); the same test says when
+  the override can go. npm keeps what a lock file already has, so take the old entry out of both lock
+  files before `npm install`.
 - **Updates** (`deploy/update.mjs`, run every Monday by the copy's `.github/workflows/update.yml`):
   when Quillipi's latest GitHub release is newer than the pin, it downloads it and opens one issue,
   "Quillipi 0.4.0 is ready", with the release's notes and how to update, and keeps that issue up to
@@ -2729,7 +2733,7 @@ are remembered per notebook in local storage.
 | Tailwind CSS and Radix for the app's screens | Contributors know them, the supplied tree component uses Tailwind's classes as they are, and Radix gives menus, dialogs and tooltips their keyboard and focus behaviour; hand-written CSS copies of both had drifted and gone wrong |
 | A notebook's folder on Home is Quillipi's own component | Three rounded boxes and one inverse corner, with no clip-path or backdrop filter, so every corner is round in every browser; it follows Cloud Dock's folders and keeps the supplied glass folder's idea of sheets that rise on hover |
 | No tool can change the AI instructions | An AI can never rewrite its own rules, and text hidden in a page can't make it; only the app's editor (and, for every notebook, the cloud's `POST /api/instructions`, which another site can't call) changes them |
-| Dependencies pinned to exact versions at least two weeks old | Reproducible installs, and no fresh release slips in |
+| Dependencies pinned to exact versions at least two weeks old | Reproducible installs, and no fresh release slips in. A security fix may be younger, once every line it changes has been read (`ws` 8.23.4 in 0.14.1) |
 | Copies are a small folder that runs Quillipi's release files, pinned by fingerprint (since 0.3.0) | Built once, every Quillipi runs the exact file that passed the tests; an update changes Quillipi's own files and a pin, never code its owner changed, so it can't conflict; migrations and new resources ride with each release |
 | Updates come as a weekly issue and one click, automatic on request (since 0.3.0) | The owner sees what is new and decides when; undoing is one revert |
 | This repository's Quillipi deploys through the release path, before copies get it (since 0.3.0) | It runs exactly what copies will, and a release is published only after it answers with its notebooks open |
